@@ -1045,6 +1045,20 @@ describe('tempo', () => {
             }),
           ),
         ).rejects.toThrow('Push mode is not supported for a challenge with a memo.')
+
+        // A memo offer that takes only push can't be paid, so the client leaves it for another.
+        const pushOnly = Challenge.from({
+          ...rest,
+          request: {
+            ...issued.request,
+            methodDetails: { ...issued.request.methodDetails, memo, supportedModes: ['push'] },
+          },
+          secretKey,
+        } as never) as unknown as Challenge.Challenge
+        const method = tempo_client.charge({ account: accounts[1], getClient: () => client })
+        expect(method.canHandleChallenge?.({ challenge: pushOnly } as never)).toBe(false)
+        expect(method.canHandleChallenge?.({ challenge } as never)).toBe(true)
+        expect(method.canHandleChallenge?.({ challenge: issued } as never)).toBe(true)
       })
 
       test('accepts a batched payment whose first transfer pays another challenge', async () => {

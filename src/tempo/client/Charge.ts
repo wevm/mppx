@@ -119,6 +119,17 @@ export function charge(parameters: charge.Parameters = {}) {
     canHandleChallenge({ challenge }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
+        // A challenge with a server memo can't be paid by push, so one that takes only push
+        // can't be paid at all: leave it for another offer.
+        const { amount, methodDetails } = challenge.request as ChargeRequest
+        const modes = methodDetails?.supportedModes as readonly string[] | undefined
+        if (
+          (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined &&
+          modes &&
+          !modes.includes('pull') &&
+          BigInt(amount) > 0n
+        )
+          return false
         return true
       } catch {
         return false
