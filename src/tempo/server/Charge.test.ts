@@ -372,9 +372,10 @@ describe('tempo', () => {
             : { type: 'transaction' as const, signature }
         const credential = Credential.serialize(Credential.from({ challenge, payload }))
         rpcMethods.length = 0
-        // Push payments (hash) must carry the challenge-bound memo. Pull payments need no
+        // Push payments (hash) must carry the challenge-bound memo on the primary transfer. Pull payments need no
         // memo. Both reject any attribution memo for another realm or challenge.
-        const expectAccepted = mode === 'hash' ? accepted && memos.includes('bound') : accepted
+        // A push payment's primary transfer must carry it: a memo only on the split doesn't count.
+        const expectAccepted = mode === 'hash' ? accepted && memos[0] === 'bound' : accepted
 
         if (expectAccepted) {
           await expect(handler.validateCredential(credential)).resolves.toMatchObject({
@@ -964,6 +965,240 @@ describe('tempo', () => {
       expect(body.detail).toContain('Hash credentials are not supported for this challenge.')
 
       httpServer.close()
+    })
+
+    describe('spec push-payment rules', () => {
+      const issue = async (handler: ReturnType<typeof create>) => {
+        const result = await handler.charge({ amount: '1', decimals: 6 })(
+          new Request('https://example.com'),
+        )
+        if (result.status !== 402) throw new Error('expected payment challenge')
+        return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+      }
+      const push = async (calls: readonly unknown[]) => {
+        const prepared = await prepareTransactionRequest(client, {
+          account: accounts[1],
+          calls,
+          nonceKey: 'expiring',
+        } as never)
+        prepared.gas = prepared.gas! + 5_000n
+        const serializedTransaction = await signTransaction(client, prepared as never)
+        return (await sendRawTransactionSync(client, { serializedTransaction })).transactionHash
+      }
+      const pay = (challengeId: string) =>
+        tokenTransferCall({
+          amount: 1_000_000n,
+          to: accounts[0].address,
+          token: asset,
+          memo: Attribution.encode({ challengeId, serverId: realm }),
+        })
+      const hashCredential = (challenge: Challenge.Challenge, hash: Hex.Hex) =>
+        Credential.serialize(
+          Credential.from({ challenge, payload: { type: 'hash' as const, hash } }),
+        )
+      const create = (options: { feePayer?: (typeof accounts)[0] } = {}) =>
+        Mppx_server.create({
+          methods: [
+            tempo_server.charge({
+              getClient: () => client,
+              currency: asset,
+              account: accounts[0],
+              ...options,
+              store: Store.memory(),
+            }),
+          ],
+          realm,
+          secretKey,
+        })
+
+      test('rejects a hash credential for a challenge with a server memo', async () => {
+        const handler = create()
+        const issued = await issue(handler)
+        const memo = `0x${'ab'.repeat(32)}` as const
+        // Sign a challenge that sets `methodDetails.memo`, which mppx servers never issue.
+        const { id: _id, ...rest } = issued
+        const challenge = Challenge.from({
+          ...rest,
+          request: {
+            ...issued.request,
+            methodDetails: { ...issued.request.methodDetails, memo },
+          },
+          secretKey,
+        } as never) as unknown as Challenge.Challenge
+        const hash = await push([
+          tokenTransferCall({ amount: 1_000_000n, to: accounts[0].address, token: asset, memo }),
+        ])
+        await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
+          'Hash credentials are not supported for a challenge with a memo.',
+        )
+
+        // The client refuses to push such a challenge rather than broadcast a refused payment.
+        const pushClient = Mppx_client.create({
+          polyfill: false,
+          methods: [tempo_client({ account: accounts[1], mode: 'push', getClient: () => client })],
+        })
+        await expect(
+          pushClient.createCredential(
+            new Response(null, {
+              status: 402,
+              headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+            }),
+          ),
+        ).rejects.toThrow('Push mode is not supported for a challenge with a memo.')
+
+        // A memo offer that takes only push can't be paid, so the client leaves it for another.
+        const pushOnly = Challenge.from({
+          ...rest,
+          request: {
+            ...issued.request,
+            methodDetails: { ...issued.request.methodDetails, memo, supportedModes: ['push'] },
+          },
+          secretKey,
+        } as never) as unknown as Challenge.Challenge
+        const method = tempo_client.charge({ account: accounts[1], getClient: () => client })
+        expect(method.canHandleChallenge?.({ challenge: pushOnly } as never)).toBe(false)
+        expect(method.canHandleChallenge?.({ challenge } as never)).toBe(true)
+        expect(method.canHandleChallenge?.({ challenge: issued } as never)).toBe(true)
+      })
+
+      test('accepts a batched payment whose first transfer pays another challenge', async () => {
+        const handler = create()
+        const challenge = await issue(handler)
+        const other = await issue(handler)
+        const hash = await push([pay(other.id), pay(challenge.id)])
+        await expect(
+          handler.verifyCredential(hashCredential(challenge, hash)),
+        ).resolves.toMatchObject({ status: 'success' })
+      })
+
+      test('rejects a batch sharing one split across challenges, across replay-marker expiry', async () => {
+        const handler = create()
+        const now = Date.now()
+        const issueSplit = async (duration: number) => {
+          const result = await handler.charge({
+            amount: '1',
+            decimals: 6,
+            expires: new Date(now + duration).toISOString(),
+            splits: [{ amount: '0.2', recipient: accounts[2].address }],
+          })(new Request('https://example.com'))
+          if (result.status !== 402) throw new Error('expected payment challenge')
+          return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+        }
+        const [first, second] = [await issueSplit(60_000), await issueSplit(120_000)]
+        const primary = (challengeId: string) =>
+          tokenTransferCall({
+            amount: 800_000n,
+            to: accounts[0].address,
+            token: asset,
+            memo: Attribution.encode({ challengeId, serverId: realm }),
+          })
+        // One plain split shared by both primaries.
+        const hash = await push([
+          primary(first!.id),
+          primary(second!.id),
+          tokenTransferCall({ amount: 200_000n, to: accounts[2].address, token: asset }),
+        ])
+        await expect(handler.verifyCredential(hashCredential(first!, hash))).rejects.toThrow(
+          'memo is not bound to this challenge',
+        )
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_001)
+        try {
+          await expect(handler.verifyCredential(hashCredential(second!, hash))).rejects.toThrow(
+            'memo is not bound to this challenge',
+          )
+        } finally {
+          clock.mockRestore()
+        }
+      })
+
+      describe('batched split challenges', () => {
+        const issueSplit = async (handler: ReturnType<typeof create>) => {
+          const result = await handler.charge({
+            amount: '1',
+            decimals: 6,
+            splits: [{ amount: '0.2', recipient: accounts[2].address }],
+          })(new Request('https://example.com'))
+          if (result.status !== 402) throw new Error('expected payment challenge')
+          return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+        }
+        const transfer = (amount: bigint, to: Hex.Hex, memo?: Hex.Hex) =>
+          tokenTransferCall({ amount, to, token: asset, ...(memo ? { memo } : {}) })
+        const memoOf = (challengeId: string, serverId = realm) =>
+          Attribution.encode({ challengeId, serverId })
+
+        test('accepts a batch whose splits each carry their own challenge memo', async () => {
+          const handler = create()
+          const [first, second] = [await issueSplit(handler), await issueSplit(handler)]
+          const hash = await push(
+            [first!, second!].flatMap((challenge) => [
+              transfer(800_000n, accounts[0].address, memoOf(challenge.id)),
+              transfer(200_000n, accounts[2].address, memoOf(challenge.id)),
+            ]),
+          )
+          await expect(
+            handler.verifyCredential(hashCredential(first!, hash)),
+          ).resolves.toMatchObject({ status: 'success' })
+          // The later challenge matches its own split, not the earlier one with the same amount.
+          // A fresh store, since this server keys its replay record by transaction hash.
+          await expect(
+            create().verifyCredential(hashCredential(second!, hash)),
+          ).resolves.toMatchObject({ status: 'success' })
+        })
+
+        test('checks the sender of only the split it can use', async () => {
+          const checked: string[] = []
+          const handler = Mppx_server.create({
+            methods: [
+              tempo_server.charge({
+                getClient: () => client,
+                currency: asset,
+                account: accounts[0],
+                store: Store.memory(),
+                validateSender({ sender }) {
+                  checked.push(sender.toLowerCase())
+                  return true
+                },
+              }),
+            ],
+            realm,
+            secretKey,
+          })
+          const challenge = await issueSplit(handler)
+          // Three plain splits that fit and no bound one: only the first is checked and counted.
+          const hash = await push([
+            transfer(800_000n, accounts[0].address, memoOf(challenge.id)),
+            transfer(200_000n, accounts[2].address),
+            transfer(200_000n, accounts[2].address),
+            transfer(200_000n, accounts[2].address),
+          ])
+          const credential = Credential.serialize(
+            Credential.from({
+              challenge,
+              payload: { type: 'hash' as const, hash },
+              source: `did:pkh:eip155:${chain.id}:${accounts[3].address}`,
+            }),
+          )
+          await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+            status: 'success',
+          })
+          // Verification matches the receipt twice (validate, then settle), each checking the
+          // primary and the split used, never the two unused splits.
+          expect(checked).toHaveLength(4)
+        })
+
+        test('rejects a plain split when the batch pays a challenge of another realm', async () => {
+          const handler = create()
+          const challenge = await issueSplit(handler)
+          const hash = await push([
+            transfer(800_000n, accounts[0].address, memoOf(challenge.id)),
+            transfer(800_000n, accounts[0].address, memoOf('other-challenge', 'other.example.com')),
+            transfer(200_000n, accounts[2].address),
+          ])
+          await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
+            'memo is not bound to this challenge',
+          )
+        })
+      })
     })
 
     test('behavior: rejects transaction credential when challenge supports only push', async () => {
