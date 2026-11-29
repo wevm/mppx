@@ -1094,6 +1094,46 @@ describe('tempo', () => {
         ).resolves.toMatchObject({ status: 'success' })
       })
 
+      test('rejects a batch sharing one split across challenges, across replay-marker expiry', async () => {
+        const handler = create()
+        const now = Date.now()
+        const issueSplit = async (duration: number) => {
+          const result = await handler.charge({
+            amount: '1',
+            decimals: 6,
+            expires: new Date(now + duration).toISOString(),
+            splits: [{ amount: '0.2', recipient: accounts[2].address }],
+          })(new Request('https://example.com'))
+          if (result.status !== 402) throw new Error('expected payment challenge')
+          return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+        }
+        const [first, second] = [await issueSplit(60_000), await issueSplit(120_000)]
+        const primary = (challengeId: string) =>
+          tokenTransferCall({
+            amount: 800_000n,
+            to: accounts[0].address,
+            token: asset,
+            memo: Attribution.encode({ challengeId, serverId: realm }),
+          })
+        // One plain split shared by both primaries.
+        const hash = await push([
+          primary(first!.id),
+          primary(second!.id),
+          tokenTransferCall({ amount: 200_000n, to: accounts[2].address, token: asset }),
+        ])
+        await expect(handler.verifyCredential(hashCredential(first!, hash))).rejects.toThrow(
+          'memo is not bound to this challenge',
+        )
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_001)
+        try {
+          await expect(handler.verifyCredential(hashCredential(second!, hash))).rejects.toThrow(
+            'memo is not bound to this challenge',
+          )
+        } finally {
+          clock.mockRestore()
+        }
+      })
+
       test('client pays a sponsored challenge with a transaction, and refuses explicit push', async () => {
         const handler = create({ feePayer: accounts[0] })
         const challenge = await issue(handler)

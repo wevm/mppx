@@ -355,6 +355,15 @@ export function charge<const parameters extends charge.Parameters>(
       realm: challenge.realm,
       required: true,
     })
+    // Split transfers aren't bound to one challenge, so a transaction that also pays another
+    // challenge here could count the same split twice once its hash claim expires. Such a
+    // batch pays only one challenge, and only when no split is shared.
+    if (transfers.length > 1)
+      assertNoOtherChallenge(receipt, {
+        challengeId: challenge.id,
+        currency,
+        realm: challenge.realm,
+      })
     // The payer is the account the matched transfers debited, not the submitter.
     // Settlement-contract transfers are funded by the transaction sender.
     const payers = new Set(
@@ -1752,6 +1761,26 @@ type ParsedTransferLog =
       address: `0x${string}`
       logIndex: number
     }
+
+/**
+ * Rejects a transaction that carries an attribution memo for another challenge of this realm.
+ * @internal
+ */
+function assertNoOtherChallenge(
+  receipt: TransactionReceipt,
+  parameters: { challengeId: string; currency: `0x${string}`; realm: string },
+) {
+  for (const log of getTransferLogEffects(receipt)) {
+    if (log.kind !== 'memo' || !TempoAddress.isEqual(log.address, parameters.currency)) continue
+    const memo = log.args.memo
+    if (!Attribution.isMppMemo(memo) || !Attribution.verifyServer(memo, parameters.realm)) continue
+    if (!Attribution.verifyChallengeBinding(memo, parameters.challengeId))
+      throw new MismatchError(
+        'Payment verification failed: memo is not bound to this challenge.',
+        {},
+      )
+  }
+}
 
 function getTransferLogEffects(receipt: TransactionReceipt): TransferLog[] {
   const transferLogs = parseEventLogs({
