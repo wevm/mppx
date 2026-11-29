@@ -1131,6 +1131,47 @@ describe('tempo', () => {
           ).resolves.toMatchObject({ status: 'success' })
         })
 
+        test('checks the sender of only the split it can use', async () => {
+          const checked: string[] = []
+          const handler = Mppx_server.create({
+            methods: [
+              tempo_server.charge({
+                getClient: () => client,
+                currency: asset,
+                account: accounts[0],
+                store: Store.memory(),
+                validateSender({ sender }) {
+                  checked.push(sender.toLowerCase())
+                  return true
+                },
+              }),
+            ],
+            realm,
+            secretKey,
+          })
+          const challenge = await issueSplit(handler)
+          // Three plain splits that fit and no bound one: only the first is checked and counted.
+          const hash = await push([
+            transfer(800_000n, accounts[0].address, memoOf(challenge.id)),
+            transfer(200_000n, accounts[2].address),
+            transfer(200_000n, accounts[2].address),
+            transfer(200_000n, accounts[2].address),
+          ])
+          const credential = Credential.serialize(
+            Credential.from({
+              challenge,
+              payload: { type: 'hash' as const, hash },
+              source: `did:pkh:eip155:${chain.id}:${accounts[3].address}`,
+            }),
+          )
+          await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+            status: 'success',
+          })
+          // Verification matches the receipt twice (validate, then settle), each checking the
+          // primary and the split used, never the two unused splits.
+          expect(checked).toHaveLength(4)
+        })
+
         test('rejects a plain split when the batch pays a challenge of another realm', async () => {
           const handler = create()
           const challenge = await issueSplit(handler)

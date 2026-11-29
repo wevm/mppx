@@ -1708,6 +1708,10 @@ async function assertTransferLogs(
       // A Zone portal's payout settles a Zone withdrawal, which pays only through its `zone`
       // credential, so the same settlement can't also be redeemed by transaction hash.
       if (Zone.isPortalAddress(log.args.from)) continue
+      // A wildcard prefers a transfer carrying this challenge's attribution memo: keep the first
+      // usable one without it as a fallback, and don't check the sender of any later one.
+      const fallback = !!transfer.isBound && !transfer.requireBound && !transfer.memo && !bound
+      if (fallback && fallbackIndex !== -1) continue
       if (
         !(await isValidTransferSender({
           expectedSender: parameters.sender,
@@ -1719,9 +1723,8 @@ async function assertTransferLogs(
         }))
       )
         continue
-      // A wildcard prefers a transfer carrying this challenge's attribution memo.
-      if (transfer.isBound && !transfer.requireBound && !transfer.memo && !bound) {
-        if (fallbackIndex === -1) fallbackIndex = index
+      if (fallback) {
+        fallbackIndex = index
         continue
       }
       matchIndex = index
