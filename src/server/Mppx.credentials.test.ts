@@ -192,6 +192,82 @@ test('a body digest is checked against the raw request bytes', async () => {
   expect(verify).toHaveBeenCalledTimes(1)
 })
 
+test('a route with digest binds its challenge to the request body', async () => {
+  const { mppx, verify } = setup()
+  const handler = mppx.charge({ ...options, digest: true })
+  const body = JSON.stringify({ prompt: 'hello' })
+  const issued = await handler(new Request(url, { body, method: 'POST' }))
+  if (issued.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(issued.challenge)
+  expect(challenge.digest).toBe(BodyDigest.compute(body))
+
+  const request = (payload: string) =>
+    new Request(url, {
+      body: payload,
+      headers: { Authorization: authorization(challenge) },
+      method: 'POST',
+    })
+
+  const replayed = await handler(request(JSON.stringify({ prompt: 'other' })))
+  if (replayed.status !== 402) throw new Error('expected a challenge')
+  expect((await problem(replayed.challenge)).type).toBe(
+    'https://paymentauth.org/problems/invalid-challenge',
+  )
+  expect(verify).not.toHaveBeenCalled()
+
+  const paid = request(body)
+  expect((await handler(paid)).status).toBe(200)
+  expect(verify).toHaveBeenCalledTimes(1)
+  expect(await paid.text()).toBe(body)
+})
+
+test('a route with digest rejects a credential without one', async () => {
+  const { mppx, verify } = setup()
+  const handler = mppx.charge({ ...options, digest: true })
+  const challenge = await mppx.challenge.mock.charge(options)
+  const result = await handler(
+    new Request(url, {
+      body: '{"prompt":"hello"}',
+      headers: { Authorization: authorization(challenge) },
+      method: 'POST',
+    }),
+  )
+  if (result.status !== 402) throw new Error('expected a challenge')
+  expect((await problem(result.challenge)).type).toBe(
+    'https://paymentauth.org/problems/invalid-challenge',
+  )
+  expect(verify).not.toHaveBeenCalled()
+})
+
+test('a route with digest issues no digest for a request without a body', async () => {
+  const { mppx } = setup()
+  const handler = mppx.charge({ ...options, digest: true })
+  const issued = await handler(new Request(url))
+  if (issued.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(issued.challenge)
+  expect(challenge.digest).toBeUndefined()
+  const result = await handler(
+    new Request(url, { headers: { Authorization: authorization(challenge) } }),
+  )
+  expect(result.status).toBe(200)
+})
+
+test('a route without digest issues no digest', async () => {
+  const { handler } = setup()
+  const issued = await handler(new Request(url, { body: '{"prompt":"hello"}', method: 'POST' }))
+  if (issued.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(issued.challenge)
+  expect(challenge.digest).toBeUndefined()
+  const result = await handler(
+    new Request(url, {
+      body: '{"prompt":"other"}',
+      headers: { Authorization: authorization(challenge) },
+      method: 'POST',
+    }),
+  )
+  expect(result.status).toBe(200)
+})
+
 test('a replayed credential gets 402 invalid-challenge with a fresh challenge', async () => {
   const { handler, mppx } = setup(async () => {
     throw new Errors.CredentialReplayedError()

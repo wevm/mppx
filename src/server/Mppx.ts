@@ -1191,7 +1191,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       throw new TypeError(
         `Payment-stage identity is not supported on ${method.name}/${method.intent} routes with the HTML checkout.`,
       )
-    const { description, meta, scope, ...rest } = options
+    const { description, digest, meta, scope, ...rest } = options
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -1397,12 +1397,14 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         )
       }
 
+      const bodyDigest = digest ? await computeBodyDigest(input) : undefined
       const routeChallenge = await resolveRouteChallenge({
         capturedRequest,
         challengeNonce,
         credential,
         defaults,
         description,
+        digest: bodyDigest,
         expires,
         header: credentialHeader,
         meta: challengeMeta,
@@ -1418,6 +1420,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challengeNonce,
           defaults: defaults ?? {},
           description,
+          digest: bodyDigest,
           expires,
           header: credentialHeader,
           meta: challengeMeta,
@@ -1679,10 +1682,12 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         }
       }
 
-      // A body digest bound into the Challenge must match this request's body.
+      // A body digest bound into the Challenge must match this request's body, and a route that
+      // binds the body accepts no Credential without one.
       if (
-        credential.challenge.digest !== undefined &&
-        !(await matchesBodyDigest(input, credential.challenge.digest))
+        credential.challenge.digest !== undefined
+          ? !(await matchesBodyDigest(input, credential.challenge.digest))
+          : challenge.digest !== undefined
       ) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -2343,6 +2348,15 @@ async function matchesBodyDigest(input: unknown, digest: string): Promise<boolea
   }
 }
 
+/**
+ * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
+ * the body stays available to the route.
+ */
+async function computeBodyDigest(input: unknown): Promise<string | undefined> {
+  if (!(input instanceof globalThis.Request) || input.body === null) return undefined
+  return BodyDigest.compute(new Uint8Array(await input.clone().arrayBuffer()))
+}
+
 function normalizeExpires(expires: z.DatetimeInput | undefined): string | undefined {
   return expires === undefined ? undefined : z.toDatetimeString(expires)
 }
@@ -2366,6 +2380,7 @@ async function resolveRouteChallenge(parameters: {
   credential?: Credential.Credential | null | undefined
   defaults?: Record<string, unknown> | undefined
   description?: string | undefined
+  digest?: string | undefined
   expires?: string | undefined
   header?: string | undefined
   meta?: Record<string, string> | undefined
@@ -2402,6 +2417,7 @@ async function resolveRouteChallenge(parameters: {
 
   const challenge = Challenge.fromMethod(parameters.method, {
     description: parameters.description,
+    digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
     meta: ChallengeMeta.withNonce(
@@ -2425,6 +2441,7 @@ function createFallbackChallenge(parameters: {
   challengeNonce?: boolean | undefined
   defaults: Record<string, unknown>
   description?: string | undefined
+  digest?: string | undefined
   expires?: string | undefined
   header?: string | undefined
   meta?: Record<string, string> | undefined
@@ -2435,6 +2452,7 @@ function createFallbackChallenge(parameters: {
 }) {
   return Challenge.fromMethod(parameters.method, {
     description: parameters.description,
+    digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
     meta: ChallengeMeta.withNonce(
@@ -2785,6 +2803,12 @@ declare namespace MethodFn {
   > = {
     /** Optional human-readable description of the payment. */
     description?: string | undefined
+    /**
+     * Binds each Challenge to the HTTP request body with a `digest`, so a Credential is accepted
+     * only with the same body. Requests without a body get no digest.
+     * @default false
+     */
+    digest?: boolean | undefined
     /** Optional challenge expiration timestamp (ISO 8601) or Date. */
     expires?: z.DatetimeInput | undefined
     /** Optional server-defined correlation data serialized as `opaque`. `_mpp_nonce` is reserved for a fresh server-generated issuance nonce, and `_mppx_expiry_grace` marks a challenge whose method accepts some credentials after it expires; clients MUST echo opaque unchanged. */
