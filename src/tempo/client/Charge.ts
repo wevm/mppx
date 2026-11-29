@@ -246,22 +246,27 @@ export function charge(parameters: charge.Parameters = {}) {
 
       const currency = request.currency as Address
       const isMachineTokenCurrency = MachineTokenCharge.isMachineToken({ chainId, currency })
+      const attributionMemo = Attribution.encode({
+        challengeId: challenge.id,
+        clientId,
+        serverId: challenge.realm,
+      })
       // A memo the server requires (`methodDetails.memo`, which other MPP servers may set)
-      // goes on the primary transfer as is; otherwise the optional attribution memo does.
+      // goes on the primary transfer as is; otherwise the attribution memo does.
       const memo =
         ((methodDetails as { memo?: string | undefined } | undefined)?.memo as
           | Hex.Hex
-          | undefined) ??
-        Attribution.encode({
-          challengeId: challenge.id,
-          clientId,
-          serverId: challenge.realm,
-        })
+          | undefined) ?? attributionMemo
       const transfers = Charge_internal.getTransfers({
         amount,
         methodDetails: {
           ...methodDetails,
           memo,
+          // A split without its own memo carries the attribution memo, binding it to this challenge.
+          splits: methodDetails?.splits?.map((split) => ({
+            ...split,
+            memo: split.memo ?? attributionMemo,
+          })),
         },
         recipient: request.recipient as Address,
       })

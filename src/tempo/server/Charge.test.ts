@@ -11,6 +11,7 @@ import {
   encodeFunctionData,
   keccak256,
   maxUint256,
+  parseEventLogs,
   parseSignature,
   parseUnits,
 } from 'viem'
@@ -401,6 +402,61 @@ describe('tempo', () => {
         }
       })
     })
+
+    test.each(['push', 'pull'] as const)(
+      'a %s payment from the client carries the attribution memo on memo-less splits',
+      async (mode) => {
+        const handler = Mppx_server.create({
+          methods: [
+            tempo_server.charge({
+              getClient: () => client,
+              currency: asset,
+              account: accounts[0],
+              store: Store.memory(),
+            }),
+          ],
+          realm,
+          secretKey,
+        })
+        const mppx = Mppx_client.create({
+          polyfill: false,
+          methods: [tempo_client({ account: accounts[1], mode, getClient: () => client })],
+        })
+        const result = await handler.charge({
+          amount: '1',
+          decimals: 6,
+          splits: [
+            { amount: '0.2', recipient: accounts[2].address },
+            { amount: '0.1', recipient: accounts[3].address },
+          ],
+        })(new Request('https://example.com'))
+        if (result.status !== 402) throw new Error('expected payment challenge')
+        const challenge = Challenge.fromResponse(result.challenge, {
+          methods: [tempo_client.charge()],
+        })
+
+        const credential = await mppx.createCredential(result.challenge)
+        const { reference } = await handler.verifyCredential(credential)
+
+        const receipt = await getTransactionReceipt(client, { hash: reference as Hex.Hex })
+        const transfers = parseEventLogs({
+          abi: Abis.tip20,
+          eventName: 'TransferWithMemo',
+          logs: receipt.logs,
+        }).map(({ args }) => ({
+          amount: args.amount,
+          bound:
+            Attribution.verifyServer(args.memo, realm) &&
+            Attribution.verifyChallengeBinding(args.memo, challenge.id),
+          to: args.to.toLowerCase(),
+        }))
+        expect(transfers).toEqual([
+          { amount: 700_000n, bound: true, to: accounts[0].address.toLowerCase() },
+          { amount: 200_000n, bound: true, to: accounts[2].address.toLowerCase() },
+          { amount: 100_000n, bound: true, to: accounts[3].address.toLowerCase() },
+        ])
+      },
+    )
 
     test('a pull-settled transaction cannot be redeemed again as a hash credential', async () => {
       const handler = Mppx_server.create({
