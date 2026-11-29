@@ -310,17 +310,8 @@ export function charge<const parameters extends charge.Parameters>(
     } = context
     if (supportedModes && !supportedModes.includes('push'))
       throw new MismatchError('Hash credentials are not supported for this challenge.', {})
-    // Read from the signed Challenge: its binding omits `feePayer`, so the route's current
-    // request can differ from what the client was offered.
-    const offered = credential.challenge.request.methodDetails as
-      | { feePayer?: unknown; memo?: unknown }
-      | undefined
-    // The server offered to pay fees, so the client must send a transaction for it to sponsor.
-    if (offered?.feePayer === true)
-      throw new MismatchError(
-        'Hash credentials are not supported when the server pays transaction fees.',
-        {},
-      )
+    // Read from the signed Challenge, which can differ from the route's current request.
+    const offered = credential.challenge.request.methodDetails as { memo?: unknown } | undefined
     // A server memo is shared by every payer of a route, so it can't bind a pushed transfer
     // to the client that claims it.
     if (offered?.memo !== undefined)
@@ -755,11 +746,8 @@ export function charge<const parameters extends charge.Parameters>(
       if (request.machineTokenEnabled && !MachineTokenCharge.isSupported(chainId))
         throw new Error(`Machine tokens are not supported on chainId ${chainId}.`)
 
-      const modes = (request.supportedModes ?? supportedModes) as readonly string[] | undefined
       const resolvedFeePayer = (() => {
         if (request.feePayer === false) return credential ? false : undefined
-        // Push payments can't be sponsored, so a push-only route doesn't offer to pay fees.
-        if (modes && !modes.includes('pull')) return undefined
         const account = Account.is(request.feePayer) ? request.feePayer : feePayer
         if (credential) return account ?? (remoteFeePayer ? true : undefined)
         return account || remoteFeePayer ? true : undefined
@@ -768,6 +756,7 @@ export function charge<const parameters extends charge.Parameters>(
       // Issued sponsored challenges must leave room for the fee payer's
       // minimum remaining validity, or every credential for them is rejected.
       // Zero-amount proofs and push-only routes never use the fee payer.
+      const modes = (request.supportedModes ?? supportedModes) as readonly string[] | undefined
       if (
         !credential &&
         resolvedFeePayer &&
@@ -785,15 +774,6 @@ export function charge<const parameters extends charge.Parameters>(
         machineTokenEnabled: request.machineTokenEnabled || undefined,
         chainId,
         feePayer: resolvedFeePayer,
-        // A sponsored challenge can't be paid by push, so it says so rather than letting clients
-        // that default to push broadcast a payment the server must refuse.
-        ...(resolvedFeePayer
-          ? {
-              supportedModes: ((modes ?? ['pull', 'push']) as readonly Methods.ChargeMode[]).filter(
-                (mode) => mode !== 'push',
-              ),
-            }
-          : {}),
       }
     },
 

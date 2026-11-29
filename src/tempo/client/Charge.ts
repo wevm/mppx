@@ -119,15 +119,6 @@ export function charge(parameters: charge.Parameters = {}) {
     canHandleChallenge({ challenge }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
-        // A client set to push can't pay an offer that is sponsored or doesn't take push.
-        const { amount, methodDetails } = challenge.request as ChargeRequest
-        if (parameters.mode === 'push' && BigInt(amount) > 0n) {
-          const modes = (methodDetails?.supportedModes as readonly string[] | undefined) ?? [
-            'pull',
-            'push',
-          ]
-          if (methodDetails?.feePayer === true || !modes.includes('push')) return false
-        }
         return true
       } catch {
         return false
@@ -365,21 +356,12 @@ export function charge(parameters: charge.Parameters = {}) {
 
       const mode = (() => {
         const explicitMode = context?.mode ?? parameters.mode
-        // A sponsored challenge needs a transaction the server can sign as fee payer.
-        const sponsored = methodDetails?.feePayer === true
         if (explicitMode) {
           if (!supportedModes.includes(explicitMode))
             throw new Error(`Challenge does not support ${explicitMode} mode.`)
-          if (sponsored && explicitMode === 'push')
-            throw new Error('Push mode is not supported when the server pays transaction fees.')
           return explicitMode
         }
 
-        if (sponsored) {
-          if (!supportedModes.includes('pull'))
-            throw new Error('Challenge pays transaction fees but does not support pull mode.')
-          return 'pull'
-        }
         const preferredMode = account.type === 'json-rpc' ? 'push' : 'pull'
         if (supportedModes.includes(preferredMode)) return preferredMode
         return supportedModes[0]!

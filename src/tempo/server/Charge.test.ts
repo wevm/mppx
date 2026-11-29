@@ -877,7 +877,7 @@ describe('tempo', () => {
       expect(response.status).toBe(402)
 
       await expect(mppx.createCredential(response)).rejects.toThrow(
-        'No method found for challenges: tempo.charge',
+        'Challenge does not support push mode.',
       )
 
       httpServer.close()
@@ -1011,45 +1011,6 @@ describe('tempo', () => {
           secretKey,
         })
 
-      // A sponsored challenge as older servers signed it: `feePayer: true` without `supportedModes`.
-      const legacySponsored = async (handler: ReturnType<typeof create>) => {
-        const issued = await issue(handler)
-        const { supportedModes: _modes, ...methodDetails } = issued.request.methodDetails as Record<
-          string,
-          unknown
-        >
-        const { id: _id, ...rest } = issued
-        return Challenge.from({
-          ...rest,
-          request: { ...issued.request, methodDetails },
-          secretKey,
-        } as never) as unknown as Challenge.Challenge
-      }
-
-      test('a sponsored challenge advertises only pull and rejects a hash credential', async () => {
-        const handler = create({ feePayer: accounts[0] })
-        const challenge = await issue(handler)
-        expect(challenge.request.methodDetails?.feePayer).toBe(true)
-        expect(challenge.request.methodDetails?.supportedModes).toEqual(['pull'])
-        const hash = await push([pay(challenge.id)])
-        await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
-          'Hash credentials are not supported for this challenge.',
-        )
-      })
-
-      test('rejects a hash credential for a signed sponsored challenge that omits modes', async () => {
-        const handler = create({ feePayer: accounts[0] })
-        const challenge = await legacySponsored(handler)
-        expect(
-          (challenge.request.methodDetails as { supportedModes?: unknown } | undefined)
-            ?.supportedModes,
-        ).toBeUndefined()
-        const hash = await push([pay(challenge.id)])
-        await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
-          'Hash credentials are not supported when the server pays transaction fees.',
-        )
-      })
-
       test('rejects a hash credential for a challenge with a server memo', async () => {
         const handler = create()
         const issued = await issue(handler)
@@ -1070,47 +1031,6 @@ describe('tempo', () => {
         await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
           'Hash credentials are not supported for a challenge with a memo.',
         )
-      })
-
-      test('a push-only route on a sponsoring server neither offers sponsorship nor rejects push', async () => {
-        const handler = create({ feePayer: accounts[0] })
-        const result = await handler.charge({ amount: '1', decimals: 6, supportedModes: ['push'] })(
-          new Request('https://example.com'),
-        )
-        if (result.status !== 402) throw new Error('expected payment challenge')
-        const challenge = Challenge.fromResponse(result.challenge, {
-          methods: [tempo_client.charge()],
-        })
-        expect(challenge.request.methodDetails?.feePayer).toBeUndefined()
-        const hash = await push([pay(challenge.id)])
-        await expect(
-          handler.verifyCredential(hashCredential(challenge, hash)),
-        ).resolves.toMatchObject({ status: 'success' })
-      })
-
-      test('a route that changes sponsorship rejects challenges issued before', async () => {
-        const unsponsored = create()
-        const sponsored = create({ feePayer: accounts[0] })
-
-        // Pay through the route, which recomputes its request rather than echoing the Challenge.
-        const payRoute = (handler: ReturnType<typeof create>, credential: string) =>
-          handler.charge({ amount: '1', decimals: 6 })(
-            new Request('https://example.com', { headers: { Authorization: credential } }),
-          )
-
-        // Sponsorship changes the advertised modes, which the Challenge binds, so a route that
-        // switched either way refuses the Challenge before looking at the payment.
-        const plain = await issue(unsponsored)
-        const plainHash = await push([pay(plain.id)])
-        const offered = await issue(sponsored)
-        const offeredHash = await push([pay(offered.id)])
-        for (const result of [
-          await payRoute(sponsored, hashCredential(plain, plainHash)),
-          await payRoute(unsponsored, hashCredential(offered, offeredHash)),
-        ]) {
-          if (result.status !== 402) throw new Error('expected the payment to be rejected')
-          expect(await result.challenge.text()).toContain('supportedModes does not match')
-        }
       })
 
       test('accepts a batched payment whose first transfer pays another challenge', async () => {
@@ -1204,45 +1124,6 @@ describe('tempo', () => {
             'memo is not bound to this challenge',
           )
         })
-      })
-
-      test('a client set to push skips offers it cannot pay by push', async () => {
-        const sponsoredChallenge = await issue(create({ feePayer: accounts[0] }))
-        const plainChallenge = await issue(create())
-        const pushMethod = tempo_client.charge({
-          account: accounts[1],
-          mode: 'push',
-          getClient: () => client,
-        })
-        expect(pushMethod.canHandleChallenge?.({ challenge: sponsoredChallenge } as never)).toBe(
-          false,
-        )
-        expect(
-          pushMethod.canHandleChallenge?.({
-            challenge: await legacySponsored(create({ feePayer: accounts[0] })),
-          } as never),
-        ).toBe(false)
-        expect(pushMethod.canHandleChallenge?.({ challenge: plainChallenge } as never)).toBe(true)
-      })
-
-      test('client refuses explicit push on a sponsored challenge', async () => {
-        const handler = create({ feePayer: accounts[0] })
-        const pushClient = Mppx_client.create({
-          polyfill: false,
-          methods: [tempo_client({ account: accounts[1], mode: 'push', getClient: () => client })],
-        })
-        const respond = (challenge: Challenge.Challenge) =>
-          new Response(null, {
-            status: 402,
-            headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
-          })
-        await expect(pushClient.createCredential(respond(await issue(handler)))).rejects.toThrow(
-          'No method found for challenges: tempo.charge',
-        )
-        // Older servers' sponsored challenges omit modes; the client still won't push them.
-        await expect(
-          pushClient.createCredential(respond(await legacySponsored(handler))),
-        ).rejects.toThrow('No method found for challenges: tempo.charge')
       })
     })
 
