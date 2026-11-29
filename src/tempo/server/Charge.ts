@@ -322,12 +322,8 @@ export function charge<const parameters extends charge.Parameters>(
       source: credential.source,
     })
     // Only a primary transfer carrying this challenge's attribution memo counts toward it.
-    const transfers = getExpectedTransfers({
-      amount,
-      binding: { challengeId: challenge.id, realm: challenge.realm, required: true },
-      methodDetails,
-      recipient,
-    })
+    const isBound = boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
+    const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
     const receipt = await getTransactionReceipt(client, {
       hash: payload.hash as `0x${string}`,
     })
@@ -349,9 +345,8 @@ export function charge<const parameters extends charge.Parameters>(
     // A counted transfer without this challenge's attribution memo (a plain split) isn't tied to
     // it, so another challenge paid in the same transaction could count it again once this hash
     // claim expires. Count such a transfer only when the transaction pays no other challenge.
-    const binding = { challengeId: challenge.id, realm: challenge.realm }
-    if (matchedLogs.some((log) => !isBoundLog(log, binding)))
-      assertNoOtherChallenge(receipt, { ...binding, currency })
+    if (matchedLogs.some((log) => log.kind !== 'memo' || !isBound(log.args.memo)))
+      assertNoOtherChallenge(receipt, { currency, isBound })
     // The payer is the account the matched transfers debited, not the submitter.
     // Settlement-contract transfers are funded by the transaction sender.
     const payers = new Set(
@@ -1496,20 +1491,25 @@ function chargeBinding(request: ChargeRequest) {
 type ExpectedTransfer = {
   amount: string
   allowAnyMemo?: boolean | undefined
-  /** The challenge whose attribution memo this transfer must carry. */
-  binding?: ChallengeBinding | undefined
+  /**
+   * Push payments: whether a memo is this challenge's attribution memo. Matching prefers such a
+   * transfer and skips one carrying another challenge's attribution memo.
+   */
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
+  /** The transfer must carry this challenge's attribution memo (the primary of a push payment). */
+  requireBound?: boolean | undefined
   memo?: `0x${string}` | undefined
   recipient: `0x${string}`
 }
 
 /**
- * The transfers a charge expects. With binding (push payments), the primary transfer must carry
- * an attribution memo bound to that challenge, so transfers for other challenges in the same
- * transaction are skipped rather than matched.
+ * The transfers a charge expects. With isBound (push payments), the primary transfer must carry
+ * this challenge's attribution memo, and no transfer counts one carrying another challenge's,
+ * so transfers for other challenges in the same transaction are skipped rather than matched.
  */
 function getExpectedTransfers(parameters: {
   amount: string
-  binding?: ChallengeBinding | undefined
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
   methodDetails: { splits?: readonly Charge_internal.Split[] | undefined } | undefined
   recipient: `0x${string}`
 }): ExpectedTransfer[] {
@@ -1520,10 +1520,15 @@ function getExpectedTransfers(parameters: {
     },
     recipient: parameters.recipient,
   }).map((transfer, index) => {
-    // Matching checks binding first; allowAnyMemo keeps the fee-payer route check accepting it.
-    if (index === 0 && parameters.binding)
-      return { ...transfer, allowAnyMemo: true, binding: parameters.binding }
-    return { ...transfer, ...(!transfer.memo ? { allowAnyMemo: true } : {}) }
+    const { isBound } = parameters
+    // Matching checks requireBound first; allowAnyMemo keeps the fee-payer route check accepting it.
+    if (index === 0 && isBound)
+      return { ...transfer, allowAnyMemo: true, isBound, requireBound: true }
+    return {
+      ...transfer,
+      ...(!transfer.memo ? { allowAnyMemo: true } : {}),
+      ...(isBound ? { isBound } : {}),
+    }
   }) as ExpectedTransfer[]
 }
 
@@ -1546,8 +1551,8 @@ function assertTransferCalls(
   // Match memo-specific transfers before wildcards to avoid greedy
   // consumption of memo-bearing calls by allowAnyMemo entries.
   const sorted = [...parameters.transfers].sort((a, b) => {
-    const aSpecific = !!(a.memo || a.binding)
-    const bSpecific = !!(b.memo || b.binding)
+    const aSpecific = !!(a.memo || a.requireBound)
+    const bSpecific = !!(b.memo || b.requireBound)
     if (aSpecific && !bSpecific) return -1
     if (!aSpecific && bSpecific) return 1
     return 0
@@ -1563,8 +1568,8 @@ function assertTransferCalls(
 
       if (!TempoAddress.isEqual(decoded.recipient, expected.recipient)) return false
       if (decoded.amount !== expected.amount) return false
-      if (expected.binding)
-        return !!decoded.memo && isChallengeBound([decoded.memo as `0x${string}`], expected.binding)
+      if (expected.requireBound)
+        return !!decoded.memo && !!expected.isBound?.(decoded.memo as `0x${string}`)
       if (expected.memo) {
         return decoded.memo?.toLowerCase() === expected.memo.toLowerCase()
       }
@@ -1668,8 +1673,8 @@ async function assertTransferLogs(
   // Match memo-specific transfers before wildcards to avoid greedy
   // consumption of memo-bearing logs by allowAnyMemo entries.
   const sorted = [...parameters.transfers].sort((a, b) => {
-    const aSpecific = !!(a.memo || a.binding)
-    const bSpecific = !!(b.memo || b.binding)
+    const aSpecific = !!(a.memo || a.requireBound)
+    const bSpecific = !!(b.memo || b.requireBound)
     if (aSpecific && !bSpecific) return -1
     if (!aSpecific && bSpecific) return 1
     return 0
@@ -1677,6 +1682,8 @@ async function assertTransferLogs(
 
   for (const transfer of sorted) {
     let matchIndex = -1
+    // An eligible transfer without this challenge's attribution memo, used when none carries it.
+    let fallbackIndex = -1
     // A transfer with the right amount and recipient whose memo isn't bound to this challenge.
     let unboundIndex = -1
     for (const [index, log] of logs.entries()) {
@@ -1684,16 +1691,18 @@ async function assertTransferLogs(
       if (!TempoAddress.isEqual(log.address, parameters.currency)) continue
       if (!TempoAddress.isEqual(log.args.to, transfer.recipient)) continue
       if (log.args.amount.toString() !== transfer.amount) continue
+      const memo = log.kind === 'memo' ? log.args.memo : undefined
+      const bound = !!memo && !!transfer.isBound?.(memo)
       const memoMatches = (() => {
-        if (transfer.binding)
-          return log.kind === 'memo' && isChallengeBound([log.args.memo], transfer.binding)
-        if (transfer.memo)
-          return log.kind === 'memo' && log.args.memo.toLowerCase() === transfer.memo.toLowerCase()
-        if (transfer.allowAnyMemo) return log.kind === 'transfer' || log.kind === 'memo'
+        if (transfer.requireBound) return bound
+        if (transfer.memo) return !!memo && memo.toLowerCase() === transfer.memo.toLowerCase()
+        // Another challenge's attribution memo never counts toward this one.
+        if (transfer.isBound && memo && Attribution.isMppMemo(memo) && !bound) return false
+        if (transfer.allowAnyMemo) return true
         return log.kind === 'transfer'
       })()
       if (!memoMatches) {
-        if (transfer.binding && unboundIndex === -1) unboundIndex = index
+        if (transfer.isBound && !transfer.memo && unboundIndex === -1) unboundIndex = index
         continue
       }
       // A Zone portal's payout settles a Zone withdrawal, which pays only through its `zone`
@@ -1710,9 +1719,15 @@ async function assertTransferLogs(
         }))
       )
         continue
+      // A wildcard prefers a transfer carrying this challenge's attribution memo.
+      if (transfer.isBound && !transfer.requireBound && !transfer.memo && !bound) {
+        if (fallbackIndex === -1) fallbackIndex = index
+        continue
+      }
       matchIndex = index
       break
     }
+    if (matchIndex === -1) matchIndex = fallbackIndex
 
     if (matchIndex === -1) {
       if (unboundIndex !== -1)
@@ -1748,14 +1763,22 @@ type ParsedTransferLog =
       logIndex: number
     }
 
-/** Whether a transfer log carries an attribution memo bound to this challenge. */
-function isBoundLog(log: TransferLog, binding: ChallengeBinding): boolean {
-  return (
-    log.kind === 'memo' &&
-    Attribution.isMppMemo(log.args.memo) &&
-    Attribution.verifyServer(log.args.memo, binding.realm) &&
-    Attribution.verifyChallengeBinding(log.args.memo, binding.challengeId)
-  )
+/**
+ * Returns whether a memo is an attribution memo bound to this challenge's realm and ID, whatever
+ * its client. The expected segments are hashed once, not per transfer.
+ */
+function boundMemoMatcher(binding: { challengeId: string; realm: string }) {
+  const expected = Attribution.encode({
+    challengeId: binding.challengeId,
+    serverId: binding.realm,
+  }).toLowerCase()
+  const server = expected.slice(12, 32)
+  const nonce = expected.slice(52)
+  return (memo: `0x${string}`) => {
+    if (!Attribution.isMppMemo(memo)) return false
+    const lower = memo.toLowerCase()
+    return lower.slice(12, 32) === server && lower.slice(52) === nonce
+  }
 }
 
 /**
@@ -1764,11 +1787,11 @@ function isBoundLog(log: TransferLog, binding: ChallengeBinding): boolean {
  */
 function assertNoOtherChallenge(
   receipt: TransactionReceipt,
-  parameters: ChallengeBinding & { currency: `0x${string}` },
+  parameters: { currency: `0x${string}`; isBound: (memo: `0x${string}`) => boolean },
 ) {
   for (const log of getTransferLogEffects(receipt)) {
     if (log.kind !== 'memo' || !TempoAddress.isEqual(log.address, parameters.currency)) continue
-    if (Attribution.isMppMemo(log.args.memo) && !isBoundLog(log, parameters))
+    if (Attribution.isMppMemo(log.args.memo) && !parameters.isBound(log.args.memo))
       throw new MismatchError(
         'Payment verification failed: memo is not bound to this challenge.',
         {},

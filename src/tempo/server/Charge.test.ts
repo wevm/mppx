@@ -1031,6 +1031,20 @@ describe('tempo', () => {
         await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
           'Hash credentials are not supported for a challenge with a memo.',
         )
+
+        // The client refuses to push such a challenge rather than broadcast a refused payment.
+        const pushClient = Mppx_client.create({
+          polyfill: false,
+          methods: [tempo_client({ account: accounts[1], mode: 'push', getClient: () => client })],
+        })
+        await expect(
+          pushClient.createCredential(
+            new Response(null, {
+              status: 402,
+              headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+            }),
+          ),
+        ).rejects.toThrow('Push mode is not supported for a challenge with a memo.')
       })
 
       test('accepts a batched payment whose first transfer pays another challenge', async () => {
@@ -1109,6 +1123,11 @@ describe('tempo', () => {
           )
           await expect(
             handler.verifyCredential(hashCredential(first!, hash)),
+          ).resolves.toMatchObject({ status: 'success' })
+          // The later challenge matches its own split, not the earlier one with the same amount.
+          // A fresh store, since this server keys its replay record by transaction hash.
+          await expect(
+            create().verifyCredential(hashCredential(second!, hash)),
           ).resolves.toMatchObject({ status: 'success' })
         })
 
