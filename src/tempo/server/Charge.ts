@@ -310,15 +310,20 @@ export function charge<const parameters extends charge.Parameters>(
     } = context
     if (supportedModes && !supportedModes.includes('push'))
       throw new MismatchError('Hash credentials are not supported for this challenge.', {})
+    // Read from the signed Challenge: its binding omits `feePayer`, so the route's current
+    // request can differ from what the client was offered.
+    const offered = credential.challenge.request.methodDetails as
+      | { feePayer?: unknown; memo?: unknown }
+      | undefined
     // The server offered to pay fees, so the client must send a transaction for it to sponsor.
-    if (methodDetails?.feePayer === true)
+    if (offered?.feePayer === true)
       throw new MismatchError(
         'Hash credentials are not supported when the server pays transaction fees.',
         {},
       )
     // A server memo is shared by every payer of a route, so it can't bind a pushed transfer
     // to the client that claims it.
-    if ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined)
+    if (offered?.memo !== undefined)
       throw new MismatchError('Hash credentials are not supported for a challenge with a memo.', {})
 
     const source = parseHashCredentialSource({

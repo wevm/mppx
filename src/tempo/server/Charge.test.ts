@@ -1059,6 +1059,31 @@ describe('tempo', () => {
         ).resolves.toMatchObject({ status: 'success' })
       })
 
+      test('checks sponsorship on the signed challenge, not the current route', async () => {
+        const unsponsored = create()
+        const sponsored = create({ feePayer: accounts[0] })
+
+        // Pay through the route, which recomputes its request rather than echoing the Challenge.
+        const payRoute = (handler: ReturnType<typeof create>, credential: string) =>
+          handler.charge({ amount: '1', decimals: 6 })(
+            new Request('https://example.com', { headers: { Authorization: credential } }),
+          )
+
+        // Offered unsponsored: accepted even if the route now sponsors.
+        const plain = await issue(unsponsored)
+        const plainHash = await push([pay(plain.id)])
+        expect((await payRoute(sponsored, hashCredential(plain, plainHash))).status).toBe(200)
+
+        // Offered sponsored: rejected even if the route no longer sponsors.
+        const offered = await issue(sponsored)
+        const offeredHash = await push([pay(offered.id)])
+        const rejected = await payRoute(unsponsored, hashCredential(offered, offeredHash))
+        if (rejected.status !== 402) throw new Error('expected the payment to be rejected')
+        expect(await rejected.challenge.text()).toContain(
+          'Hash credentials are not supported when the server pays transaction fees.',
+        )
+      })
+
       test('accepts a batched payment whose first transfer pays another challenge', async () => {
         const handler = create()
         const challenge = await issue(handler)
