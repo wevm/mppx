@@ -114,6 +114,71 @@ describe('tempo.charge client zone selection', () => {
     expect(String(error)).not.toContain('zone used')
   })
 
+  describe('a memo offer that takes only push', () => {
+    // A memo the server requires on the primary transfer, which it refuses on a pushed payment.
+    // A Zone withdrawal carries its own challenge-bound memo instead.
+    const memo = `0x${'ab'.repeat(32)}` as const
+
+    async function memoChallenge(request: Record<string, unknown> = {}) {
+      const c = await challenge({ supportedModes: ['push'], ...request })
+      return {
+        ...c,
+        request: {
+          ...c.request,
+          methodDetails: { ...(c.request.methodDetails as Record<string, unknown>), memo },
+        },
+      } as typeof c
+    }
+
+    test('is kept for a Zone that can pay it, and paid from the Zone', async () => {
+      const method = tempo_client.charge({
+        getClient: () => l1,
+        zone: { client: zoneClient(1_424_310_003) },
+      })
+      const c = await memoChallenge()
+      expect(method.canHandleChallenge!({ challenge: c })).toBe(true)
+      const mppx = Mppx_client.create({ methods: [method], polyfill: false })
+      const prepared = await mppx.preparePayment(
+        new Response(null, {
+          headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+          status: 402,
+        }),
+      )
+      expect(prepared.challenge.id).toBe(c.id)
+      await expect(method.createCredential({ challenge: c as never, context: {} })).rejects.toThrow(
+        'zone used',
+      )
+    })
+
+    test.each([
+      { name: 'without a Zone', zone: undefined, context: undefined, expires: undefined },
+      {
+        name: 'for a Zone the challenge does not accept',
+        zone: { client: zoneClient(1_424_310_004) },
+        context: undefined,
+        expires: undefined,
+      },
+      {
+        name: 'when the caller pays by pull',
+        zone: { client: zoneClient(1_424_310_003) },
+        context: { mode: 'pull' as const },
+        expires: undefined,
+      },
+      {
+        name: 'when a Zone withdrawal could not settle before it expires',
+        zone: { client: zoneClient(1_424_310_003), settlementTimeoutMs: 60_000 },
+        context: undefined,
+        expires: 30_000,
+      },
+    ])('is skipped $name', async ({ context, expires, zone }) => {
+      const method = tempo_client.charge({ getClient: () => l1, ...(zone ? { zone } : {}) })
+      const c = await memoChallenge(
+        expires ? { expires: new Date(Date.now() + expires).toISOString() } : {},
+      )
+      expect(method.canHandleChallenge!({ challenge: c, context })).toBe(false)
+    })
+  })
+
   test.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
     'rejects zone.settlementTimeoutMs %s before any withdrawal',
     (settlementTimeoutMs) => {

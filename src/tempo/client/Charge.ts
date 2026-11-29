@@ -27,6 +27,7 @@ import * as Credential from '../../Credential.js'
 import * as Currency from '../../Currency.js'
 import * as Errors from '../../Errors.js'
 import * as Expires from '../../Expires.js'
+import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as ChallengeMeta from '../../internal/challengeMeta.js'
 import * as Method from '../../Method.js'
 import * as PaymentRequest from '../../PaymentRequest.js'
@@ -114,23 +115,45 @@ export function charge(parameters: charge.Parameters = {}) {
   // Zone withdrawals still settling, by challenge, so a retry resumes waiting instead of paying again.
   const pendingZoneWithdrawals = new Map<string, PendingZoneWithdrawal>()
 
+  /**
+   * Whether the client can pay a challenge in `explicitMode`, or in any mode the challenge takes
+   * when undefined: by transfer, by signed proof for a zero amount, or from the configured Zone.
+   * Selection skips a challenge it can't pay, so a payable offer can be chosen instead.
+   */
+  function isPayable(
+    challenge: ZoneCredentialOptions['challenge'],
+    explicitMode: Methods.ChargeMode | undefined,
+  ) {
+    const request = challenge.request as ChargeRequest
+    if (canPayByTransfer(request, explicitMode)) return true
+    // Only an unpayable transfer parses the amount: a zero amount is paid with a signed proof.
+    if (BigInt(request.amount) === 0n) return true
+    // The chain the client would sign on, when it is known before a client resolves it.
+    const chainId =
+      request.methodDetails?.chainId ??
+      parameters.expectedChainId ??
+      (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined)
+    const zoneId = zonePath(parameters, request, chainId, explicitMode)
+    if (zoneId === undefined) return false
+    // A Zone pays by resuming an outstanding withdrawal or by one that settles before expiry.
+    return (
+      hasZoneWithdrawal(pendingZoneWithdrawals, challenge, zoneId) ||
+      settlesBeforeExpiry(challenge.expires, parameters.zone?.settlementTimeoutMs)
+    )
+  }
+
   const method = Method.toClient(Methods.charge, {
-    // Skip offers that violate client policy so an acceptable offer can be chosen.
-    canHandleChallenge({ challenge }) {
+    // Skip offers that violate client policy or that the client can't pay, so an acceptable
+    // offer can be chosen.
+    canHandleChallenge({ challenge, context }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
-        // A challenge with a server memo can't be paid by push, so one that takes only push
-        // can't be paid at all: leave it for another offer.
-        const { amount, methodDetails } = challenge.request as ChargeRequest
-        const modes = methodDetails?.supportedModes as readonly string[] | undefined
-        if (
-          (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined &&
-          modes &&
-          !modes.includes('pull') &&
-          BigInt(amount) > 0n
-        )
-          return false
-        return true
+        // Without the caller's context yet, its mode may still pick any the challenge takes.
+        const explicitMode =
+          context === AcceptPayment.deferredContext
+            ? undefined
+            : ((context as ChargeContext | undefined)?.mode ?? parameters.mode)
+        return isPayable(challenge as ZoneCredentialOptions['challenge'], explicitMode)
       } catch {
         return false
       }
@@ -168,27 +191,9 @@ export function charge(parameters: charge.Parameters = {}) {
       const supportedModes = (methodDetails?.supportedModes as
         | readonly Methods.ChargeMode[]
         | undefined) ?? ['pull', 'push']
-      const zoneChain = parameters.zone?.client.chain
-      const zoneId = parameters.zone
-        ? (parameters.zone.zoneId ?? Zone.idFromChainId(zoneChain?.id ?? 0))
-        : undefined
-      // A Zone ID is only unique per parent chain, so the Zone must settle on the challenge's chain.
-      const zoneParentChainId =
-        (zoneChain as { sourceId?: number } | undefined)?.sourceId ??
-        (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
-      const explicitMode = context?.mode ?? parameters.mode
+      const zoneId = zonePath(parameters, request, chainId, context?.mode ?? parameters.mode)
       // Pay from a Zone balance when the challenge accepts the configured Zone.
-      // Zone payments are push payments, so they follow the challenge's and client's modes.
-      if (
-        BigInt(amount) > 0n &&
-        parameters.zone &&
-        zoneId !== undefined &&
-        zoneParentChainId === chainId &&
-        supportedModes.includes('push') &&
-        (explicitMode === undefined || explicitMode === 'push') &&
-        Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
-        !methodDetails?.splits
-      ) {
+      if (BigInt(amount) > 0n && parameters.zone && zoneId !== undefined) {
         const options = {
           // The withdrawal fee is paid on top of the amount, so both must fit the caps.
           assertFee: (fee: bigint) =>
@@ -670,6 +675,53 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
     return entry
   }
   return undefined
+}
+
+/**
+ * Whether the client can pay a challenge with a Tempo transfer in `explicitMode`, or in any mode
+ * the challenge takes when undefined. A server memo is shared by every payer of a route, so the
+ * server refuses a pushed payment that carries it: such a challenge is paid only by pull.
+ */
+function canPayByTransfer(request: ChargeRequest, explicitMode: Methods.ChargeMode | undefined) {
+  const { methodDetails } = request
+  const supportedModes = (methodDetails?.supportedModes as
+    | readonly Methods.ChargeMode[]
+    | undefined) ?? ['pull', 'push']
+  const serverMemo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
+  if (explicitMode)
+    return supportedModes.includes(explicitMode) && !(serverMemo && explicitMode === 'push')
+  return !serverMemo || supportedModes.includes('pull')
+}
+
+/**
+ * Returns the configured Zone's ID when it can pay a challenge, else `undefined`: the challenge
+ * accepts the Zone, has no splits and takes push, which `explicitMode` allows, since Zone
+ * payments are push payments. A Zone ID is only unique per parent chain, so the Zone must settle
+ * on `chainId`, which is checked once known.
+ */
+function zonePath(
+  parameters: charge.Parameters,
+  request: ChargeRequest,
+  chainId: number | undefined,
+  explicitMode: Methods.ChargeMode | undefined,
+): number | undefined {
+  const { zone } = parameters
+  if (!zone) return undefined
+  const { methodDetails } = request
+  const supportedModes = (methodDetails?.supportedModes as
+    | readonly Methods.ChargeMode[]
+    | undefined) ?? ['pull', 'push']
+  if (!supportedModes.includes('push')) return undefined
+  if (explicitMode !== undefined && explicitMode !== 'push') return undefined
+  if (methodDetails?.splits) return undefined
+  const zoneChain = zone.client.chain
+  const zoneId = zone.zoneId ?? Zone.idFromChainId(zoneChain?.id ?? 0)
+  const parentChainId =
+    (zoneChain as { sourceId?: number } | undefined)?.sourceId ??
+    (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
+  if (chainId !== undefined && parentChainId !== chainId) return undefined
+  if (!Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId)) return undefined
+  return zoneId
 }
 
 /**

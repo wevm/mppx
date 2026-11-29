@@ -18,6 +18,7 @@ import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
+import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as defaults from '../internal/defaults.js'
 import * as Methods from '../Methods.js'
 import { charge } from './Charge.js'
@@ -2212,6 +2213,151 @@ describe('challenge selection policy', () => {
         bigInt.mockRestore()
       }
     })
+  })
+})
+
+describe('offers the client cannot pay', () => {
+  // A memo the server requires on the primary transfer, which it refuses on a pushed payment.
+  const memo = `0x${'ab'.repeat(32)}` as const
+
+  function offer({
+    memo,
+    ...overrides
+  }: Record<string, unknown> & { memo?: `0x${string}` | undefined }) {
+    const challenge = createChallenge({ chainId: 42431, ...overrides } as never)
+    if (!memo) return challenge
+    return {
+      ...challenge,
+      request: {
+        ...challenge.request,
+        methodDetails: { ...challenge.request.methodDetails, memo },
+      },
+    } as typeof challenge
+  }
+
+  function paymentRequired(offers: readonly ReturnType<typeof offer>[]) {
+    const challenges = offers.map((offer, index) => ({ ...offer, id: `offer-${index}` }))
+    return new Response(null, {
+      headers: { 'WWW-Authenticate': challenges.map(Challenge.serialize).join(', ') },
+      status: 402,
+    })
+  }
+
+  test.each([
+    {
+      name: 'automatic mode skips a memo offer that takes only push',
+      options: {},
+      offers: [
+        { amount: '1', memo, supportedModes: ['push'] as const },
+        { amount: '1', supportedModes: ['push'] as const },
+      ],
+      selected: 1,
+    },
+    {
+      name: 'automatic mode keeps a memo offer that takes pull',
+      options: {},
+      offers: [
+        { amount: '1', memo, supportedModes: ['pull', 'push'] as const },
+        { amount: '1', supportedModes: ['push'] as const },
+      ],
+      selected: 0,
+    },
+    {
+      name: 'automatic mode keeps a zero-amount memo offer that takes only push',
+      options: {},
+      offers: [
+        { amount: '0', memo, supportedModes: ['push'] as const },
+        { amount: '1', supportedModes: ['push'] as const },
+      ],
+      selected: 0,
+    },
+    {
+      name: 'explicit push skips a memo offer that also takes pull',
+      options: { mode: 'push' },
+      offers: [
+        { amount: '1', memo, supportedModes: ['pull', 'push'] as const },
+        { amount: '1', supportedModes: ['push'] as const },
+      ],
+      selected: 1,
+    },
+    {
+      name: 'explicit push skips an offer that takes only pull',
+      options: { mode: 'push' },
+      offers: [
+        { amount: '1', supportedModes: ['pull'] as const },
+        { amount: '1', supportedModes: ['pull', 'push'] as const },
+      ],
+      selected: 1,
+    },
+    {
+      name: 'explicit pull skips an offer that takes only push',
+      options: { mode: 'pull' },
+      offers: [
+        { amount: '1', supportedModes: ['push'] as const },
+        { amount: '1', memo, supportedModes: ['pull'] as const },
+      ],
+      selected: 1,
+    },
+  ])('$name', async ({ options, offers, selected }) => {
+    const mppx = Mppx.create({
+      methods: [charge({ account, ...(options as charge.Parameters) })],
+      polyfill: false,
+    })
+    const prepared = await mppx.preparePayment(paymentRequired(offers.map(offer)))
+    expect(prepared.challenge.id).toBe(`offer-${selected}`)
+  })
+
+  test('fetch pays a later offer when the first one has a memo an explicit push client cannot pay', async () => {
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      new Request(input, init).headers.has('Authorization')
+        ? new Response('OK')
+        : paymentRequired([
+            offer({ amount: '1', memo, supportedModes: ['pull', 'push'] }),
+            offer({ amount: '1', supportedModes: ['push'] }),
+          ]),
+    )
+    const mppx = Mppx.create({
+      fetch: upstream as never,
+      methods: [charge({ account, mode: 'push' })],
+      polyfill: false,
+    })
+    const selected: string[] = []
+    // Pay with a stand-in credential, so the test reads which offer was chosen without paying.
+    mppx.onChallengeReceived(({ challenge }) => {
+      selected.push(challenge.id)
+      return Credential.serialize({
+        challenge,
+        payload: { hash: `0x${'00'.repeat(32)}`, type: 'hash' },
+      })
+    })
+    const response = await mppx.fetch('https://api.example.com/resource')
+    expect(response.status).toBe(200)
+    expect(selected).toEqual(['offer-1'])
+  })
+
+  test('a memo offer follows the mode the caller passes at selection', () => {
+    const dual = offer({ amount: '1', memo, supportedModes: ['pull', 'push'] })
+    const automatic = charge({ account })
+    expect(automatic.canHandleChallenge!({ challenge: dual } as never)).toBe(true)
+    expect(automatic.canHandleChallenge!({ challenge: dual, context: { mode: 'push' } })).toBe(
+      false,
+    )
+    const push = charge({ account, mode: 'push' })
+    expect(push.canHandleChallenge!({ challenge: dual } as never)).toBe(false)
+    expect(push.canHandleChallenge!({ challenge: dual, context: { mode: 'pull' } })).toBe(true)
+    // Before the caller's context is known, it may still choose pull.
+    expect(
+      push.canHandleChallenge!({ challenge: dual, context: AcceptPayment.deferredContext }),
+    ).toBe(true)
+  })
+
+  test('a memo offer that takes only push is unpayable in any mode', () => {
+    const pushOnly = offer({ amount: '1', memo, supportedModes: ['push'] })
+    const method = charge({ account })
+    expect(method.canHandleChallenge!({ challenge: pushOnly } as never)).toBe(false)
+    expect(
+      method.canHandleChallenge!({ challenge: pushOnly, context: AcceptPayment.deferredContext }),
+    ).toBe(false)
   })
 })
 
