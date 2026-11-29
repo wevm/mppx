@@ -310,12 +310,28 @@ export function charge<const parameters extends charge.Parameters>(
     } = context
     if (supportedModes && !supportedModes.includes('push'))
       throw new MismatchError('Hash credentials are not supported for this challenge.', {})
+    // The server offered to pay fees, so the client must send a transaction for it to sponsor.
+    if (methodDetails?.feePayer === true)
+      throw new MismatchError(
+        'Hash credentials are not supported when the server pays transaction fees.',
+        {},
+      )
+    // A server memo is shared by every payer of a route, so it can't bind a pushed transfer
+    // to the client that claims it.
+    if ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined)
+      throw new MismatchError('Hash credentials are not supported for a challenge with a memo.', {})
 
     const source = parseHashCredentialSource({
       chainId: chainId ?? client.chain?.id,
       source: credential.source,
     })
-    const transfers = getExpectedTransfers({ amount, methodDetails, recipient })
+    // Only a primary transfer carrying this challenge's attribution memo counts toward it.
+    const transfers = getExpectedTransfers({
+      amount,
+      binding: { challengeId: challenge.id, realm: challenge.realm, required: true },
+      methodDetails,
+      recipient,
+    })
     const receipt = await getTransactionReceipt(client, {
       hash: payload.hash as `0x${string}`,
     })
@@ -728,8 +744,11 @@ export function charge<const parameters extends charge.Parameters>(
       if (request.machineTokenEnabled && !MachineTokenCharge.isSupported(chainId))
         throw new Error(`Machine tokens are not supported on chainId ${chainId}.`)
 
+      const modes = (request.supportedModes ?? supportedModes) as readonly string[] | undefined
       const resolvedFeePayer = (() => {
         if (request.feePayer === false) return credential ? false : undefined
+        // Push payments can't be sponsored, so a push-only route doesn't offer to pay fees.
+        if (modes && !modes.includes('pull')) return undefined
         const account = Account.is(request.feePayer) ? request.feePayer : feePayer
         if (credential) return account ?? (remoteFeePayer ? true : undefined)
         return account || remoteFeePayer ? true : undefined
@@ -738,7 +757,6 @@ export function charge<const parameters extends charge.Parameters>(
       // Issued sponsored challenges must leave room for the fee payer's
       // minimum remaining validity, or every credential for them is rejected.
       // Zero-amount proofs and push-only routes never use the fee payer.
-      const modes = (request.supportedModes ?? supportedModes) as readonly string[] | undefined
       if (
         !credential &&
         resolvedFeePayer &&
@@ -1478,12 +1496,20 @@ function chargeBinding(request: ChargeRequest) {
 type ExpectedTransfer = {
   amount: string
   allowAnyMemo?: boolean | undefined
+  /** The challenge whose attribution memo this transfer must carry. */
+  binding?: ChallengeBinding | undefined
   memo?: `0x${string}` | undefined
   recipient: `0x${string}`
 }
 
+/**
+ * The transfers a charge expects. With binding (push payments), the primary transfer must carry
+ * an attribution memo bound to that challenge, so transfers for other challenges in the same
+ * transaction are skipped rather than matched.
+ */
 function getExpectedTransfers(parameters: {
   amount: string
+  binding?: ChallengeBinding | undefined
   methodDetails: { splits?: readonly Charge_internal.Split[] | undefined } | undefined
   recipient: `0x${string}`
 }): ExpectedTransfer[] {
@@ -1493,10 +1519,12 @@ function getExpectedTransfers(parameters: {
       splits: parameters.methodDetails?.splits,
     },
     recipient: parameters.recipient,
-  }).map((transfer) => ({
-    ...transfer,
-    ...(!transfer.memo ? { allowAnyMemo: true } : {}),
-  })) as ExpectedTransfer[]
+  }).map((transfer, index) => {
+    // Matching checks binding first; allowAnyMemo keeps the fee-payer route check accepting it.
+    if (index === 0 && parameters.binding)
+      return { ...transfer, allowAnyMemo: true, binding: parameters.binding }
+    return { ...transfer, ...(!transfer.memo ? { allowAnyMemo: true } : {}) }
+  }) as ExpectedTransfer[]
 }
 
 function assertTransferCalls(
@@ -1518,8 +1546,10 @@ function assertTransferCalls(
   // Match memo-specific transfers before wildcards to avoid greedy
   // consumption of memo-bearing calls by allowAnyMemo entries.
   const sorted = [...parameters.transfers].sort((a, b) => {
-    if (a.memo && !b.memo) return -1
-    if (!a.memo && b.memo) return 1
+    const aSpecific = !!(a.memo || a.binding)
+    const bSpecific = !!(b.memo || b.binding)
+    if (aSpecific && !bSpecific) return -1
+    if (!aSpecific && bSpecific) return 1
     return 0
   })
 
@@ -1533,6 +1563,8 @@ function assertTransferCalls(
 
       if (!TempoAddress.isEqual(decoded.recipient, expected.recipient)) return false
       if (decoded.amount !== expected.amount) return false
+      if (expected.binding)
+        return !!decoded.memo && isChallengeBound([decoded.memo as `0x${string}`], expected.binding)
       if (expected.memo) {
         return decoded.memo?.toLowerCase() === expected.memo.toLowerCase()
       }
@@ -1636,25 +1668,34 @@ async function assertTransferLogs(
   // Match memo-specific transfers before wildcards to avoid greedy
   // consumption of memo-bearing logs by allowAnyMemo entries.
   const sorted = [...parameters.transfers].sort((a, b) => {
-    if (a.memo && !b.memo) return -1
-    if (!a.memo && b.memo) return 1
+    const aSpecific = !!(a.memo || a.binding)
+    const bSpecific = !!(b.memo || b.binding)
+    if (aSpecific && !bSpecific) return -1
+    if (!aSpecific && bSpecific) return 1
     return 0
   })
 
   for (const transfer of sorted) {
     let matchIndex = -1
+    // A transfer with the right amount and recipient whose memo isn't bound to this challenge.
+    let unboundIndex = -1
     for (const [index, log] of logs.entries()) {
       if (used.has(index)) continue
       if (!TempoAddress.isEqual(log.address, parameters.currency)) continue
       if (!TempoAddress.isEqual(log.args.to, transfer.recipient)) continue
       if (log.args.amount.toString() !== transfer.amount) continue
       const memoMatches = (() => {
+        if (transfer.binding)
+          return log.kind === 'memo' && isChallengeBound([log.args.memo], transfer.binding)
         if (transfer.memo)
           return log.kind === 'memo' && log.args.memo.toLowerCase() === transfer.memo.toLowerCase()
         if (transfer.allowAnyMemo) return log.kind === 'transfer' || log.kind === 'memo'
         return log.kind === 'transfer'
       })()
-      if (!memoMatches) continue
+      if (!memoMatches) {
+        if (transfer.binding && unboundIndex === -1) unboundIndex = index
+        continue
+      }
       // A Zone portal's payout settles a Zone withdrawal, which pays only through its `zone`
       // credential, so the same settlement can't also be redeemed by transaction hash.
       if (Zone.isPortalAddress(log.args.from)) continue
@@ -1674,6 +1715,11 @@ async function assertTransferLogs(
     }
 
     if (matchIndex === -1) {
+      if (unboundIndex !== -1)
+        throw new MismatchError(
+          'Payment verification failed: memo is not bound to this challenge.',
+          {},
+        )
       throw new MismatchError('Payment verification failed: no matching transfer found.', {
         amount: transfer.amount,
         currency: parameters.currency,

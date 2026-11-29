@@ -1427,15 +1427,24 @@ describe('tempo.charge client', () => {
       expect(signTransaction).not.toHaveBeenCalled()
     })
 
-    test('signs a sponsored challenge expiring in under 15 seconds in push mode', async () => {
+    test('pays a push-only challenge expiring in under 15 seconds', async () => {
       const { prepareTransactionRequest, result, sendTransactionSync } = await sign({
         expires: at(base + 5),
-        feePayer: true,
         supportedModes: ['push'],
       })
       expect(result).toBeUndefined()
       expect(prepareTransactionRequest).not.toHaveBeenCalled()
       expect(sendTransactionSync).toHaveBeenCalledOnce()
+    })
+
+    test('refuses a sponsored challenge that supports only push', async () => {
+      const { result, sendTransactionSync } = await sign({
+        expires: at(base + 60),
+        feePayer: true,
+        supportedModes: ['push'],
+      })
+      expect(result?.message).toContain('pays transaction fees but does not support pull mode')
+      expect(sendTransactionSync).not.toHaveBeenCalled()
     })
 
     test('signs an unsponsored challenge expiring in under 15 seconds', async () => {

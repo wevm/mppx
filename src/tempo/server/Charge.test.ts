@@ -372,9 +372,10 @@ describe('tempo', () => {
             : { type: 'transaction' as const, signature }
         const credential = Credential.serialize(Credential.from({ challenge, payload }))
         rpcMethods.length = 0
-        // Push payments (hash) must carry the challenge-bound memo. Pull payments need no
+        // Push payments (hash) must carry the challenge-bound memo on the primary transfer. Pull payments need no
         // memo. Both reject any attribution memo for another realm or challenge.
-        const expectAccepted = mode === 'hash' ? accepted && memos.includes('bound') : accepted
+        // A push payment's primary transfer must carry it: a memo only on the split doesn't count.
+        const expectAccepted = mode === 'hash' ? accepted && memos[0] === 'bound' : accepted
 
         if (expectAccepted) {
           await expect(handler.validateCredential(credential)).resolves.toMatchObject({
@@ -964,6 +965,125 @@ describe('tempo', () => {
       expect(body.detail).toContain('Hash credentials are not supported for this challenge.')
 
       httpServer.close()
+    })
+
+    describe('spec push-payment rules', () => {
+      const issue = async (handler: ReturnType<typeof create>) => {
+        const result = await handler.charge({ amount: '1', decimals: 6 })(
+          new Request('https://example.com'),
+        )
+        if (result.status !== 402) throw new Error('expected payment challenge')
+        return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+      }
+      const push = async (calls: readonly unknown[]) => {
+        const prepared = await prepareTransactionRequest(client, {
+          account: accounts[1],
+          calls,
+          nonceKey: 'expiring',
+        } as never)
+        prepared.gas = prepared.gas! + 5_000n
+        const serializedTransaction = await signTransaction(client, prepared as never)
+        return (await sendRawTransactionSync(client, { serializedTransaction })).transactionHash
+      }
+      const pay = (challengeId: string) =>
+        tokenTransferCall({
+          amount: 1_000_000n,
+          to: accounts[0].address,
+          token: asset,
+          memo: Attribution.encode({ challengeId, serverId: realm }),
+        })
+      const hashCredential = (challenge: Challenge.Challenge, hash: Hex.Hex) =>
+        Credential.serialize(
+          Credential.from({ challenge, payload: { type: 'hash' as const, hash } }),
+        )
+      const create = (options: { feePayer?: (typeof accounts)[0] } = {}) =>
+        Mppx_server.create({
+          methods: [
+            tempo_server.charge({
+              getClient: () => client,
+              currency: asset,
+              account: accounts[0],
+              ...options,
+              store: Store.memory(),
+            }),
+          ],
+          realm,
+          secretKey,
+        })
+
+      test('rejects a hash credential when the server pays transaction fees', async () => {
+        const handler = create({ feePayer: accounts[0] })
+        const challenge = await issue(handler)
+        expect(challenge.request.methodDetails?.feePayer).toBe(true)
+        const hash = await push([pay(challenge.id)])
+        await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
+          'Hash credentials are not supported when the server pays transaction fees.',
+        )
+      })
+
+      test('rejects a hash credential for a challenge with a server memo', async () => {
+        const handler = create()
+        const issued = await issue(handler)
+        const memo = `0x${'ab'.repeat(32)}` as const
+        // Sign a challenge that sets `methodDetails.memo`, which mppx servers never issue.
+        const { id: _id, ...rest } = issued
+        const challenge = Challenge.from({
+          ...rest,
+          request: {
+            ...issued.request,
+            methodDetails: { ...issued.request.methodDetails, memo },
+          },
+          secretKey,
+        } as never) as unknown as Challenge.Challenge
+        const hash = await push([
+          tokenTransferCall({ amount: 1_000_000n, to: accounts[0].address, token: asset, memo }),
+        ])
+        await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
+          'Hash credentials are not supported for a challenge with a memo.',
+        )
+      })
+
+      test('a push-only route on a sponsoring server neither offers sponsorship nor rejects push', async () => {
+        const handler = create({ feePayer: accounts[0] })
+        const result = await handler.charge({ amount: '1', decimals: 6, supportedModes: ['push'] })(
+          new Request('https://example.com'),
+        )
+        if (result.status !== 402) throw new Error('expected payment challenge')
+        const challenge = Challenge.fromResponse(result.challenge, {
+          methods: [tempo_client.charge()],
+        })
+        expect(challenge.request.methodDetails?.feePayer).toBeUndefined()
+        const hash = await push([pay(challenge.id)])
+        await expect(
+          handler.verifyCredential(hashCredential(challenge, hash)),
+        ).resolves.toMatchObject({ status: 'success' })
+      })
+
+      test('accepts a batched payment whose first transfer pays another challenge', async () => {
+        const handler = create()
+        const challenge = await issue(handler)
+        const other = await issue(handler)
+        const hash = await push([pay(other.id), pay(challenge.id)])
+        await expect(
+          handler.verifyCredential(hashCredential(challenge, hash)),
+        ).resolves.toMatchObject({ status: 'success' })
+      })
+
+      test('client pays a sponsored challenge with a transaction, and refuses explicit push', async () => {
+        const handler = create({ feePayer: accounts[0] })
+        const challenge = await issue(handler)
+        const response = new Response(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        })
+        const pushClient = Mppx_client.create({
+          polyfill: false,
+          methods: [tempo_client({ account: accounts[1], mode: 'push', getClient: () => client })],
+        })
+        await expect(pushClient.createCredential(response)).rejects.toThrow(
+          'Push mode is not supported when the server pays transaction fees.',
+        )
+      })
     })
 
     test('behavior: rejects transaction credential when challenge supports only push', async () => {
