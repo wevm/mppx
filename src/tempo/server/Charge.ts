@@ -270,6 +270,7 @@ export function charge<const parameters extends charge.Parameters>(
     assertChallengeBoundCallMemo(matchedCalls, {
       challengeId: context.challenge.id,
       realm: context.challenge.realm,
+      required: !isFeePayerTx,
     })
 
     if (machineRoute)
@@ -1062,11 +1063,6 @@ export function charge<const parameters extends charge.Parameters>(
                   ? Number.POSITIVE_INFINITY
                   : transaction.validBefore * 1_000 + 2_000
               let receipt: TransactionReceipt
-              // Set when the node already held the transaction this server
-              // sent: someone else (another server, or anyone who saw it
-              // pending) may have submitted it, so its receipt pays this
-              // challenge only with an attribution memo bound to it.
-              let submittedElsewhere = false
               try {
                 receipt = await withDeadline(
                   sendRawTransactionSync(client, {
@@ -1080,10 +1076,9 @@ export function charge<const parameters extends charge.Parameters>(
                 if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
                 // A duplicate of this server's own earlier broadcast for this
                 // challenge, whose outcome was unknown, is not someone else's.
-                submittedElsewhere =
+                duplicateElsewhere =
                   isDuplicateBroadcastError(broadcastError) &&
                   !(await isOwnBroadcast(store, finalHash, challenge.id))
-                duplicateElsewhere = submittedElsewhere
                 // The node may have accepted the transaction, so poll for its receipt.
                 const timeout = Math.min(deadline, validUntil) - Date.now()
                 let recovered: TransactionReceipt | undefined
@@ -1110,8 +1105,8 @@ export function charge<const parameters extends charge.Parameters>(
                 receipt = recovered
                 // The record of this server's own broadcast may have landed while
                 // polling, written by the request whose outcome was unknown.
-                if (submittedElsewhere && (await isOwnBroadcast(store, finalHash, challenge.id)))
-                  submittedElsewhere = duplicateElsewhere = false
+                if (duplicateElsewhere && (await isOwnBroadcast(store, finalHash, challenge.id)))
+                  duplicateElsewhere = false
               }
               if (reservation) await SponsorBudget.release(sponsorBudgetStore!, reservation)
               const matchedLogs = await assertTransferLogs(receipt, {
@@ -1123,7 +1118,7 @@ export function charge<const parameters extends charge.Parameters>(
               assertChallengeBoundMemo(matchedLogs, {
                 challengeId: challenge.id,
                 realm: challenge.realm,
-                required: submittedElsewhere && !isFeePayerTx,
+                required: !isFeePayerTx,
               })
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({
@@ -2179,8 +2174,9 @@ type ChallengeBinding = {
    * Whether the payment must carry an attribution memo bound to this challenge. Push payments
    * (hash and Zone credentials) are already settled, so only the memo ties them to one
    * challenge: without it, the same settlement could pay for another challenge. Pull
-   * payments (transaction credentials) are broadcast by the server from the client's own
-   * signed transaction, which the chain accepts once, so their memo is optional.
+   * payments (transaction credentials) need it too unless the server co-signs them as fee
+   * payer: anyone holding the client's signed transaction can submit it, so only the memo
+   * ties its settlement to this challenge.
    */
   required?: boolean | undefined
 }
@@ -2190,9 +2186,9 @@ type ChallengeBinding = {
  * that is not for this challenge's realm and ID is rejected, whatever the credential type:
  * a pull payment carrying another realm's attribution memo could later be presented to that
  * realm as a push payment, and that realm keeps no record of it. With required (push
- * payments), at least one matched transfer must also carry an attribution memo bound to this
- * challenge. Otherwise (pull payments) plain transfers and memos not in attribution format
- * are accepted.
+ * payments and unsponsored pull payments), at least one matched transfer must also carry an
+ * attribution memo bound to this challenge. Otherwise (sponsored pull payments) plain
+ * transfers and memos not in attribution format are accepted.
  * @internal
  */
 function isChallengeBound(
