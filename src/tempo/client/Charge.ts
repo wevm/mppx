@@ -119,6 +119,15 @@ export function charge(parameters: charge.Parameters = {}) {
     canHandleChallenge({ challenge }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
+        // A client set to push can't pay an offer that is sponsored or doesn't take push.
+        const { amount, methodDetails } = challenge.request as ChargeRequest
+        if (parameters.mode === 'push' && BigInt(amount) > 0n) {
+          const modes = (methodDetails?.supportedModes as readonly string[] | undefined) ?? [
+            'pull',
+            'push',
+          ]
+          if (methodDetails?.feePayer === true || !modes.includes('push')) return false
+        }
         return true
       } catch {
         return false

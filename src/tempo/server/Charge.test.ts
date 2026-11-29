@@ -877,7 +877,7 @@ describe('tempo', () => {
       expect(response.status).toBe(402)
 
       await expect(mppx.createCredential(response)).rejects.toThrow(
-        'Challenge does not support push mode.',
+        'No method found for challenges: tempo.charge',
       )
 
       httpServer.close()
@@ -1163,6 +1163,68 @@ describe('tempo', () => {
         }
       })
 
+      describe('batched split challenges', () => {
+        const issueSplit = async (handler: ReturnType<typeof create>) => {
+          const result = await handler.charge({
+            amount: '1',
+            decimals: 6,
+            splits: [{ amount: '0.2', recipient: accounts[2].address }],
+          })(new Request('https://example.com'))
+          if (result.status !== 402) throw new Error('expected payment challenge')
+          return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+        }
+        const transfer = (amount: bigint, to: Hex.Hex, memo?: Hex.Hex) =>
+          tokenTransferCall({ amount, to, token: asset, ...(memo ? { memo } : {}) })
+        const memoOf = (challengeId: string, serverId = realm) =>
+          Attribution.encode({ challengeId, serverId })
+
+        test('accepts a batch whose splits each carry their own challenge memo', async () => {
+          const handler = create()
+          const [first, second] = [await issueSplit(handler), await issueSplit(handler)]
+          const hash = await push(
+            [first!, second!].flatMap((challenge) => [
+              transfer(800_000n, accounts[0].address, memoOf(challenge.id)),
+              transfer(200_000n, accounts[2].address, memoOf(challenge.id)),
+            ]),
+          )
+          await expect(
+            handler.verifyCredential(hashCredential(first!, hash)),
+          ).resolves.toMatchObject({ status: 'success' })
+        })
+
+        test('rejects a plain split when the batch pays a challenge of another realm', async () => {
+          const handler = create()
+          const challenge = await issueSplit(handler)
+          const hash = await push([
+            transfer(800_000n, accounts[0].address, memoOf(challenge.id)),
+            transfer(800_000n, accounts[0].address, memoOf('other-challenge', 'other.example.com')),
+            transfer(200_000n, accounts[2].address),
+          ])
+          await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
+            'memo is not bound to this challenge',
+          )
+        })
+      })
+
+      test('a client set to push skips offers it cannot pay by push', async () => {
+        const sponsoredChallenge = await issue(create({ feePayer: accounts[0] }))
+        const plainChallenge = await issue(create())
+        const pushMethod = tempo_client.charge({
+          account: accounts[1],
+          mode: 'push',
+          getClient: () => client,
+        })
+        expect(pushMethod.canHandleChallenge?.({ challenge: sponsoredChallenge } as never)).toBe(
+          false,
+        )
+        expect(
+          pushMethod.canHandleChallenge?.({
+            challenge: await legacySponsored(create({ feePayer: accounts[0] })),
+          } as never),
+        ).toBe(false)
+        expect(pushMethod.canHandleChallenge?.({ challenge: plainChallenge } as never)).toBe(true)
+      })
+
       test('client refuses explicit push on a sponsored challenge', async () => {
         const handler = create({ feePayer: accounts[0] })
         const pushClient = Mppx_client.create({
@@ -1175,12 +1237,12 @@ describe('tempo', () => {
             headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
           })
         await expect(pushClient.createCredential(respond(await issue(handler)))).rejects.toThrow(
-          'Challenge does not support push mode.',
+          'No method found for challenges: tempo.charge',
         )
         // Older servers' sponsored challenges omit modes; the client still won't push them.
         await expect(
           pushClient.createCredential(respond(await legacySponsored(handler))),
-        ).rejects.toThrow('Push mode is not supported when the server pays transaction fees.')
+        ).rejects.toThrow('No method found for challenges: tempo.charge')
       })
     })
 

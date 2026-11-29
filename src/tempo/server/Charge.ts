@@ -355,15 +355,12 @@ export function charge<const parameters extends charge.Parameters>(
       realm: challenge.realm,
       required: true,
     })
-    // Split transfers aren't bound to one challenge, so a transaction that also pays another
-    // challenge here could count the same split twice once its hash claim expires. Such a
-    // batch pays only one challenge, and only when no split is shared.
-    if (transfers.length > 1)
-      assertNoOtherChallenge(receipt, {
-        challengeId: challenge.id,
-        currency,
-        realm: challenge.realm,
-      })
+    // A counted transfer without this challenge's attribution memo (a plain split) isn't tied to
+    // it, so another challenge paid in the same transaction could count it again once this hash
+    // claim expires. Count such a transfer only when the transaction pays no other challenge.
+    const binding = { challengeId: challenge.id, realm: challenge.realm }
+    if (matchedLogs.some((log) => !isBoundLog(log, binding)))
+      assertNoOtherChallenge(receipt, { ...binding, currency })
     // The payer is the account the matched transfers debited, not the submitter.
     // Settlement-contract transfers are funded by the transaction sender.
     const payers = new Set(
@@ -1771,19 +1768,27 @@ type ParsedTransferLog =
       logIndex: number
     }
 
+/** Whether a transfer log carries an attribution memo bound to this challenge. */
+function isBoundLog(log: TransferLog, binding: ChallengeBinding): boolean {
+  return (
+    log.kind === 'memo' &&
+    Attribution.isMppMemo(log.args.memo) &&
+    Attribution.verifyServer(log.args.memo, binding.realm) &&
+    Attribution.verifyChallengeBinding(log.args.memo, binding.challengeId)
+  )
+}
+
 /**
- * Rejects a transaction that carries an attribution memo for another challenge of this realm.
+ * Rejects a transaction that carries an attribution memo for any other challenge, in any realm.
  * @internal
  */
 function assertNoOtherChallenge(
   receipt: TransactionReceipt,
-  parameters: { challengeId: string; currency: `0x${string}`; realm: string },
+  parameters: ChallengeBinding & { currency: `0x${string}` },
 ) {
   for (const log of getTransferLogEffects(receipt)) {
     if (log.kind !== 'memo' || !TempoAddress.isEqual(log.address, parameters.currency)) continue
-    const memo = log.args.memo
-    if (!Attribution.isMppMemo(memo) || !Attribution.verifyServer(memo, parameters.realm)) continue
-    if (!Attribution.verifyChallengeBinding(memo, parameters.challengeId))
+    if (Attribution.isMppMemo(log.args.memo) && !isBoundLog(log, parameters))
       throw new MismatchError(
         'Payment verification failed: memo is not bound to this challenge.',
         {},
