@@ -788,6 +788,15 @@ export function charge<const parameters extends charge.Parameters>(
         machineTokenEnabled: request.machineTokenEnabled || undefined,
         chainId,
         feePayer: resolvedFeePayer,
+        // A sponsored challenge can't be paid by push, so it says so rather than letting clients
+        // that default to push broadcast a payment the server must refuse.
+        ...(resolvedFeePayer
+          ? {
+              supportedModes: ((modes ?? ['pull', 'push']) as readonly Methods.ChargeMode[]).filter(
+                (mode) => mode !== 'push',
+              ),
+            }
+          : {}),
       }
     },
 
