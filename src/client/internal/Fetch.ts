@@ -647,6 +647,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response,
           transportRequest as never,
         )
+        // A push payment moved funds before the server answered: paying the new Challenge
+        // would pay twice, so hand back its transaction hash to reconcile instead.
+        if (paymentRequired && MethodResponse.getBroadcastHash(selected.method, credential)) {
+          outcomeUnknown = unknownOutcome()
+          throw outcomeUnknown
+        }
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,

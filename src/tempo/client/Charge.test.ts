@@ -1689,6 +1689,21 @@ describe('tempo.charge client', () => {
 
       expect(MethodResponse.getTransactionHash(charge(), credential)).toBe(expected)
     })
+
+    test('reports only push credentials as already broadcast', () => {
+      const hash = `0x${'ab'.repeat(32)}` as const
+      const push = Credential.serialize({
+        challenge: createChallenge(),
+        payload: { hash, type: 'hash' },
+      })
+      const pull = Credential.serialize({
+        challenge: createChallenge(),
+        payload: { signature: unsponsored, type: 'transaction' },
+      })
+
+      expect(MethodResponse.getBroadcastHash(charge(), push)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(charge(), pull)).toBeUndefined()
+    })
   })
 
   describe('chain pinning', () => {

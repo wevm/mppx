@@ -2718,6 +2718,40 @@ describe('Fetch.from: 402 retry path', () => {
     expect(createCredential).toHaveBeenCalledTimes(payments)
   })
 
+  test('does not pay again after a 402 answers a push payment', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    const method = MethodResponse.registerBroadcastHash(
+      MethodResponse.registerTransactionHash(
+        { ...noopMethod, createCredential },
+        (credential) => `hash:${credential}`,
+      ),
+      (credential) => `hash:${credential}`,
+    )
+    const transport = Transport_server.http()
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async (input) => {
+      requests++
+      if (requests === 1) return make402({ id: 'first' })
+      return transport.respondChallenge({
+        challenge: Challenge.fromResponse(make402({ id: 'second' })),
+        error: new Errors.PaymentExpiredError(),
+        input: new Request(input as string),
+      })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const error = await fetch('https://example.com/api').catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'first' },
+      credential: 'credential',
+      transactionHash: 'hash:credential',
+    })
+    expect(createCredential).toHaveBeenCalledTimes(1)
+    expect(requests).toBe(2)
+  })
+
   test.each([
     { name: 'Authorization header', headers: { Authorization: 'Payment previously-settled' } },
     {

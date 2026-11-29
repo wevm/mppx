@@ -513,7 +513,10 @@ export function charge(parameters: charge.Parameters = {}) {
     return promise
   }
   return SpendHooks.register(
-    MethodResponse.registerTransactionHash({ ...method, createCredential }, transactionHash),
+    MethodResponse.registerBroadcastHash(
+      MethodResponse.registerTransactionHash({ ...method, createCredential }, transactionHash),
+      pushedHash,
+    ),
     {
       // The client's spending options refuse what this policy refuses before any funder runs.
       assert: (challenge) =>
@@ -545,6 +548,12 @@ async function getMachineTokenFundingError(
   ).catch(() => undefined)
   if (typeof balance !== 'bigint' || balance >= amount) return undefined
   return MachineTokenCharge.getInsufficientBalanceError(client, { account, amount, chainId })
+}
+
+/** Returns the hash of a push (`hash`) credential's transaction, which the client already broadcast. */
+function pushedHash(credential: string): Hex.Hex | undefined {
+  const { payload } = Credential.deserialize<{ hash?: Hex.Hex; type?: string }>(credential)
+  return payload.type === 'hash' ? payload.hash : undefined
 }
 
 /**
@@ -762,7 +771,7 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
   }
   // The credential pays once: a later challenge with the same terms is a new payment. One
   // made after its challenge expired is accepted only by a server that grants a grace period
-  // (`zoneCredentialGraceMs`), so it stays for a retry of its own challenge, which would
+  // (`credentialGraceMs`), so it stays for a retry of its own challenge, which would
   // otherwise pay again on Tempo, and blocks other challenges until its window ends.
   if (pending.get(key) === entry) {
     if (isExpired(challenge.expires)) {

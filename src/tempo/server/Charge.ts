@@ -92,34 +92,35 @@ export function charge<const parameters extends charge.Parameters>(
     supportedModes,
     validateSender,
     waitForConfirmation = true,
-    zoneCredentialGraceMs = 0,
     zones,
   } = parameters
+  const credentialGraceMs = parameters.credentialGraceMs ?? parameters.zoneCredentialGraceMs ?? 0
   if (
-    !Number.isFinite(zoneCredentialGraceMs) ||
-    zoneCredentialGraceMs < 0 ||
-    zoneCredentialGraceMs > Zone.redemptionGraceMs
+    !Number.isFinite(credentialGraceMs) ||
+    credentialGraceMs < 0 ||
+    credentialGraceMs > Zone.redemptionGraceMs
   )
     throw new Error(
-      `\`zoneCredentialGraceMs\` must be between 0 and ${Zone.redemptionGraceMs} milliseconds.`,
+      `\`credentialGraceMs\` must be between 0 and ${Zone.redemptionGraceMs} milliseconds.`,
     )
-  // A relay verifies credentials itself, without the local check that a late `zone` credential
-  // settled before its challenge expired, so it can't honor the grace safely.
-  if (relay && zoneCredentialGraceMs > 0)
-    throw new Error('`zoneCredentialGraceMs` is not supported with `relay`.')
+  // A relay verifies credentials itself, without the local check that a late `hash` or `zone`
+  // credential settled before its challenge expired, so it can't honor the grace safely.
+  if (relay && credentialGraceMs > 0)
+    throw new Error('`credentialGraceMs` is not supported with `relay`.')
   /**
-   * Grace for a credential presented after its challenge expired: only a `zone` credential gets
-   * one, and only for a challenge issued with the grace on. A challenge issued without it (by an
-   * earlier release, whose replay claims end at the expiry, or with no grace) gets none.
+   * Grace for a credential presented after its challenge expired: only a `hash` or `zone`
+   * credential gets one, and only for a challenge issued with the grace on. A challenge issued
+   * without it (by an earlier release, whose replay claims end at the expiry, or with no grace)
+   * gets none.
    */
   const graceMsFor = (credential: {
     challenge: Parameters<typeof ChallengeMeta.hasExpiryGrace>[0]
     payload: unknown
   }) =>
-    zoneCredentialGraceMs > 0 &&
-    isZoneCredential(credential) &&
+    credentialGraceMs > 0 &&
+    isPushCredential(credential) &&
     ChallengeMeta.hasExpiryGrace(credential.challenge)
-      ? zoneCredentialGraceMs
+      ? credentialGraceMs
       : undefined
   if (configuredAllowedFeeTokens?.length === 0)
     throw new Error('`allowedFeeTokens` must contain at least one token.')
@@ -347,6 +348,7 @@ export function charge<const parameters extends charge.Parameters>(
     // claim expires. Count such a transfer only when the transaction pays no other challenge.
     if (matchedLogs.some((log) => log.kind !== 'memo' || !isBound(log.args.memo)))
       assertNoOtherChallenge(receipt, { currency, isBound })
+    await assertSettledBeforeExpiry(client, receipt, challenge.expires!)
     // The payer is the account the matched transfers debited, not the submitter.
     // Settlement-contract transfers are funded by the transaction sender.
     const payers = new Set(
@@ -429,14 +431,7 @@ export function charge<const parameters extends charge.Parameters>(
         {},
       )
 
-    // A credential presented after its challenge expired is accepted only for a withdrawal
-    // that settled before then; see `zoneCredentialGraceMs`.
-    const expiresAt = Date.parse(challenge.expires!)
-    if (expiresAt <= Date.now()) {
-      const block = await getBlock(client, { blockNumber: receipt.blockNumber })
-      if (Number(block.timestamp) * 1000 >= expiresAt)
-        throw new PaymentExpiredError({ expires: challenge.expires! })
-    }
+    await assertSettledBeforeExpiry(client, receipt, challenge.expires!)
 
     return { hash, portal, receipt, senderTag }
   }
@@ -810,11 +805,16 @@ export function charge<const parameters extends charge.Parameters>(
       CredentialExpiry.assert(credential, graceMsFor(credential))
       const expires = challenge.expires!
       const replayExpires = Date.parse(expires)
+      // A transaction that pays a challenge issued with the expiry grace stays claimed through the
+      // longest grace any server may grant, so a `hash` credential presented after the expiry,
+      // or a server with a longer grace on the same store, can't redeem it again.
+      const hashReplayExpires =
+        replayExpires + (ChallengeMeta.hasExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0)
 
       switch (validated.type) {
         case 'hash': {
           const { hash, receipt } = validated
-          if (!(await tryClaimHash(store, hash, replayExpires))) {
+          if (!(await tryClaimHash(store, hash, hashReplayExpires))) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -880,7 +880,7 @@ export function charge<const parameters extends charge.Parameters>(
           // Pre-broadcast dedup: catch exact byte-for-byte replays early.
           const hash = keccak256(serializedTransaction)
           const owner = Secp256k1.randomPrivateKey()
-          if (!(await tryClaimHash(store, hash, replayExpires, owner))) {
+          if (!(await tryClaimHash(store, hash, hashReplayExpires, owner))) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -979,7 +979,7 @@ export function charge<const parameters extends charge.Parameters>(
             finalHash = keccak256(serializedTransaction_final)
 
             if (finalHash.toLowerCase() !== hash.toLowerCase()) {
-              if (!(await tryClaimHash(store, finalHash, replayExpires, owner)))
+              if (!(await tryClaimHash(store, finalHash, hashReplayExpires, owner)))
                 throw new CredentialReplayedError({
                   reason: 'Transaction hash has already been used',
                 })
@@ -1219,7 +1219,7 @@ export function charge<const parameters extends charge.Parameters>(
       }
     },
   })
-  CredentialExpiry.register(method, graceMsFor, { issue: zoneCredentialGraceMs > 0 })
+  CredentialExpiry.register(method, graceMsFor, { issue: credentialGraceMs > 0 })
   return relay ? (Relay.configure(method, relay) as typeof method) : method
 }
 
@@ -1364,15 +1364,15 @@ export declare namespace charge {
      */
     waitForConfirmation?: boolean | undefined
     /**
-     * How long, in milliseconds, after its challenge expires a `zone` credential is still
-     * accepted, for a withdrawal that settled on Tempo before the challenge expired. Lets a
-     * payer whose withdrawal settled late in the challenge's lifetime redeem it on retry.
-     * At most 5 minutes (`300_000`).
+     * How long, in milliseconds, after its challenge expires a `hash` or `zone` credential is
+     * still accepted, for a transaction or withdrawal that settled on Tempo before the challenge
+     * expired. Lets a payer whose payment settled late in the challenge's lifetime redeem it on
+     * retry instead of paying again. At most 5 minutes (`300_000`).
      *
      * Only a Challenge issued while the grace is on gets it: issuance marks the Challenge in its
      * HMAC-bound `opaque` metadata (`_mppx_expiry_grace`). A Challenge issued without the mark,
      * by an earlier release or with no grace, is rejected at its expiry as before, since an
-     * earlier release records a redeemed withdrawal only until then.
+     * earlier release records a redeemed payment only until then.
      *
      * Enable it once no instance of an earlier release verifies credentials from the same store:
      * such an instance could redeem a marked Challenge and record it only until its expiry.
@@ -1380,6 +1380,10 @@ export declare namespace charge {
      * Not supported with `relay`, which verifies credentials without the settled-before-expiry check.
      *
      * @default 0
+     */
+    credentialGraceMs?: number | undefined
+    /**
+     * @deprecated Use `credentialGraceMs`, which this sets when `credentialGraceMs` is not given.
      */
     zoneCredentialGraceMs?: number | undefined
   } & Client.getResolver.Parameters &
@@ -1909,12 +1913,30 @@ function getZoneWithdrawalStoreKey(
   return `mppx:charge:zone:${portal.toLowerCase()}:${senderTag.toLowerCase()}`
 }
 
-/** Whether a credential pays with a Zone withdrawal. */
-function isZoneCredential(credential: { payload: unknown }) {
+/** Whether a credential pays with a transaction already on chain: a `hash` or a Zone withdrawal. */
+function isPushCredential(credential: { payload: unknown }) {
   const { payload } = credential
   return (
-    typeof payload === 'object' && payload !== null && 'type' in payload && payload.type === 'zone'
+    typeof payload === 'object' &&
+    payload !== null &&
+    'type' in payload &&
+    (payload.type === 'hash' || payload.type === 'zone')
   )
+}
+
+/**
+ * Rejects a credential presented after its challenge expired unless the transaction that pays it
+ * was mined before then; see `credentialGraceMs`.
+ */
+async function assertSettledBeforeExpiry(
+  client: viem_Client,
+  receipt: { blockNumber: bigint },
+  expires: string,
+): Promise<void> {
+  const expiresAt = Date.parse(expires)
+  if (expiresAt > Date.now()) return
+  const block = await getBlock(client, { blockNumber: receipt.blockNumber })
+  if (Number(block.timestamp) * 1000 >= expiresAt) throw new PaymentExpiredError({ expires })
 }
 
 async function tryClaimZoneWithdrawal(
