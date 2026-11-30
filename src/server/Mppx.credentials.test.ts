@@ -240,6 +240,32 @@ test('a route with digest rejects a credential without one', async () => {
   expect(verify).not.toHaveBeenCalled()
 })
 
+test('a route with digest counts its default expiry from after the body arrives', async () => {
+  const { mppx } = setup()
+  const handler = mppx.charge({ amount: '1', currency: 'USD', digest: true })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const start = Date.parse('2030-01-01T00:00:00Z')
+    vi.setSystemTime(start)
+    const body = new ReadableStream({
+      pull(controller) {
+        // The upload takes ten minutes.
+        vi.setSystemTime(start + 10 * 60_000)
+        controller.enqueue(new TextEncoder().encode('{"prompt":"hello"}'))
+        controller.close()
+      },
+    })
+    const issued = await handler(
+      new Request(url, { body, duplex: 'half', method: 'POST' } as RequestInit),
+    )
+    if (issued.status !== 402) throw new Error('expected a challenge')
+    const challenge = Challenge.fromResponse(issued.challenge)
+    expect(Date.parse(challenge.expires!)).toBe(start + 15 * 60_000)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('a route with digest issues no digest for a request without a body', async () => {
   const { mppx } = setup()
   const handler = mppx.charge({ ...options, digest: true })

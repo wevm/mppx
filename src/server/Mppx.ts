@@ -1278,7 +1278,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenge: createServiceWorkerResponse(),
         } as MethodFn.Response<Transport.Http>
 
-      const expires =
+      let expires =
         'expires' in options
           ? normalizeExpires(options.expires as z.DatetimeInput | undefined)
           : Expires.minutes(5)
@@ -1404,6 +1404,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         digest && !(credentialError instanceof Errors.MultipleCredentialsError)
           ? await computeBodyDigest(input)
           : undefined
+      // The default expiry counts from when the body has arrived, not from before its upload.
+      if (bodyDigest !== undefined && !('expires' in options)) expires = Expires.minutes(5)
       const routeChallenge = await resolveRouteChallenge({
         capturedRequest,
         challengeNonce,
