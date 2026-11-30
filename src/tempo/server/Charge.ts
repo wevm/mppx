@@ -340,6 +340,7 @@ export function charge<const parameters extends charge.Parameters>(
     // A push payment (hash credential) must carry the challenge-bound attribution memo.
     assertChallengeBoundMemo(matchedLogs, {
       challengeId: challenge.id,
+      isBound,
       realm: challenge.realm,
       required: true,
     })
@@ -2196,6 +2197,8 @@ function assertChallengeBoundCallMemo(
 /** The challenge a payment's attribution memo binds to. */
 type ChallengeBinding = {
   challengeId: string
+  /** Matches this binding's memos, when the caller already built it with `boundMemoMatcher`. */
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
   realm: string
   /**
    * Whether the payment must carry an attribution memo bound to this challenge. Push payments
@@ -2221,11 +2224,13 @@ function isChallengeBound(
   memos: readonly (`0x${string}` | undefined)[],
   parameters: ChallengeBinding,
 ): boolean {
+  // Hashes the expected realm and challenge ID once, on the first attribution memo.
+  let isBound = parameters.isBound
   let bound = false
   for (const memo of memos) {
     if (!memo || !Attribution.isMppMemo(memo)) continue
-    if (!Attribution.verifyServer(memo, parameters.realm)) return false
-    if (!Attribution.verifyChallengeBinding(memo, parameters.challengeId)) return false
+    isBound ??= boundMemoMatcher(parameters)
+    if (!isBound(memo)) return false
     bound = true
   }
   return bound || !parameters.required
