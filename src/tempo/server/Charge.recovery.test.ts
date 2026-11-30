@@ -19,7 +19,7 @@ import {
 import { privateKeyToAccount } from 'viem/accounts'
 import { signTransaction } from 'viem/actions'
 import { tempoModerato } from 'viem/chains'
-import { Abis } from 'viem/tempo'
+import { Abis, Transaction } from 'viem/tempo'
 import { expect, test, vi } from 'vp/test'
 
 import * as Store from '../../Store.js'
@@ -236,6 +236,7 @@ async function setup(parameters: {
 
   return {
     broadcast: () => server.broadcastCredential(credential),
+    challengeId: challenge.id,
     finalHash: () => finalHash!,
     lookupHashes,
     onPaymentSuccess,
@@ -592,41 +593,62 @@ test('failed replay cleanup preserves the settlement error and its claim', async
   }
 })
 
-test.each([
-  { name: 'already known', error: alreadyKnown, settles: false },
-  { name: 'known transaction', error: knownTransaction, settles: false },
-  { name: 'expiring nonce replay', error: expiringNonceReplay, settles: false },
-  { name: 'transport timeout', error: transportTimeout, settles: true },
-  { name: 'sync timeout', error: syncTimeout, settles: true },
-] as const)(
-  'unbound pull recovered after a duplicate submission is not settled: $name',
-  async ({ error, settles }) => {
-    // A node that already holds the transaction may hold it from someone else (another server,
-    // or anyone who saw it pending), so a transfer without this challenge's attribution memo
-    // does not pay this challenge. A timeout of this server's own send still recovers it.
-    const { broadcast, finalHash, onPaymentSuccess, state } = await setup({
-      bound: false,
-      error,
-      sponsored: false,
-    })
-    state.outcome = 'pending'
-    if (settles) {
-      const receipt = await broadcast()
-      expect(receipt).toMatchObject({ status: 'success', reference: finalHash() })
-      return
-    }
-    const thrown = await broadcast().catch((e: unknown) => e)
-    expect(thrown).toMatchObject({
-      message: expect.stringContaining('not bound to this challenge'),
-    })
-    expect(onPaymentSuccess).not.toHaveBeenCalled()
-  },
-)
-test('unbound pull retried after an unknown outcome recovers its own duplicate broadcast', async () => {
+test('an unsponsored pull without the challenge-bound attribution memo is never broadcast', async () => {
+  // Anyone holding the signed transaction can submit it, so without this challenge's
+  // attribution memo its settlement does not pay this challenge.
+  const { broadcast, onPaymentSuccess, sends, state } = await setup({
+    bound: false,
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'pending'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toMatchObject({
+    message: expect.stringContaining('not bound to this challenge'),
+  })
+  expect(sends()).toBe(0)
+  expect(onPaymentSuccess).not.toHaveBeenCalled()
+})
+test('an unbound pull this server already broadcast for the challenge is recovered on retry', async () => {
+  // A transaction sent without the attribution memo before it was required, whose outcome was
+  // unknown, is still recovered from this server's own broadcast record for the challenge.
+  const { broadcast, challengeId, finalHash, signature, state, store } = await setup({
+    bound: false,
+    error: alreadyKnown,
+    sponsored: false,
+  })
+  const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+  await store.put(`mppx:charge:broadcast:${hash.toLowerCase()}`, {
+    challengeId,
+    expires: Date.now() + 60_000,
+    type: 'mppx:broadcast',
+  })
+  state.outcome = 'pending'
+  const receipt = await broadcast()
+  expect(receipt).toMatchObject({ status: 'success', reference: finalHash() })
+  expect(finalHash().toLowerCase()).toBe(hash.toLowerCase())
+})
+test("an unbound pull with another challenge's broadcast record still needs the memo", async () => {
+  const { broadcast, sends, signature, state, store } = await setup({
+    bound: false,
+    error: alreadyKnown,
+    sponsored: false,
+  })
+  const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+  await store.put(`mppx:charge:broadcast:${hash.toLowerCase()}`, {
+    challengeId: 'another-challenge',
+    expires: Date.now() + 60_000,
+    type: 'mppx:broadcast',
+  })
+  state.outcome = 'pending'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toMatchObject({ message: expect.stringContaining('not bound to this challenge') })
+  expect(sends()).toBe(0)
+})
+test('a pull retried after an unknown outcome recovers its own duplicate broadcast', async () => {
   // The first attempt's own send timed out with an unknown outcome, so the server remembers its
   // broadcast for this challenge; the retry that finds the node already holding it settles it.
   const { broadcast, finalHash, state } = await setup({
-    bound: false,
     error: transportTimeout,
     sponsored: false,
   })
@@ -641,25 +663,19 @@ test('unbound pull retried after an unknown outcome recovers its own duplicate b
 
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {
   // A first attempt that found the node already holding the transaction has no evidence this
-  // server sent it, so its unknown outcome leaves no broadcast record and a retry still needs
-  // this challenge's attribution memo.
-  const { broadcast, onPaymentSuccess, state } = await setup({
-    bound: false,
+  // server sent it, so its unknown outcome leaves no broadcast record.
+  const { broadcast, finalHash, state, store } = await setup({
     error: alreadyKnown,
     sponsored: false,
   })
   state.outcome = 'missing'
   const thrown = await broadcast().catch((e: unknown) => e)
   expect(thrown).toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
-  state.outcome = 'pending'
-  const retry = await broadcast().catch((e: unknown) => e)
-  expect(retry).toMatchObject({ message: expect.stringContaining('not bound to this challenge') })
-  expect(onPaymentSuccess).not.toHaveBeenCalled()
+  expect(await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}`)).toBeNull()
 })
 
 test('an unknown outcome records its own broadcast before releasing its replay claims', async () => {
   const { broadcast, state, store } = await setup({
-    bound: false,
     error: transportTimeout,
     sponsored: false,
   })
@@ -685,7 +701,6 @@ test('a duplicate whose own broadcast record appears while polling settles as it
   // A concurrent retry can see "already known" before the first attempt's broadcast record is
   // visible; once its receipt arrives, the record written meanwhile makes it this server's own.
   const { broadcast, finalHash, state, store } = await setup({
-    bound: false,
     error: transportTimeout,
     sponsored: false,
   })
