@@ -138,9 +138,10 @@ export function charge(parameters: charge.Parameters = {}) {
     if (chainId === undefined) return false
     const zoneId = zonePath(parameters, request, chainId, explicitMode)
     if (zoneId === undefined) return false
-    // A Zone pays by resuming an outstanding withdrawal or by one that settles before expiry.
+    // A Zone pays by resuming an outstanding withdrawal, or by a new one that settles before
+    // expiry when no withdrawal blocks it.
     return (
-      hasZoneWithdrawal(pendingZoneWithdrawals, challenge, zoneId) ||
+      resumesZoneWithdrawal(pendingZoneWithdrawals, challenge, zoneId) ??
       settlesBeforeExpiry(challenge.expires, parameters.zone?.settlementTimeoutMs)
     )
   }
@@ -653,31 +654,48 @@ function createZoneCredential(options: ZoneCredentialOptions) {
  */
 function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdrawal | undefined {
   const { challenge, pending, zoneId } = options
+  const found = lookupZoneWithdrawal(pending, challenge, zoneId, { prune: true })
+  // The error names the challenge the withdrawal paid, whose retry gets its credential.
+  if (found?.blocked)
+    throw new Errors.ZoneSettlementPendingError({
+      challengeId: found.entry.challenge.id,
+      senderTags: found.entry.senderTags,
+      zoneId,
+    })
+  return found?.entry
+}
+
+/**
+ * Looks up the outstanding withdrawal that {@link findZoneWithdrawal} resumes for a challenge, or
+ * the one that blocks it (`blocked`): a withdrawal with the same terms whose credential was
+ * returned after its challenge expired. With `prune`, it forgets withdrawals with the same terms
+ * that can no longer be redeemed as it passes them; otherwise it only reads `pending`.
+ */
+function lookupZoneWithdrawal(
+  pending: Map<string, PendingZoneWithdrawal>,
+  challenge: ZoneCredentialOptions['challenge'],
+  zoneId: number,
+  options: { prune?: boolean | undefined } = {},
+): { blocked: boolean; entry: PendingZoneWithdrawal } | undefined {
   const own = pending.get(zoneWithdrawalKey(challenge))
-  if (own) return own
+  if (own) return { blocked: false, entry: own }
   const terms = zoneTermsKey(challenge, zoneId)
   if (terms === undefined) return undefined
   for (const [key, entry] of pending) {
     if (entry.terms !== terms) continue
     // No server accepts its credential any more, so it can't pay this challenge.
     if (!isRedeemable(entry.challenge.expires)) {
-      pending.delete(key)
+      if (options.prune) pending.delete(key)
       continue
     }
     // Its credential was sent after its challenge expired, and its server may still accept or
     // refuse it. Sending it again for this challenge could redeem it twice, and a new payment
     // could pay twice if it was refused, so fail closed until its redemption window ends.
-    // The error names the challenge the withdrawal paid, whose retry gets its credential.
-    if (entry.redeemedLate)
-      throw new Errors.ZoneSettlementPendingError({
-        challengeId: entry.challenge.id,
-        senderTags: entry.senderTags,
-        zoneId,
-      })
+    if (entry.redeemedLate) return { blocked: true, entry }
     // A call still waiting on it is another payment in flight, not one this challenge retries:
     // sharing its credential would leave one of the two payments unpaid.
     if (entry.waiters > 0) continue
-    return entry
+    return { blocked: false, entry }
   }
   return undefined
 }
@@ -751,9 +769,9 @@ function zonePath(
 }
 
 /**
- * Whether creating this challenge's credential resumes a withdrawal already started, as
- * {@link findZoneWithdrawal} would find, rather than paying: its own, or one with the same terms
- * that can still be redeemed and no call is waiting on. It only reads `pending`.
+ * Whether creating this challenge's credential meets a withdrawal already started, as
+ * {@link findZoneWithdrawal} would find, rather than paying: its own, one with the same terms that
+ * can still be redeemed and no call is waiting on, or one that blocks it. It only reads `pending`.
  */
 function hasZoneWithdrawal(
   pending: Map<string, PendingZoneWithdrawal>,
@@ -761,17 +779,26 @@ function hasZoneWithdrawal(
   zoneId: number | undefined,
 ): boolean {
   if (zoneId === undefined || pending.size === 0) return false
-  if (pending.has(zoneWithdrawalKey(challenge))) return true
-  const terms = zoneTermsKey(challenge, zoneId)
-  if (terms === undefined) return false
-  for (const entry of pending.values())
-    if (
-      entry.terms === terms &&
-      isRedeemable(entry.challenge.expires) &&
-      (entry.redeemedLate || entry.waiters === 0)
-    )
-      return true
-  return false
+  return lookupZoneWithdrawal(pending, challenge, zoneId) !== undefined
+}
+
+/**
+ * Whether creating this challenge's credential resumes a withdrawal already started (`true`),
+ * fails closed on one (`false`), or finds none and may withdraw anew (`undefined`), as
+ * {@link findZoneWithdrawal} and {@link waitForZoneCredential} decide. It only reads `pending`.
+ * The origin that resuming another challenge's withdrawal requires is known only then.
+ */
+function resumesZoneWithdrawal(
+  pending: Map<string, PendingZoneWithdrawal>,
+  challenge: ZoneCredentialOptions['challenge'],
+  zoneId: number,
+): boolean | undefined {
+  if (pending.size === 0) return undefined
+  const found = lookupZoneWithdrawal(pending, challenge, zoneId)
+  if (!found) return undefined
+  if (found.blocked) return false
+  // Past its redemption window, resuming fails closed rather than withdrawing again.
+  return isRedeemable(found.entry.challenge.expires)
 }
 
 /**
