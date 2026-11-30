@@ -372,10 +372,16 @@ describe('tempo', () => {
             : { type: 'transaction' as const, signature }
         const credential = Credential.serialize(Credential.from({ challenge, payload }))
         rpcMethods.length = 0
-        // Push payments (hash) must carry the challenge-bound memo on the primary transfer. Pull payments need no
-        // memo. Both reject any attribution memo for another realm or challenge.
+        // Push payments (hash) must carry the challenge-bound memo on the primary transfer, and
+        // unsponsored pull payments on any transfer. Sponsored pull payments need no memo. All
+        // reject any attribution memo for another realm or challenge.
         // A push payment's primary transfer must carry it: a memo only on the split doesn't count.
-        const expectAccepted = mode === 'hash' ? accepted && memos[0] === 'bound' : accepted
+        const expectAccepted =
+          mode === 'hash'
+            ? accepted && memos[0] === 'bound'
+            : mode === 'sponsored'
+              ? accepted
+              : accepted && memos.includes('bound')
 
         if (expectAccepted) {
           await expect(handler.validateCredential(credential)).resolves.toMatchObject({
@@ -400,6 +406,56 @@ describe('tempo', () => {
           expect(rpcMethods).not.toContain('eth_call')
         }
       })
+    })
+
+    test('an unsponsored pull credential needs the challenge-bound attribution memo', async () => {
+      const handler = Mppx_server.create({
+        methods: [
+          tempo_server.charge({
+            getClient: () => client,
+            currency: asset,
+            account: accounts[0],
+            store: Store.memory(),
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const pay = async (bound: boolean) => {
+        const result = await handler.charge({ amount: '1', decimals: 6 })(
+          new Request('https://example.com'),
+        )
+        if (result.status !== 402) throw new Error('expected payment challenge')
+        const challenge = Challenge.fromResponse(result.challenge, {
+          methods: [tempo_client.charge()],
+        })
+        const prepared = await prepareTransactionRequest(client, {
+          account: accounts[1],
+          calls: [
+            tokenTransferCall({
+              amount: 1_000_000n,
+              to: accounts[0].address,
+              token: asset,
+              ...(bound && {
+                memo: Attribution.encode({ challengeId: challenge.id, serverId: realm }),
+              }),
+            }),
+          ],
+          nonceKey: 'expiring',
+        } as never)
+        prepared.gas = prepared.gas! + 5_000n
+        const signature = await signTransaction(client, prepared as never)
+        return handler.verifyCredential(
+          Credential.serialize(
+            Credential.from({ challenge, payload: { type: 'transaction' as const, signature } }),
+          ),
+        )
+      }
+
+      await expect(pay(false)).rejects.toThrow(
+        'Payment verification failed: memo is not bound to this challenge.',
+      )
+      await expect(pay(true)).resolves.toMatchObject({ status: 'success' })
     })
 
     test('a pull-settled transaction cannot be redeemed again as a hash credential', async () => {
