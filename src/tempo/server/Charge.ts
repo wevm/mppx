@@ -672,7 +672,7 @@ export function charge<const parameters extends charge.Parameters>(
     credential: Credential,
     envelope: Method.VerifyContext<typeof Methods.charge>['envelope'],
   ): Promise<void> {
-    if (envelope)
+    if (envelope && PaymentReplay.isFromRoute(envelope))
       await saveSettled(store, { capturedRequest: envelope.capturedRequest, credential })
   }
 
@@ -685,7 +685,7 @@ export function charge<const parameters extends charge.Parameters>(
     envelope: Method.VerifyContext<typeof Methods.charge>['envelope'],
     receipt: receipt,
   ): Promise<receipt> {
-    if (envelope)
+    if (envelope && PaymentReplay.isFromRoute(envelope))
       await saveSettled(store, {
         capturedRequest: envelope.capturedRequest,
         credential,

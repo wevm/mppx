@@ -17,6 +17,21 @@ export type RecoverFn = (parameters: {
 
 // A symbol-keyed property survives the spreads that copy and configure methods.
 const recoverKey = Symbol.for('mppx.paymentReplay')
+const routeKey = Symbol.for('mppx.paymentReplay.route')
+
+/**
+ * Marks `envelope` as built by a route's payment handler. Only a payment settled with such an
+ * envelope keeps a record that a Credential sent again to that route recovers; standalone
+ * settlement, even with a captured request, keeps none.
+ */
+export function fromRoute<const envelope extends object>(envelope: envelope): envelope {
+  return Object.assign(envelope, { [routeKey]: true })
+}
+
+/** Whether `envelope` was built by a route's payment handler (see {@link fromRoute}). */
+export function isFromRoute(envelope: object | undefined): boolean {
+  return (envelope as { [routeKey]?: boolean } | undefined)?.[routeKey] === true
+}
 
 /**
  * Registers `recover` on a server method without changing its public shape, so the handler can

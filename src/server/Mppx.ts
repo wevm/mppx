@@ -1770,12 +1770,14 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      const envelope: Method.VerifiedChallengeEnvelope = Object.freeze({
-        capturedRequest,
-        challenge: credential.challenge,
-        credential: parsedCredential,
-        request: parsedRequest,
-      })
+      const envelope: Method.VerifiedChallengeEnvelope = Object.freeze(
+        PaymentReplay.fromRoute({
+          capturedRequest,
+          challenge: credential.challenge,
+          credential: parsedCredential,
+          request: parsedRequest,
+        }),
+      )
 
       // The payment check runs once against the answered Challenge, before settlement.
       const checked = await checkIdentity(credential.challenge, parsedCredential, {

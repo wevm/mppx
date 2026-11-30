@@ -243,7 +243,8 @@ async function setup(parameters: {
 
   const routeHandled = vi.fn()
   return {
-    broadcast: () => server.broadcastCredential(credential),
+    broadcast: (options?: Parameters<typeof server.broadcastCredential>[1]) =>
+      server.broadcastCredential(credential, options),
     challenge,
     /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
     async pay(url = 'https://example.com') {
@@ -800,9 +801,22 @@ describe('a credential sent again after its payment settled', () => {
     expect(sends()).toBe(1)
   })
 
-  test('does not recover a payment settled outside a route', async () => {
+  test.each([
+    { name: 'without request context', options: undefined },
+    {
+      name: 'with the same request',
+      options: {
+        capturedRequest: {
+          headers: new Headers(),
+          method: 'GET',
+          url: new URL('https://example.com'),
+        },
+        request: { amount: '1', decimals: 6 },
+      },
+    },
+  ])('does not recover a payment settled outside a route ($name)', async ({ options }) => {
     const { broadcast, pay } = await setup({ sponsored: false })
-    await broadcast()
+    await broadcast(options)
     // It holds the claim but left no record, so the copy waits for one until the deadline.
     vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
     const copy = pay()
