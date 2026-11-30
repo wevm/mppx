@@ -1,4 +1,5 @@
 import { BodyDigest, Challenge, Constants, Credential, Errors, Method, z } from 'mppx'
+import { Mppx as Mppx_client } from 'mppx/client'
 import { Mppx } from 'mppx/server'
 import { expect, test, vi } from 'vp/test'
 
@@ -208,4 +209,63 @@ test('a replayed credential gets 402 invalid-challenge with a fresh challenge', 
     status: 402,
     type: 'https://paymentauth.org/problems/invalid-challenge',
   })
+})
+
+test('retry Challenge after a failed verify runs the request hook again', async () => {
+  const deposit = Method.from({
+    name: 'deposit',
+    intent: 'charge',
+    schema: {
+      credential: { payload: z.object({ hash: z.string() }) },
+      request: z.object({ amount: z.string(), currency: z.string(), recipient: z.string() }),
+    },
+  })
+  let next = 1
+  let current = 'addr-1'
+  const spent = new Set<string>()
+  const route = Mppx.create({
+    realm,
+    secretKey,
+    methods: [
+      Method.toServer(deposit, {
+        stableBinding: ({ amount, currency, recipient }) => ({ amount, currency, recipient }),
+        async request({ credential, request }) {
+          const paid = (credential?.challenge.request as { recipient?: string } | undefined)
+            ?.recipient
+          return { ...request, recipient: paid && !spent.has(paid) ? paid : current }
+        },
+        async verify({ credential }) {
+          // The payment was refunded, and its single-use recipient is retired.
+          const paid = (credential.challenge.request as { recipient: string }).recipient
+          spent.add(paid)
+          current = `addr-${++next}`
+          throw new Errors.VerificationFailedError({ reason: 'payment was refunded' })
+        },
+      }),
+    ],
+  }).charge({ amount: '1', currency: 'usd', recipient: current })
+
+  const payments: string[] = []
+  const client = Mppx_client.create({
+    polyfill: false,
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const result = await route(new Request(input, init))
+      return result.status === 402 ? result.challenge : result.withReceipt(Response.json({}))
+    }) as typeof globalThis.fetch,
+    methods: [
+      Method.toClient(deposit, {
+        async createCredential({ challenge }) {
+          payments.push((challenge.request as { recipient: string }).recipient)
+          return Credential.serialize({ challenge, payload: { hash: `tx-${payments.length}` } })
+        },
+      }),
+    ],
+  })
+
+  const response = await client.fetch(url)
+  expect(response.status).toBe(402)
+  // Each retry pays the recipient offered after the last verify, never a retired one.
+  expect(payments.slice(0, 2)).toEqual(['addr-1', 'addr-2'])
+  expect(new Set(payments).size).toBe(payments.length)
+  expect(Challenge.fromResponse(response).request.recipient).toBe(current)
 })

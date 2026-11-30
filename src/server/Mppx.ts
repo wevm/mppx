@@ -1802,18 +1802,38 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           console.error('mppx: internal verification error', e)
         const error =
           e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
+        // Verify can retire what the request hook offered (a single-use recipient, a quote), so
+        // the retry Challenge runs the hook again without the Credential, as a fresh 402 would.
+        const retry = parameters.request
+          ? await resolveRouteChallenge({
+              capturedRequest,
+              challengeNonce,
+              defaults,
+              description,
+              expires,
+              header: credentialHeader,
+              meta: challengeMeta,
+              method,
+              realm,
+              request: parameters.request,
+              routeRequest: rest,
+              secretKey,
+            }).catch(() => undefined)
+          : undefined
+        const retryChallenge = retry?.challenge ?? challenge
+        const retryRequest = retry?.parsedRequest ?? parsedRequest
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge: challenge,
+          retryChallenge,
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge,
+          challenge: retryChallenge,
           credential: parsedCredential,
-          request: parsedRequest,
+          request: retryRequest,
           error,
         })
         return { challenge: response, status: 402 }
