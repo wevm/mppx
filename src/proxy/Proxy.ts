@@ -619,10 +619,10 @@ function requiresFreshVerification(
 /** Whether any offer of a handler binds its Challenges to the request body. */
 function bindsBody(handler: Service.IntentHandler): boolean {
   if (!('_internal' in handler)) return false
-  type Offer = { digest?: boolean | undefined }
+  type Offer = { _digest?: boolean | undefined }
   const internal = handler._internal as (Offer & { offers?: readonly Offer[] }) | undefined
   const offers = internal?.offers ?? (internal ? [internal] : [])
-  return offers.some((offer) => offer.digest === true)
+  return offers.some((offer) => offer._digest === true)
 }
 
 function getConfiguredScope(handler: Service.IntentHandler): string | undefined {

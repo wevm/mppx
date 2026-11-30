@@ -240,6 +240,29 @@ test('a route with digest rejects a credential without one', async () => {
   expect(verify).not.toHaveBeenCalled()
 })
 
+test("a Method's own `digest` request input is passed to the Method, not taken as the route option", async () => {
+  const method = Method.toServer(
+    Method.from({
+      name: 'mock',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string(), digest: z.string() }),
+      },
+    }),
+    {
+      verify: async () => ({ method: 'mock', reference: 'paid', status: 'success', timestamp: '' }),
+    },
+  )
+  const mppx = Mppx.create({ methods: [method], realm, secretKey })
+  const handler = mppx.charge({ ...options, digest: 'sha-1' })
+  const issued = await handler(new Request(url, { body: '{"prompt":"hello"}', method: 'POST' }))
+  if (issued.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(issued.challenge)
+  expect(challenge.request.digest).toBe('sha-1')
+  expect(challenge.digest).toBeUndefined()
+})
+
 test('a route with digest counts its default expiry from after the body arrives', async () => {
   const { mppx } = setup()
   const handler = mppx.charge({ amount: '1', currency: 'USD', digest: true })

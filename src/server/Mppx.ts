@@ -1193,7 +1193,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       throw new TypeError(
         `Payment-stage identity is not supported on ${method.name}/${method.intent} routes with the HTML checkout.`,
       )
-    const { description, digest, meta, scope, ...rest } = options
+    const { description, meta, scope, ...rest } = options
+    // A boolean `digest` is the route option; any other value is a custom Method's own `digest`
+    // request input, which stays in the request.
+    const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
+    if (digest !== undefined) delete rest.digest
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -1210,6 +1214,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         ]),
       ],
       _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
+      _digest: digest === true,
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
       _paymentCheck: paymentCheck,
@@ -2828,19 +2833,31 @@ declare namespace MethodFn {
   > = {
     /** Optional human-readable description of the payment. */
     description?: string | undefined
-    /**
-     * Binds each Challenge to the HTTP request body with a `digest`, so a Credential is accepted
-     * only with the same body. Requests without a body get no digest.
-     * @default false
-     */
-    digest?: boolean | undefined
     /** Optional challenge expiration timestamp (ISO 8601) or Date. */
     expires?: z.DatetimeInput | undefined
     /** Optional server-defined correlation data serialized as `opaque`. `_mpp_nonce` is reserved for a fresh server-generated issuance nonce, and `_mppx_expiry_grace` marks a challenge whose method accepts some credentials after it expires; clients MUST echo opaque unchanged. */
     meta?: Record<string, string> | undefined
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
-  } & Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+  } & RouteDigest<z.input<method['schema']['request']>> &
+    Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+
+  /**
+   * The route's `digest` option, unless the Method's request defines its own `digest` input.
+   * @internal
+   */
+  export type RouteDigest<request> = 'digest' extends keyof request
+    ? {}
+    : {
+        /**
+         * Binds each Challenge to the HTTP request body with a `digest`, so a Credential is
+         * accepted only with the same body. Requests without a body get no digest. The route reads
+         * the whole body before payment, so bound its size in the server (`Mppx.toNodeListener`'s
+         * `maxBodySize`, the proxy's `maxRequestBodySize` or the framework's body limit).
+         * @default false
+         */
+        digest?: boolean | undefined
+      }
 
   export type Response<transport extends Transport.AnyTransport = Transport.Http> =
     | {
@@ -2880,7 +2897,7 @@ type ConfiguredHandler<transport extends Transport.AnyTransport = Transport.Http
     _canonicalRequest: Record<string, unknown>
     _stableBinding?: Method.StableBindingFn<Method.Method> | undefined
     /** Whether the route binds its Challenges to the request body. */
-    digest?: boolean | undefined
+    _digest?: boolean | undefined
     /** Whether the route requires identity (request-stage verifiers or a payment check). */
     _identity?: boolean | undefined
     /** Headers the route's identity protocols send, which a proxy strips. */
@@ -3195,7 +3212,11 @@ function composeHandlers(
             if (internal.name !== credMethod || internal.intent !== credIntent) return false
             // A Credential without a digest answers an offer that binds no body, so an offer that
             // binds this request's body is left to a twin without a digest.
-            if (internal.digest && credential.challenge.digest === undefined && input.body !== null)
+            if (
+              internal._digest &&
+              credential.challenge.digest === undefined &&
+              input.body !== null
+            )
               return false
             const mismatch = internal._stableBinding
               ? getConfiguredStableBindingMismatch(

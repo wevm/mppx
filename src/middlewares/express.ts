@@ -85,7 +85,7 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     // The core reads the body from `req.body`: without a body parser it would see none and bind
     // nothing, so a route with `digest` fails instead of accepting any body.
     if (
-      (options as { digest?: boolean | undefined }).digest &&
+      (options as { digest?: unknown }).digest === true &&
       req.body === undefined &&
       (Number(req.get('content-length')) > 0 || req.get('transfer-encoding') !== undefined)
     ) {

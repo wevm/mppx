@@ -6067,6 +6067,50 @@ describe('tempo', () => {
       },
     )
 
+    test('a challenge with a body digest needs a pull transaction that carries its attribution memo', async () => {
+      const handler = server.charge({ amount: '1', decimals: 6, digest: true })
+      const body = '{"prompt":"hello"}'
+      const result = await handler(new Request('https://example.com', { body, method: 'POST' }))
+      if (result.status !== 402) throw new Error('expected payment challenge')
+      const challenge = Challenge.fromResponse(result.challenge, {
+        methods: [tempo_client.charge()],
+      })
+      expect(challenge.digest).toBeDefined()
+
+      const pay = async (memo?: Hex.Hex) => {
+        const prepared = await prepareTransactionRequest(client, {
+          account: accounts[1],
+          calls: [
+            tokenTransferCall({
+              amount: BigInt(challenge.request.amount),
+              to: challenge.request.recipient as Hex.Hex,
+              token: challenge.request.currency as Hex.Hex,
+              ...(memo ? { memo } : {}),
+            }),
+          ],
+          nonceKey: 'expiring',
+        } as never)
+        prepared.gas = prepared.gas! + 5_000n
+        const signature = await signTransaction(client, prepared as never)
+        const authorization = Credential.serialize(
+          Credential.from({ challenge, payload: { type: 'transaction' as const, signature } }),
+        )
+        return handler(
+          new Request('https://example.com', {
+            body,
+            headers: { Authorization: authorization },
+            method: 'POST',
+          }),
+        )
+      }
+
+      expect((await pay()).status).toBe(402)
+      expect(
+        (await pay(Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })))
+          .status,
+      ).toBe(200)
+    })
+
     test('client always generates attribution memo (hash credential)', async () => {
       const httpServer = await Http.createServer(async (req, res) => {
         const result = await Mppx_server.toNodeListener(
