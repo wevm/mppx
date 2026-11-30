@@ -185,7 +185,8 @@ export function selectChallenge<const methods extends readonly MethodLike[]>(
 
 /**
  * Returns supported challenge candidates ordered by client payment preferences.
- * `context` is the caller's credential context, when known before selection.
+ * `context` is the caller's credential context, when known before selection. Omit it when the
+ * caller may still supply one after selection, such as from CLI extensions.
  */
 export function selectChallengeCandidates<const methods extends readonly MethodLike[]>(
   challenges: readonly Challenge.Challenge[],

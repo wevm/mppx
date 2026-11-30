@@ -148,11 +148,13 @@ export function charge(parameters: charge.Parameters = {}) {
     canHandleChallenge({ challenge, context }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
-        // Without the caller's context yet, its mode may still pick any the challenge takes.
+        // The mode is fixed only once the caller passes its context. Without one, the caller may
+        // still pick any mode the challenge takes, such as the CLI, whose extensions supply the
+        // context after selection, or the deferred pass waiting for the caller's context.
         const explicitMode =
-          context === AcceptPayment.deferredContext
+          context === undefined || context === AcceptPayment.deferredContext
             ? undefined
-            : ((context as ChargeContext | undefined)?.mode ?? parameters.mode)
+            : ((context as ChargeContext).mode ?? parameters.mode)
         return isPayable(challenge as ZoneCredentialOptions['challenge'], explicitMode)
       } catch {
         return false

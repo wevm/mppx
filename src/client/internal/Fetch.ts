@@ -405,7 +405,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           challenges,
           methods,
           paymentPreferences.entries,
-          context,
+          // The request's context is final here, so methods select by its settings, or their own.
+          context ?? {},
         )
         const orderedCandidates = await resolveChallengeOrder(
           candidates,

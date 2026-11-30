@@ -231,7 +231,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
       challenges,
       methods,
       paymentPreferences.entries,
-      call.context,
+      // The call's context is final here, so methods select by its settings, or their own.
+      call.context ?? {},
     )
     const orderedCandidates = config.orderChallenges
       ? await config.orderChallenges(candidates)

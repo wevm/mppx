@@ -16,6 +16,7 @@ import { Abis, Account, Addresses, Secp256k1 } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
+import * as Cli from '../../cli/internal.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
@@ -2343,13 +2344,41 @@ describe('offers the client cannot pay', () => {
       false,
     )
     const push = charge({ account, mode: 'push' })
-    expect(push.canHandleChallenge!({ challenge: dual } as never)).toBe(false)
+    // A context without a mode pays in the configured one.
+    expect(push.canHandleChallenge!({ challenge: dual, context: {} })).toBe(false)
     expect(push.canHandleChallenge!({ challenge: dual, context: { mode: 'pull' } })).toBe(true)
     // Before the caller's context is known, it may still choose pull.
+    expect(push.canHandleChallenge!({ challenge: dual } as never)).toBe(true)
     expect(
       push.canHandleChallenge!({ challenge: dual, context: AcceptPayment.deferredContext }),
     ).toBe(true)
   })
+
+  test.each([
+    { name: 'takes only pull', offer: { amount: '1', supportedModes: ['pull'] as const } },
+    {
+      name: 'has a memo',
+      offer: { amount: '1', memo, supportedModes: ['pull', 'push'] as const },
+    },
+  ])(
+    'the CLI selects an offer that $name for an extension to pay it by pull',
+    async ({ offer: request }) => {
+      const challenge = offer(request)
+      const method = charge({ account, mode: 'push' })
+      // The CLI selects without a context and runs its extensions only afterwards.
+      const selected = Cli.selectChallenge([challenge], { methods: [method] })
+      expect(selected?.method).toBe(method)
+      const context = await Cli.preparePayment(selected!.challenge, [
+        { preparePayment: () => ({ credentialContext: { mode: 'pull' } }) },
+      ])
+      expect(context).toEqual({ mode: 'pull' })
+      expect(method.canHandleChallenge!({ challenge, context })).toBe(true)
+      // Preparing the payment selects it too, for the extension's context to pay it.
+      const mppx = Mppx.create({ methods: [method], polyfill: false })
+      const prepared = await mppx.preparePayment(paymentRequired([challenge]))
+      expect(prepared.challenge.id).toBe('offer-0')
+    },
+  )
 
   test('a memo offer that takes only push is unpayable in any mode', () => {
     const pushOnly = offer({ amount: '1', memo, supportedModes: ['push'] })
