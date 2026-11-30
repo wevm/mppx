@@ -169,11 +169,6 @@ export function charge<const parameters extends charge.Parameters>(
         [key: `mppx:charge:sponsor-budget:${string}`]: SponsorBudget.State
       }>)
     : undefined
-  const proofStore = parameters.store
-    ? Store.from(parameters.store as Store.AtomicStore<charge.StoreItemMap>, {
-        keyPrefix: storeKeyPrefix,
-      })
-    : undefined
 
   const { recipient, feePayer, remoteFeePayer } = Account.resolve(parameters)
   if (configuredFeeToken && remoteFeePayer)
@@ -873,7 +868,7 @@ export function charge<const parameters extends charge.Parameters>(
         }
 
         case 'proof': {
-          if (proofStore && !(await tryClaimProof(proofStore, challenge.id, replayExpires))) {
+          if (!(await tryClaimProof(store, challenge.id, replayExpires))) {
             throw new CredentialReplayedError({
               reason: 'Proof credential has already been used',
             })
@@ -1329,9 +1324,8 @@ export declare namespace charge {
      * in-memory store. Pass `Store.memory()` explicitly to accept replay
      * protection scoped to one instance.
      *
-     * For zero-dollar proof auth, replay prevention is enabled only when a store
-     * is explicitly provided; otherwise proofs remain reusable until the
-     * challenge expires.
+     * Zero-dollar proof credentials are single use per Challenge, claimed in
+     * this store until the Challenge expires.
      */
     store?: Store.AtomicStore | undefined
     /**
