@@ -29,7 +29,11 @@ import * as ChargeServer from '../../server/Charge.js'
 import { fallbackStore } from '../../server/internal/fallback-store.js'
 import * as Transport from '../../server/internal/transport.js'
 import * as Chain from '../precompile/Chain.js'
-import { tip20ChannelEscrow } from '../precompile/Protocol.js'
+import {
+  createSessionReceipt,
+  type SessionCredentialPayload,
+  tip20ChannelEscrow,
+} from '../precompile/Protocol.js'
 import {
   deserializeSnapshot as deserializeSessionSnapshot,
   serializeSnapshot as serializeSessionSnapshot,
@@ -119,6 +123,14 @@ function deriveTransport<const parameters extends session.Parameters>(
   transport: Transport.Sse | undefined,
 ): parameters['sse'] extends false | undefined ? undefined : Transport.Sse {
   return transport as parameters['sse'] extends false | undefined ? undefined : Transport.Sse
+}
+
+/** The voucher an open or voucher credential pays an HTTP request with. */
+function undeliveredVoucher(
+  payload: SessionCredentialPayload,
+): ChannelStore.UndeliveredVoucher | undefined {
+  if (payload.action !== 'open' && payload.action !== 'voucher') return undefined
+  return { cumulativeAmount: BigInt(payload.cumulativeAmount), signature: payload.signature }
 }
 
 type BootstrapCharge = ReturnType<typeof ChargeServer.charge>
@@ -547,7 +559,15 @@ export function session<const parameters extends session.Parameters>(
       })
         ? BigInt(context.request.amount ?? challenge.request.amount)
         : undefined
-    const acceptance: { charged?: ChannelStore.State } = {}
+    const requireVoucherAdvance = shouldApplyVerifiedHttpAccounting({
+      capturedRequest: envelope?.capturedRequest,
+      payloadAction: payload.action,
+      sseEnabled: Boolean(parameters.sse),
+    })
+    // An HTTP request's charge is recorded as undelivered until its response is wrapped with the
+    // receipt, so a retry with the same voucher is served once without charging again.
+    const undelivered = parameters.sse ? undefined : undeliveredVoucher(payload)
+    const acceptance: { charged?: ChannelStore.State; replayed?: boolean } = {}
     const settleAcceptedCharge: SettleChargedSessionChannel = (channel) =>
       maybeSettleScheduled({
         account,
@@ -591,15 +611,35 @@ export function session<const parameters extends session.Parameters>(
       onSessionSettlement,
       onSessionSettlementFailure,
       payload,
-      requireVoucherAdvance: shouldApplyVerifiedHttpAccounting({
-        capturedRequest: envelope?.capturedRequest,
-        payloadAction: payload.action,
-        sseEnabled: Boolean(parameters.sse),
-      }),
+      requireVoucherAdvance,
       store,
+      undelivered,
       voucherStateMaxAge: parameters.voucherStateMaxAge,
+    }).catch(async (error: unknown) => {
+      const replayed =
+        requireVoucherAdvance &&
+        undelivered &&
+        payload.action === 'voucher' &&
+        error instanceof Errors.DeltaTooSmallError
+          ? await ChannelStore.replayUndeliveredCharge(
+              store,
+              ChannelStore.normalizeChannelId(payload.channelId),
+              undelivered,
+              BigInt(context.request.amount ?? challenge.request.amount),
+            )
+          : null
+      if (!replayed) throw error
+      acceptance.replayed = true
+      return createSessionReceipt({
+        challengeId: challenge.id,
+        channelId: replayed.channelId,
+        acceptedCumulative: replayed.highestVoucherAmount,
+        spent: replayed.spent,
+        units: replayed.units,
+      })
     })
 
+    if (acceptance.replayed) return sessionReceipt
     if (acceptance.charged) {
       const settlementTxHash = await settleAcceptedCharge(acceptance.charged)
       const receipt = {
@@ -617,7 +657,13 @@ export function session<const parameters extends session.Parameters>(
       markPrepaidReceipt,
       unitType: context.request.unitType,
       charge: (channelId, requestAmount) =>
-        chargeSessionChannel({ store, channelId, amount: requestAmount, prepaidRefundKey }),
+        chargeSessionChannel({
+          store,
+          channelId,
+          amount: requestAmount,
+          prepaidRefundKey,
+          undelivered,
+        }),
       settleCharged: settleAcceptedCharge,
     })
   }
@@ -700,6 +746,22 @@ export function session<const parameters extends session.Parameters>(
 
     validate: validateCredential,
     broadcast: broadcastCredential,
+
+    // Marks a charged HTTP response delivered, so its voucher can no longer replay it.
+    ...(parameters.sse
+      ? {}
+      : {
+          onReceipt({ credential }) {
+            const payload = requireSessionCredentialPayload(credential.payload)
+            const voucher = undeliveredVoucher(payload)
+            if (!voucher) return
+            return ChannelStore.clearUndeliveredCharge(
+              store,
+              ChannelStore.normalizeChannelId(payload.channelId),
+              voucher,
+            )
+          },
+        }),
 
     // This hook acts as a gate: when it returns a Response, `withReceipt()`
     // in Mppx.ts short-circuits and returns that response directly without

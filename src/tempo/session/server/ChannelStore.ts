@@ -263,6 +263,8 @@ export type VerifyAndAcceptVoucherParameters = {
   chargeAmount?: bigint | undefined
   /** Durable delivery key for an SSE request charged before its first item. */
   prepaidRefundKey?: string | undefined
+  /** Voucher to record with `chargeAmount` as undelivered until its HTTP response is delivered. */
+  undelivered?: UndeliveredVoucher | undefined
   /** Called with the stored channel after `chargeAmount` was charged. */
   onCharged?: ((channel: State) => void) | undefined
 }
@@ -364,6 +366,11 @@ export interface BaseState {
   pendingSettlement?: PendingSettlement | undefined
   /** Outcomes of keyed charges and credits, by `charge:<key>` and `credit:<key>`, until they expire. */
   idempotencyMarkers?: Record<string, IdempotencyMarker> | undefined
+  /**
+   * Last HTTP request charge whose response was not delivered yet. A retry with the voucher that
+   * paid for it is served once without charging again. See {@link replayUndeliveredCharge}.
+   */
+  undeliveredCharge?: UndeliveredCharge | undefined
   /** Durable prepaid delivery obligations. Pending entries require delivery reconciliation, never blind refunds. */
   prepaidRefunds?:
     | Record<
@@ -397,6 +404,19 @@ export type RetainedVoucher = {
   /** Voucher signature. */
   signature: Hex
 }
+
+/** An HTTP request charge whose response was not delivered, and the voucher that paid for it. */
+export type UndeliveredCharge = {
+  /** Amount the request was charged. */
+  amount: bigint
+  /** Cumulative amount of the voucher that paid for the request. */
+  cumulativeAmount: bigint
+  /** Signature of the voucher that paid for the request. */
+  signature: Hex
+}
+
+/** The voucher that paid for an HTTP request charge. */
+export type UndeliveredVoucher = Pick<UndeliveredCharge, 'cumulativeAmount' | 'signature'>
 
 /** A settlement transaction that may land until `expiresAt`. */
 export type PendingSettlement = {
@@ -893,10 +913,17 @@ export function planVoucherAcceptance(parameters: {
   chargeAmount?: bigint | undefined
   /** Durable delivery key for an SSE request charged before its first item. */
   prepaidRefundKey?: string | undefined
+  /** Voucher to record with the charge as undelivered until its HTTP response is delivered. */
+  undelivered?: UndeliveredVoucher | undefined
 }): { channel: State; charged: boolean } {
   const { accepted, chargeAmount } = parameters
   if (chargeAmount === undefined) return { channel: accepted, charged: false }
-  const deduction = planDeduction(accepted, chargeAmount, parameters.prepaidRefundKey)
+  const deduction = planDeduction(
+    accepted,
+    chargeAmount,
+    parameters.prepaidRefundKey,
+    parameters.undelivered,
+  )
   if (deduction.op !== 'set') return { channel: accepted, charged: false }
   return { channel: deduction.value, charged: true }
 }
@@ -965,6 +992,7 @@ export async function verifyAndAcceptVoucher(
       accepted: acceptVoucherStateUpdate({ channelState, current, verifiedAt, voucher }),
       chargeAmount,
       prepaidRefundKey: parameters.prepaidRefundKey,
+      undelivered: parameters.undelivered,
     })
     charged = acceptance.charged
     return acceptance.channel
@@ -1336,7 +1364,10 @@ export async function deductFromChannel(
   store: ChannelStore,
   channelId: State['channelId'],
   amount: bigint,
-  options?: ChargeOptions,
+  options?: ChargeOptions & {
+    /** Voucher to record with the charge as undelivered until its HTTP response is delivered. */
+    undelivered?: UndeliveredVoucher | undefined
+  },
 ): Promise<DeductResult> {
   const idempotencyKey = options?.idempotencyKey
   if (idempotencyKey !== undefined && options?.prepaidRefundKey !== undefined)
@@ -1357,7 +1388,8 @@ export async function deductFromChannel(
   if (store.updateChannelResult) {
     const result = await store.updateChannelResult<DeductResult | null>(
       channelId,
-      (current): DeductionChange => planDeduction(current, amount, options?.prepaidRefundKey),
+      (current): DeductionChange =>
+        planDeduction(current, amount, options?.prepaidRefundKey, options?.undelivered),
     )
     if (!result) throw new Error('channel not found')
     return result
@@ -1365,7 +1397,7 @@ export async function deductFromChannel(
 
   let result: DeductResult | null = null
   const channel = await store.updateChannel(channelId, (current) => {
-    const change = planDeduction(current, amount, options?.prepaidRefundKey)
+    const change = planDeduction(current, amount, options?.prepaidRefundKey, options?.undelivered)
     result = change.result
     if (change.op === 'set') return change.value
     return current
@@ -1403,6 +1435,7 @@ function planDeduction(
   current: State | null,
   amount: bigint,
   prepaidRefundKey?: string,
+  undelivered?: UndeliveredVoucher,
 ): DeductionChange {
   if (!current) return { op: 'noop', result: null }
   if (current.finalized) return { op: 'noop', result: { ok: false, channel: current } }
@@ -1411,7 +1444,13 @@ function planDeduction(
   if (current.highestVoucherAmount - current.spent - reservedStreamAmount(current) < amount)
     return { op: 'noop', result: { ok: false, channel: current } }
 
-  const next = { ...current, spent: current.spent + amount, units: current.units + 1 }
+  const next: State = { ...current, spent: current.spent + amount, units: current.units + 1 }
+  if (undelivered)
+    next.undeliveredCharge = {
+      amount,
+      cumulativeAmount: undelivered.cumulativeAmount,
+      signature: undelivered.signature,
+    }
   if (prepaidRefundKey && amount > 0n) {
     const liveMarkers = Object.values(current.idempotencyMarkers ?? {}).filter(
       (marker) => marker.expiresAt > Date.now(),
@@ -1432,6 +1471,52 @@ function planDeduction(
     }
   }
   return { op: 'set', value: next, result: { ok: true, channel: next } }
+}
+
+function isUndeliveredCharge(channel: State, voucher: UndeliveredVoucher): boolean {
+  const charge = channel.undeliveredCharge
+  return (
+    charge !== undefined &&
+    charge.cumulativeAmount === voucher.cumulativeAmount &&
+    charge.signature.toLowerCase() === voucher.signature.toLowerCase()
+  )
+}
+
+/**
+ * Serves a retried HTTP request once without charging again. When `voucher` paid for the channel's
+ * undelivered charge of `amount`, clears that charge in one store update and returns the channel,
+ * so the voucher cannot replay it again. Returns `null` otherwise.
+ */
+export async function replayUndeliveredCharge(
+  store: ChannelStore,
+  channelId: Hex,
+  voucher: UndeliveredVoucher,
+  amount: bigint,
+): Promise<State | null> {
+  let replayed = false
+  const channel = await store.updateChannel(channelId, (current) => {
+    replayed = false
+    if (!current || current.finalized || current.closeRequestedAt !== 0n) return current
+    if (!isUndeliveredCharge(current, voucher) || current.undeliveredCharge!.amount !== amount)
+      return current
+    replayed = true
+    const { undeliveredCharge: _, ...next } = current
+    return next
+  })
+  return replayed ? channel : null
+}
+
+/** Marks the HTTP response `voucher` paid for as delivered, so a retry is charged as usual. */
+export async function clearUndeliveredCharge(
+  store: ChannelStore,
+  channelId: Hex,
+  voucher: UndeliveredVoucher,
+): Promise<void> {
+  await store.updateChannel(channelId, (current) => {
+    if (!current || !isUndeliveredCharge(current, voucher)) return current
+    const { undeliveredCharge: _, ...next } = current
+    return next
+  })
 }
 
 /**

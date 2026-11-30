@@ -214,6 +214,7 @@ export type Server<
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined
+    onReceipt?: OnReceiptFn<method> | undefined
     preflight?: PreflightFn<method> | undefined
     request?: RequestFn<method> | undefined
     respond?: RespondFn<method> | undefined
@@ -505,6 +506,17 @@ export type RespondFn<method extends Method> = (
   parameters: RespondContext<method>,
 ) => MaybePromise<globalThis.Response | undefined>
 
+/**
+ * Optional hook called once a verified credential's receipt is handed to the application: when
+ * `withReceipt(response)` attaches it to the application's response, or when
+ * `broadcastCredential()` returns it. Use it, for example, to record that a charged response was
+ * delivered. It is not called for responses returned by {@link RespondFn}. `withReceipt()` does not
+ * wait for it, and its errors are ignored.
+ */
+export type OnReceiptFn<method extends Method> = (
+  parameters: Pick<VerifyContext<method>, 'credential' | 'envelope'> & { receipt: Receipt.Receipt },
+) => MaybePromise<void>
+
 /** Partial request type for defaults. */
 export type RequestDefaults<method extends Method> = ExactPartial<
   z.input<method['schema']['request']>
@@ -599,6 +611,7 @@ export function toServer<
     extensions,
     html,
     onPaymentSuccess,
+    onReceipt,
     preflight,
     request,
     respond,
@@ -627,6 +640,7 @@ export function toServer<
     extensions,
     html,
     onPaymentSuccess,
+    onReceipt,
     preflight,
     request,
     respond,
@@ -653,6 +667,7 @@ export declare namespace toServer {
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined
+    onReceipt?: OnReceiptFn<method> | undefined
     preflight?: PreflightFn<method> | undefined
     request?: RequestFn<method> | undefined
     respond?: RespondFn<method> | undefined

@@ -482,6 +482,8 @@ export type BroadcastCredentialPayloadParameters = {
   chargeAmount?: bigint | undefined
   /** Durable delivery key for an SSE request charged before its first item. */
   prepaidRefundKey?: string | undefined
+  /** Voucher to record with `chargeAmount` as undelivered until its HTTP response is delivered. */
+  undelivered?: ChannelStore.UndeliveredVoucher | undefined
   /** Called with the stored channel after `chargeAmount` was charged. */
   onCharged?: ((channel: ChannelStore.State) => void) | undefined
 }
@@ -1214,6 +1216,7 @@ async function handleVoucherCredential(
       configurableVouchers: parameters.configurableVouchers,
       chargeAmount,
       prepaidRefundKey: parameters.prepaidRefundKey,
+      undelivered: parameters.undelivered,
       onCharged,
     })
   }
@@ -1246,6 +1249,7 @@ async function handleVoucherCredential(
     verifiedAt: startedAt,
     chargeAmount,
     prepaidRefundKey: parameters.prepaidRefundKey,
+    undelivered: parameters.undelivered,
     onCharged,
   })
 }
@@ -1345,6 +1349,7 @@ async function acceptVoucherInOneUpdate(
       accepted: ChannelStore.acceptVoucherStateUpdate({ channelState, current, voucher }),
       chargeAmount,
       prepaidRefundKey: parameters.prepaidRefundKey,
+      undelivered: parameters.undelivered,
     })
     return { op: 'set', value: acceptance.channel, result: acceptance }
   })

@@ -631,6 +631,7 @@ export function create<
       method: mi,
       realm,
       events: serverEvents as never,
+      onReceipt: mi.onReceipt as never,
       preflight: mi.preflight as never,
       request: mi.request as never,
       respond: mi.respond as never,
@@ -1009,6 +1010,9 @@ export function create<
       }) as never,
       mi,
     )
+    await Promise.resolve()
+      .then(() => mi.onReceipt?.({ credential: parsedCredential, envelope, receipt } as never))
+      .catch(() => {})
 
     return receipt
   }
@@ -1151,6 +1155,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     defaults,
     events,
     method,
+    onReceipt,
     preflight,
     realm,
     respond,
@@ -1525,7 +1530,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
               }) as response
             }
             if (!response) throw new MissingReceiptResponseError()
-            return transport.respondReceipt({
+            const output = transport.respondReceipt({
               challengeId,
               credential: credentialForReceipt,
               ...(envelopeForReceipt ? { envelope: envelopeForReceipt } : {}),
@@ -1533,6 +1538,18 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
               receipt: receiptData,
               response: response as never,
             }) as response
+            if (onReceipt && options.credentialForReceipt) {
+              const parameters = {
+                credential: credentialForReceipt,
+                envelope: envelopeForReceipt,
+                receipt: receiptData,
+              }
+              // The response is already built, so the hook can neither delay nor fail it.
+              void Promise.resolve(output)
+                .then(() => onReceipt(parameters as never))
+                .catch(() => {})
+            }
+            return output
           },
         } as const
         if (transport.supportsStreamingReceipts) streamingReceiptWrappers.add(result.withReceipt)
@@ -1928,6 +1945,7 @@ declare namespace createMethodFn {
     defaults?: defaults
     method: method
     events: ServerEventDispatcher<readonly [method], transport>
+    onReceipt?: Method.OnReceiptFn<method>
     preflight?: Method.PreflightFn<method>
     realm: string | undefined
     request?: Method.RequestFn<method>

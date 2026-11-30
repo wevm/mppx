@@ -172,6 +172,12 @@ default request charging occur before the handler runs. A handler failure can
 therefore follow an accepted voucher and recorded `spent`. Sessions does not
 promise an atomic “charge only after a successful handler” transaction.
 
+The channel record keeps the last HTTP request charge as undelivered, in the
+update that charges it, until `withReceipt` wraps its response. A retry with the
+same voucher while it is undelivered, for example after the handler failed or the
+server restarted, is served once without charging again; SSE and WebSocket
+streams keep their own delivery tracking.
+
 Applications with irreversible work define their own idempotency and failure
 behavior. SDK changes must preserve this boundary or introduce an explicit
 prepare/commit contract rather than changing it implicitly.

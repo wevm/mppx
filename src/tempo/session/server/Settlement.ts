@@ -346,6 +346,8 @@ export type ChargeParameters = ChannelStore.ChargeOptions & {
   channelId: Hex
   /** Raw token amount to charge. */
   amount: bigint
+  /** Voucher to record with the charge as undelivered until its HTTP response is delivered. */
+  undelivered?: ChannelStore.UndeliveredVoucher | undefined
 }
 
 /** Inputs used to apply default HTTP request/response accounting after credential verification. */
@@ -425,7 +427,8 @@ export async function applyVerifiedHttpAccounting(
 export async function chargeSessionChannel(
   parameters: ChargeParameters,
 ): Promise<ChannelStore.State> {
-  const { store, channelId, amount, idempotencyKey, retention, prepaidRefundKey } = parameters
+  const { store, channelId, amount, idempotencyKey, retention, prepaidRefundKey, undelivered } =
+    parameters
   ChannelStore.assertIdempotencyOptions({ idempotencyKey, retention })
   let result: Awaited<ReturnType<typeof ChannelStore.deductFromChannel>>
   try {
@@ -433,6 +436,7 @@ export async function chargeSessionChannel(
       prepaidRefundKey,
       idempotencyKey,
       retention,
+      undelivered,
     })
   } catch (error) {
     if (error instanceof ChannelStore.IdempotencyKeyConflictError) throw error
