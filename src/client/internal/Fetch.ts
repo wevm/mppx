@@ -701,11 +701,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // Read through the method of the offer the credential pays, which a handler's own
         // credential can make another than the selected one.
         const broadcastHash =
-          paymentRequired &&
-          getBroadcastHash(methods, selected.method, credential, paidChallenge)
+          paymentRequired && getBroadcastHash(methods, selected.method, credential, paidChallenge)
         if (broadcastHash)
           pushedPayment = new PaymentOutcomeUnknownError({
-            challenge: selectedChallenge,
+            challenge: paidChallenge,
             credential,
             transactionHash: broadcastHash,
           })

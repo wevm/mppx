@@ -568,7 +568,10 @@ describe('MCP client replayed credentials', () => {
       const client = {
         async callTool() {
           calls.push(undefined)
-          const challenges = { challenges: [calls.length === 1 ? challenge : fresh], httpStatus: 402 }
+          const challenges = {
+            challenges: [calls.length === 1 ? challenge : fresh],
+            httpStatus: 402,
+          }
           if (calls.length === 1 || answer === 'error')
             throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', challenges)
           return {

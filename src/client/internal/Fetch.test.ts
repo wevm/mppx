@@ -2829,7 +2829,7 @@ describe('Fetch.from: 402 retry path', () => {
     const error = await fetch('https://example.com/api').catch((e) => e)
 
     expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
-    expect(error).toMatchObject({ transactionHash: '0xpushed' })
+    expect(error).toMatchObject({ challenge: { id: 'push' }, transactionHash: '0xpushed' })
     expect(onChallenge).toHaveBeenCalledTimes(1)
     expect(requests).toBe(2)
   })
