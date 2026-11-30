@@ -115,51 +115,33 @@ export function charge(parameters: charge.Parameters = {}) {
   // Zone withdrawals still settling, by challenge, so a retry resumes waiting instead of paying again.
   const pendingZoneWithdrawals = new Map<string, PendingZoneWithdrawal>()
 
-  /**
-   * Whether the client can pay a challenge in `explicitMode`, or in any mode the challenge takes
-   * when undefined: by transfer, by signed proof for a zero amount, or from the configured Zone.
-   * Selection skips a challenge it can't pay, so a payable offer can be chosen instead.
-   */
-  function isPayable(
-    challenge: ZoneCredentialOptions['challenge'],
-    explicitMode: Methods.ChargeMode | undefined,
-  ) {
-    const request = challenge.request as ChargeRequest
-    if (canPayByTransfer(request, explicitMode)) return true
-    // Only an unpayable transfer parses the amount: a zero amount is paid with a signed proof.
-    if (BigInt(request.amount) === 0n) return true
-    // The chain the client signs on, as `createCredential` resolves it.
-    const chainId =
-      request.methodDetails?.chainId ??
-      parameters.expectedChainId ??
-      (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined) ??
-      defaultChainId(parameters.getClient)
-    // A Zone settles on one parent chain, so it pays only when that chain is known here.
-    if (chainId === undefined) return false
-    const zoneId = zonePath(parameters, request, chainId, explicitMode)
-    if (zoneId === undefined) return false
-    // A Zone pays by resuming an outstanding withdrawal, or by a new one that settles before
-    // expiry when no withdrawal blocks it.
-    return (
-      resumesZoneWithdrawal(pendingZoneWithdrawals, challenge, zoneId) ??
-      settlesBeforeExpiry(challenge.expires, parameters.zone?.settlementTimeoutMs)
-    )
-  }
-
   const method = Method.toClient(Methods.charge, {
-    // Skip offers that violate client policy or that the client can't pay, so an acceptable
-    // offer can be chosen.
+    // Skip offers that violate client policy or that the client can't pay by transfer, so an
+    // acceptable offer can be chosen. Zone payments are judged when the credential is created.
     canHandleChallenge({ challenge, context }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
+        const { amount, methodDetails } = challenge.request as ChargeRequest
+        const modes = (methodDetails?.supportedModes as
+          | readonly Methods.ChargeMode[]
+          | undefined) ?? ['pull', 'push']
+        // A server memo is shared by every payer of a route, so the server refuses a pushed
+        // payment that carries it: such a challenge is paid only by pull.
+        const memo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
         // The mode is fixed only once the caller passes its context. Without one, the caller may
         // still pick any mode the challenge takes, such as the CLI, whose extensions supply the
         // context after selection, or the deferred pass waiting for the caller's context.
-        const explicitMode =
+        const mode =
           context === undefined || context === AcceptPayment.deferredContext
             ? undefined
             : ((context as ChargeContext).mode ?? parameters.mode)
-        return isPayable(challenge as ZoneCredentialOptions['challenge'], explicitMode)
+        const payable =
+          mode === undefined
+            ? !memo || modes.includes('pull')
+            : modes.includes(mode) && !(memo && mode === 'push')
+        // Only an unpayable transfer parses the amount: a zero amount is paid with a signed
+        // proof, in any mode.
+        return payable || BigInt(amount) === 0n
       } catch {
         return false
       }
@@ -197,9 +179,27 @@ export function charge(parameters: charge.Parameters = {}) {
       const supportedModes = (methodDetails?.supportedModes as
         | readonly Methods.ChargeMode[]
         | undefined) ?? ['pull', 'push']
-      const zoneId = zonePath(parameters, request, chainId, context?.mode ?? parameters.mode)
+      const zoneChain = parameters.zone?.client.chain
+      const zoneId = parameters.zone
+        ? (parameters.zone.zoneId ?? Zone.idFromChainId(zoneChain?.id ?? 0))
+        : undefined
+      // A Zone ID is only unique per parent chain, so the Zone must settle on the challenge's chain.
+      const zoneParentChainId =
+        (zoneChain as { sourceId?: number } | undefined)?.sourceId ??
+        (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
+      const explicitMode = context?.mode ?? parameters.mode
       // Pay from a Zone balance when the challenge accepts the configured Zone.
-      if (BigInt(amount) > 0n && parameters.zone && zoneId !== undefined) {
+      // Zone payments are push payments, so they follow the challenge's and client's modes.
+      if (
+        BigInt(amount) > 0n &&
+        parameters.zone &&
+        zoneId !== undefined &&
+        zoneParentChainId === chainId &&
+        supportedModes.includes('push') &&
+        (explicitMode === undefined || explicitMode === 'push') &&
+        Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
+        !methodDetails?.splits
+      ) {
         const options = {
           // The withdrawal fee is paid on top of the amount, so both must fit the caps.
           assertFee: (fee: bigint) =>
@@ -654,124 +654,39 @@ function createZoneCredential(options: ZoneCredentialOptions) {
  */
 function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdrawal | undefined {
   const { challenge, pending, zoneId } = options
-  const found = lookupZoneWithdrawal(pending, challenge, zoneId, { prune: true })
-  // The error names the challenge the withdrawal paid, whose retry gets its credential.
-  if (found?.blocked)
-    throw new Errors.ZoneSettlementPendingError({
-      challengeId: found.entry.challenge.id,
-      senderTags: found.entry.senderTags,
-      zoneId,
-    })
-  return found?.entry
-}
-
-/**
- * Looks up the outstanding withdrawal that {@link findZoneWithdrawal} resumes for a challenge, or
- * the one that blocks it (`blocked`): a withdrawal with the same terms whose credential was
- * returned after its challenge expired. With `prune`, it forgets withdrawals with the same terms
- * that can no longer be redeemed as it passes them; otherwise it only reads `pending`.
- */
-function lookupZoneWithdrawal(
-  pending: Map<string, PendingZoneWithdrawal>,
-  challenge: ZoneCredentialOptions['challenge'],
-  zoneId: number,
-  options: { prune?: boolean | undefined } = {},
-): { blocked: boolean; entry: PendingZoneWithdrawal } | undefined {
   const own = pending.get(zoneWithdrawalKey(challenge))
-  if (own) return { blocked: false, entry: own }
+  if (own) return own
   const terms = zoneTermsKey(challenge, zoneId)
   if (terms === undefined) return undefined
   for (const [key, entry] of pending) {
     if (entry.terms !== terms) continue
     // No server accepts its credential any more, so it can't pay this challenge.
     if (!isRedeemable(entry.challenge.expires)) {
-      if (options.prune) pending.delete(key)
+      pending.delete(key)
       continue
     }
     // Its credential was sent after its challenge expired, and its server may still accept or
     // refuse it. Sending it again for this challenge could redeem it twice, and a new payment
     // could pay twice if it was refused, so fail closed until its redemption window ends.
-    if (entry.redeemedLate) return { blocked: true, entry }
+    // The error names the challenge the withdrawal paid, whose retry gets its credential.
+    if (entry.redeemedLate)
+      throw new Errors.ZoneSettlementPendingError({
+        challengeId: entry.challenge.id,
+        senderTags: entry.senderTags,
+        zoneId,
+      })
     // A call still waiting on it is another payment in flight, not one this challenge retries:
     // sharing its credential would leave one of the two payments unpaid.
     if (entry.waiters > 0) continue
-    return { blocked: false, entry }
+    return entry
   }
   return undefined
 }
 
 /**
- * Whether the client can pay a challenge with a Tempo transfer in `explicitMode`, or in any mode
- * the challenge takes when undefined. A server memo is shared by every payer of a route, so the
- * server refuses a pushed payment that carries it: such a challenge is paid only by pull.
- */
-function canPayByTransfer(request: ChargeRequest, explicitMode: Methods.ChargeMode | undefined) {
-  const { methodDetails } = request
-  const supportedModes = (methodDetails?.supportedModes as
-    | readonly Methods.ChargeMode[]
-    | undefined) ?? ['pull', 'push']
-  const serverMemo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
-  if (explicitMode)
-    return supportedModes.includes(explicitMode) && !(serverMemo && explicitMode === 'push')
-  return !serverMemo || supportedModes.includes('pull')
-}
-
-/**
- * The chain `createCredential` signs on when neither the challenge nor the client pins one: the
- * default RPC's first chain, or the chain of the client `getClient` returns. `undefined` when
- * only an asynchronous `getClient` could tell, or it fails.
- */
-function defaultChainId(getClient: charge.Parameters['getClient']): number | undefined {
-  if (!getClient) return Number(Object.keys(defaults.rpcUrl)[0])
-  try {
-    const client = getClient({ chainId: undefined })
-    if (typeof (client as Partial<PromiseLike<unknown>>).then === 'function') {
-      // Only `createCredential` waits for the client, and reports its failure.
-      Promise.resolve(client).catch(() => {})
-      return undefined
-    }
-    // A client without a chain signs on the Tempo chain its serializers default to.
-    return (client as viem_Client).chain?.id ?? tempo_chain.id
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Returns the configured Zone's ID when it can pay a challenge, else `undefined`: the challenge
- * accepts the Zone, has no splits and takes push, which `explicitMode` allows, since Zone
- * payments are push payments. A Zone ID is only unique per parent chain, so the Zone must settle
- * on `chainId`, which is checked once known.
- */
-function zonePath(
-  parameters: charge.Parameters,
-  request: ChargeRequest,
-  chainId: number | undefined,
-  explicitMode: Methods.ChargeMode | undefined,
-): number | undefined {
-  const { zone } = parameters
-  if (!zone) return undefined
-  const { methodDetails } = request
-  const supportedModes = (methodDetails?.supportedModes as
-    | readonly Methods.ChargeMode[]
-    | undefined) ?? ['pull', 'push']
-  if (!supportedModes.includes('push')) return undefined
-  if (explicitMode !== undefined && explicitMode !== 'push') return undefined
-  if (methodDetails?.splits) return undefined
-  const zoneChain = zone.client.chain
-  const zoneId = zone.zoneId ?? Zone.idFromChainId(zoneChain?.id ?? 0)
-  const parentChainId =
-    (zoneChain as { sourceId?: number } | undefined)?.sourceId ??
-    (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
-  if (chainId !== undefined && parentChainId !== chainId) return undefined
-  if (!Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId)) return undefined
-  return zoneId
-}
-
-/**
- * Whether creating this challenge's credential meets a withdrawal already started, as
- * {@link findZoneWithdrawal} would find, rather than paying: its own, one with the same terms that
- * can still be redeemed and no call is waiting on, or one that blocks it. It only reads `pending`.
+ * Whether creating this challenge's credential resumes a withdrawal already started, as
+ * {@link findZoneWithdrawal} would find, rather than paying: its own, or one with the same terms
+ * that can still be redeemed and no call is waiting on. It only reads `pending`.
  */
 function hasZoneWithdrawal(
   pending: Map<string, PendingZoneWithdrawal>,
@@ -779,26 +694,17 @@ function hasZoneWithdrawal(
   zoneId: number | undefined,
 ): boolean {
   if (zoneId === undefined || pending.size === 0) return false
-  return lookupZoneWithdrawal(pending, challenge, zoneId) !== undefined
-}
-
-/**
- * Whether creating this challenge's credential resumes a withdrawal already started (`true`),
- * fails closed on one (`false`), or finds none and may withdraw anew (`undefined`), as
- * {@link findZoneWithdrawal} and {@link waitForZoneCredential} decide. It only reads `pending`.
- * The origin that resuming another challenge's withdrawal requires is known only then.
- */
-function resumesZoneWithdrawal(
-  pending: Map<string, PendingZoneWithdrawal>,
-  challenge: ZoneCredentialOptions['challenge'],
-  zoneId: number,
-): boolean | undefined {
-  if (pending.size === 0) return undefined
-  const found = lookupZoneWithdrawal(pending, challenge, zoneId)
-  if (!found) return undefined
-  if (found.blocked) return false
-  // Past its redemption window, resuming fails closed rather than withdrawing again.
-  return isRedeemable(found.entry.challenge.expires)
+  if (pending.has(zoneWithdrawalKey(challenge))) return true
+  const terms = zoneTermsKey(challenge, zoneId)
+  if (terms === undefined) return false
+  for (const entry of pending.values())
+    if (
+      entry.terms === terms &&
+      isRedeemable(entry.challenge.expires) &&
+      (entry.redeemedLate || entry.waiters === 0)
+    )
+      return true
+  return false
 }
 
 /**

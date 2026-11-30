@@ -1,5 +1,5 @@
 import { Challenge, Credential, Errors } from 'mppx'
-import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
+import { tempo as tempo_client } from 'mppx/client'
 import { Mppx, tempo } from 'mppx/server'
 import { createClient, custom, defineChain } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -73,7 +73,7 @@ const zone = createClient({
   }),
 })
 
-async function challenge(request: Record<string, unknown> = {}) {
+async function challenge() {
   const server = Mppx.create({
     realm: 'api.example.com',
     secretKey: 'test-secret-key-test-secret-key-32',
@@ -81,7 +81,7 @@ async function challenge(request: Record<string, unknown> = {}) {
       tempo.charge({ account: merchant, currency, getClient: () => l1, testnet: true, zones: [3] }),
     ],
   })
-  const result = await server.charge({ amount: '1', decimals: 6, ...request })(new Request(origin))
+  const result = await server.charge({ amount: '1', decimals: 6 })(new Request(origin))
   if (result.status !== 402) throw new Error('Expected challenge')
   return Challenge.fromResponse(result.challenge)
 }
@@ -141,69 +141,5 @@ describe('tempo.charge client: a Zone credential returned after its challenge ex
     // A retry of the first challenge, no longer tracked, is refused without paying again.
     await expect(method.createCredential(parameters(first))).rejects.toThrow()
     expect(mocks.sent).toHaveLength(2)
-  })
-
-  test('makes a new offer with its terms unpayable, so a later offer is paid', async () => {
-    // A memo the server requires on the primary transfer, which it refuses on a pushed payment,
-    // so only the Zone can pay an offer that takes only push.
-    const memo = `0x${'ab'.repeat(32)}` as const
-    async function memoOffer() {
-      const c = await challenge({ supportedModes: ['push'] })
-      const methodDetails = { ...(c.request.methodDetails as Record<string, unknown>), memo }
-      return { ...c, request: { ...c.request, methodDetails } } as typeof c
-    }
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const method = tempo_client.charge({
-      getClient: () => l1,
-      zone: { client: zone, settlementTimeoutMs: 1_000 },
-    })
-    const first = await memoOffer()
-    expect(method.canHandleChallenge!({ challenge: first })).toBe(true)
-    // The withdrawal settles only after the first challenge expired.
-    mocks.onSettle = () => vi.setSystemTime(new Date(first.expires!).getTime() + 1_000)
-    await method.createCredential(parameters(first))
-    mocks.onSettle = undefined
-
-    // A new offer with the same terms fails closed while the late credential can be redeemed,
-    // so selection skips it. A retry of the first challenge still gets its credential.
-    const second = await memoOffer()
-    expect(second.id).not.toBe(first.id)
-    expect(method.canHandleChallenge!({ challenge: second })).toBe(false)
-    await expect(method.createCredential(parameters(second))).rejects.toBeInstanceOf(
-      Errors.ZoneSettlementPendingError,
-    )
-    expect(method.canHandleChallenge!({ challenge: first })).toBe(true)
-
-    // Fetch pays the payable offer listed after it.
-    const transfer = await challenge({ amount: '2' })
-    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
-      new Request(input, init).headers.has('Authorization')
-        ? new Response('OK')
-        : new Response(null, {
-            headers: { 'WWW-Authenticate': [second, transfer].map(Challenge.serialize).join(', ') },
-            status: 402,
-          }),
-    )
-    const mppx = Mppx_client.create({
-      fetch: upstream as never,
-      methods: [method],
-      polyfill: false,
-    })
-    const selected: string[] = []
-    // Pay with a stand-in credential, so the test reads which offer was chosen without paying.
-    mppx.onChallengeReceived(({ challenge }) => {
-      selected.push(challenge.id)
-      return Credential.serialize({
-        challenge,
-        payload: { hash: `0x${'00'.repeat(32)}`, type: 'hash' },
-      })
-    })
-    expect((await mppx.fetch(`${origin}/resource`)).status).toBe(200)
-    expect(selected).toEqual([transfer.id])
-    expect(mocks.sent).toHaveLength(1)
-
-    // Once no server can redeem the late credential, a new offer with its terms is payable again.
-    vi.setSystemTime(new Date(first.expires!).getTime() + 5 * 60_000 + 1_000)
-    expect(method.canHandleChallenge!({ challenge: await memoOffer() })).toBe(true)
   })
 })

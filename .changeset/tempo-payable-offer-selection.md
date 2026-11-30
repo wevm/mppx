@@ -2,4 +2,4 @@
 'mppx': patch
 ---
 
-Fixed Tempo charge offer selection to skip offers the client can't pay in its mode, keeping memo offers that take only push when a configured Zone can pay them. Hash verification now hashes the challenge binding once per verification instead of once per matched memo.
+Fixed Tempo charge offer selection to skip offers the client can't pay by transfer in the mode its credential context fixes, such as memo offers when paying by push. Hash verification now hashes the challenge binding once per verification instead of once per matched memo.
