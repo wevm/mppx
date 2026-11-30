@@ -408,6 +408,69 @@ describe('x402 evm charge route binding', () => {
     expect(reached).toEqual([])
   })
 
+  test('a route with digest accepts a byte-identical retry of a body that is not valid text', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', digest: true })
+    // A leading BOM and an invalid UTF-8 byte, which decoding the body as text would change.
+    const body = new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0xff, 0x7d])
+    const post = (payload: Uint8Array<ArrayBuffer>, credential?: string) =>
+      new Request(url, {
+        body: payload,
+        ...(credential ? { headers: { [x402_Types.paymentSignatureHeader]: credential } } : {}),
+        method: 'POST',
+      })
+
+    const challenged = await route(post(body))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    expect(challenge.extensions?.mppx?.info.digest).toBeDefined()
+    const credential = await routeBoundCredential({
+      accepted: challenge.accepts[0]!,
+      extensions: routeBoundExtensions(challenge.extensions!),
+      resource: challenge.resource,
+    })
+
+    const replayed = await route(post(new Uint8Array([0x7b, 0x7d]), credential))
+    expect(replayed.status).toBe(402)
+    expect(reached).toEqual([])
+
+    const result = await route(post(body, credential))
+    expect(result.status).toBe(200)
+    expect(reached).toEqual(['verify', 'settle'])
+  })
+
+  test("a route with digest rejects a credential without `extensions.mppx` under `routeBinding: 'resource'`", async () => {
+    const { mppx, reached } = createMppx({ routeBinding: 'resource' })
+    const route = mppx.evm.charge({ amount: '0.25', digest: true })
+    const post = (body: string, credential?: string) =>
+      new Request(url, {
+        body,
+        ...(credential ? { headers: { [x402_Types.paymentSignatureHeader]: credential } } : {}),
+        method: 'POST',
+      })
+
+    const challenged = await route(post('{"prompt":"hello"}'))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+
+    const result = await route(
+      post(
+        '{"prompt":"other"}',
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    expect(readError(result.challenge)).toBe(
+      'Payment verification failed: x402 payment payload does not bind the request body.',
+    )
+    expect(reached).toEqual([])
+  })
+
   test("`routeBinding: 'required'` keeps a scoped charge mppx-only", async () => {
     const { mppx, reached } = createMppx({ routeBinding: 'required' })
     const route = mppx.evm.charge({ amount: '0.25', scope })

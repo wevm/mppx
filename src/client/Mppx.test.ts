@@ -555,6 +555,28 @@ describe('prepareRequest', () => {
     expect(paidBody.params._meta[Mcp.credentialMetaKey]).toBeDefined()
   })
 
+  test('behavior: replays a body that is not exact UTF-8 text byte for byte', async () => {
+    const requests: Request[] = []
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      requests.push(request)
+      if (requests.length > 1) return new Response('paid')
+      return paymentRequired()
+    })
+    const mppx = setup(fetch as typeof globalThis.fetch)
+    // A leading BOM and an invalid UTF-8 byte, which decoding the body as text would change.
+    const bytes = [0xef, 0xbb, 0xbf, 0x7b, 0xff, 0x7d]
+
+    const prepared = await mppx.prepareRequest('https://mcp.example/messages', {
+      body: new Uint8Array(bytes),
+      headers: { accept: 'application/json, text/event-stream' },
+      method: 'POST',
+    })
+    await prepared.payment!.pay()
+
+    expect([...new Uint8Array(await requests[1]!.clone().arrayBuffer())]).toEqual(bytes)
+  })
+
   test('behavior: returns the proved request that produced the challenge', async () => {
     const requests: Request[] = []
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -52,6 +53,24 @@ describe('loadConfig', () => {
     const result = await loadConfig(configPath)
     expect(result?.config).toEqual({ methods: [] })
     expect(result?.path).toBe(configPath)
+  })
+
+  test.each(['flag', 'env'])('loads a path containing URL-reserved characters via %s', (source) => {
+    const configPath = path.join(tmpDir, 'config#draft%20v2.mjs')
+    fs.writeFileSync(configPath, 'export default { methods: [] }')
+
+    // Runs Node's own ESM loader: the Vitest module runner resolves imports differently.
+    const script = `
+      import { loadConfig } from './src/cli/internal.ts'
+      console.log(JSON.stringify(await loadConfig(process.argv[1])))
+    `
+    const args = ['--import', 'tsx', '--input-type=module', '--eval', script]
+    if (source === 'flag') args.push(configPath)
+    const output = execFileSync(process.execPath, args, {
+      encoding: 'utf8',
+      env: { ...process.env, MPPX_CONFIG: source === 'env' ? configPath : '' },
+    })
+    expect(JSON.parse(output)).toEqual({ config: { methods: [] }, path: configPath })
   })
 
   test('returns undefined when MPPX_CONFIG points to nonexistent file', async () => {

@@ -11,11 +11,14 @@ import * as IdentityRequirements from '../identity/internal/Requirements.js'
 import * as IdentityServer from '../identity/Server.js'
 import type * as Identity from '../identity/Types.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
+import * as BodyDigest_internal from '../internal/bodyDigest.js'
 import * as ChallengeMeta from '../internal/challengeMeta.js'
+import { constantTimeEqual } from '../internal/constantTimeEqual.js'
 import * as CredentialExpiry from '../internal/CredentialExpiry.js'
 import * as Env from '../internal/env.js'
 import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import type { DeepReadonly, MaybePromise } from '../internal/types.js'
 import { warnOnce } from '../internal/warnOnce.js'
 import * as x402_Header from '../internal/x402/Header.js'
@@ -1192,6 +1195,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         `Payment-stage identity is not supported on ${method.name}/${method.intent} routes with the HTML checkout.`,
       )
     const { description, meta, scope, ...rest } = options
+    // A boolean `digest` is the route option; any other value is a custom Method's own `digest`
+    // request input, which stays in the request.
+    const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
+    if (digest !== undefined) delete rest.digest
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -1208,6 +1215,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         ]),
       ],
       _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
+      _digest: digest === true,
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
       _paymentCheck: paymentCheck,
@@ -1276,7 +1284,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenge: createServiceWorkerResponse(),
         } as MethodFn.Response<Transport.Http>
 
-      const expires =
+      let expires =
         'expires' in options
           ? normalizeExpires(options.expires as z.DatetimeInput | undefined)
           : Expires.minutes(5)
@@ -1397,12 +1405,20 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         )
       }
 
+      // More than one Payment credential gets a 400 without a Challenge, so its body is not hashed.
+      const bodyDigest =
+        digest && !(credentialError instanceof Errors.MultipleCredentialsError)
+          ? await computeBodyDigest(input)
+          : undefined
+      // The default expiry counts from when the body has arrived, not from before its upload.
+      if (bodyDigest !== undefined && !('expires' in options)) expires = Expires.minutes(5)
       const routeChallenge = await resolveRouteChallenge({
         capturedRequest,
         challengeNonce,
         credential,
         defaults,
         description,
+        digest: bodyDigest,
         expires,
         header: credentialHeader,
         meta: challengeMeta,
@@ -1418,6 +1434,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challengeNonce,
           defaults: defaults ?? {},
           description,
+          digest: bodyDigest,
           expires,
           header: credentialHeader,
           meta: challengeMeta,
@@ -1679,10 +1696,16 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         }
       }
 
-      // A body digest bound into the Challenge must match this request's body.
+      // A body digest bound into the Challenge must match this request's body, and a route that
+      // binds the body accepts no Credential without one. A route that already hashed the body
+      // compares against that digest rather than hashing it again.
+      const submittedDigest = credential.challenge.digest
       if (
-        credential.challenge.digest !== undefined &&
-        !(await matchesBodyDigest(input, credential.challenge.digest))
+        submittedDigest === undefined
+          ? bodyDigest !== undefined
+          : bodyDigest !== undefined
+            ? !constantTimeEqual(bodyDigest, BodyDigest_internal.normalize(submittedDigest))
+            : !(await matchesBodyDigest(input, submittedDigest))
       ) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -1707,14 +1730,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      // Reject credentials without expires (fail-closed) or with expired timestamp
-      try {
-        CredentialExpiry.assertFor(method, credential)
-      } catch (error) {
+      const rejectExpiry = async (error: Errors.PaymentError) => {
         await emitPaymentFailed({
           challenge,
           credential,
-          error: error as Errors.PaymentError,
+          error,
           request: parsedRequest,
           retryChallenge: challenge,
           submittedChallenge: credential.challenge,
@@ -1723,9 +1743,27 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenge,
           credential,
           request: parsedRequest,
-          error: error as Errors.PaymentError,
+          error,
         })
-        return { challenge: response, status: 402 }
+        return { challenge: response, status: 402 } as const
+      }
+      // Whether a Credential sent again after its payment settled (such as when its response was
+      // lost) gets the original Receipt once, without settling again.
+      const recoverable = PaymentReplay.applies(input, credential.challenge)
+      // Reject credentials without expires (fail-closed) or with expired timestamp, unless this
+      // same Credential already paid for this request: then it is recovered after the identity
+      // check.
+      let expired: Errors.PaymentExpiredError | undefined
+      try {
+        CredentialExpiry.assertFor(method, credential)
+      } catch (error) {
+        if (
+          !recoverable ||
+          !(error instanceof Errors.PaymentExpiredError) ||
+          !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))
+        )
+          return rejectExpiry(error as Errors.PaymentError)
+        expired = error
       }
       // Validate payload structure against method schema
       let parsedCredential: Credential.Credential
@@ -1753,12 +1791,15 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      const envelope: Method.VerifiedChallengeEnvelope = Object.freeze({
+      const fields = {
         capturedRequest,
         challenge: credential.challenge,
         credential: parsedCredential,
         request: parsedRequest,
-      })
+      }
+      const envelope: Method.VerifiedChallengeEnvelope = Object.freeze(
+        recoverable ? PaymentReplay.recoverable(fields) : fields,
+      )
 
       // The payment check runs once against the answered Challenge, before settlement.
       const checked = await checkIdentity(credential.challenge, parsedCredential, {
@@ -1777,6 +1818,23 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         // The client may already have pushed this payment, so a fresh 402 would invite it to
         // pay again. Reject without a Challenge, like a replayed Credential.
         return identityRejection(checked)
+      }
+
+      const replay = (receipt: Receipt.Receipt) =>
+        success(receipt, {
+          challengeId: credential.challenge.id,
+          credentialForReceipt: parsedCredential,
+          envelopeForReceipt: envelope,
+        })
+      if (expired) {
+        // Takes the one replay only after the identity check passed, so a failed check leaves it
+        // for a retry.
+        const recovered = await PaymentReplay.recover(method, {
+          capturedRequest,
+          credential,
+          take: true,
+        })
+        return recovered ? replay(recovered) : rejectExpiry(expired)
       }
 
       // User-provided verification (e.g., check signature, submit tx, verify payment).
@@ -1798,6 +1856,20 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           request,
         } as never)
       } catch (e) {
+        // A duplicate of a Credential whose payment already settled for this request gets that
+        // payment's Receipt once instead of the replay error, or the expiry error when its
+        // Challenge expired while it was being verified.
+        if (
+          recoverable &&
+          (e instanceof Errors.CredentialReplayedError || e instanceof Errors.PaymentExpiredError)
+        ) {
+          const settled = await PaymentReplay.recover(method, {
+            capturedRequest,
+            credential,
+            take: true,
+          })
+          if (settled) return replay(settled)
+        }
         if (!(e instanceof Errors.PaymentError))
           console.error('mppx: internal verification error', e)
         const error =
@@ -2343,6 +2415,28 @@ async function matchesBodyDigest(input: unknown, digest: string): Promise<boolea
   }
 }
 
+/** Body digests by request, so composed offers hash one request's body once. */
+const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
+
+/**
+ * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
+ * the body stays available to the route.
+ */
+async function computeBodyDigest(input: unknown): Promise<string | undefined> {
+  if (!(input instanceof globalThis.Request) || input.body === null) return undefined
+  let digest = bodyDigests.get(input)
+  if (!digest) {
+    if (input.bodyUsed)
+      throw new TypeError('A route with `digest` needs a request body that has not been read.')
+    digest = input
+      .clone()
+      .arrayBuffer()
+      .then((body) => BodyDigest.compute(new Uint8Array(body)))
+    bodyDigests.set(input, digest)
+  }
+  return digest
+}
+
 function normalizeExpires(expires: z.DatetimeInput | undefined): string | undefined {
   return expires === undefined ? undefined : z.toDatetimeString(expires)
 }
@@ -2366,6 +2460,7 @@ async function resolveRouteChallenge(parameters: {
   credential?: Credential.Credential | null | undefined
   defaults?: Record<string, unknown> | undefined
   description?: string | undefined
+  digest?: string | undefined
   expires?: string | undefined
   header?: string | undefined
   meta?: Record<string, string> | undefined
@@ -2402,6 +2497,7 @@ async function resolveRouteChallenge(parameters: {
 
   const challenge = Challenge.fromMethod(parameters.method, {
     description: parameters.description,
+    digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
     meta: ChallengeMeta.withNonce(
@@ -2425,6 +2521,7 @@ function createFallbackChallenge(parameters: {
   challengeNonce?: boolean | undefined
   defaults: Record<string, unknown>
   description?: string | undefined
+  digest?: string | undefined
   expires?: string | undefined
   header?: string | undefined
   meta?: Record<string, string> | undefined
@@ -2435,6 +2532,7 @@ function createFallbackChallenge(parameters: {
 }) {
   return Challenge.fromMethod(parameters.method, {
     description: parameters.description,
+    digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
     meta: ChallengeMeta.withNonce(
@@ -2791,7 +2889,25 @@ declare namespace MethodFn {
     meta?: Record<string, string> | undefined
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
-  } & Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+  } & RouteDigest<z.input<method['schema']['request']>> &
+    Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+
+  /**
+   * The route's `digest` option, unless the Method's request defines its own `digest` input.
+   * @internal
+   */
+  export type RouteDigest<request> = 'digest' extends keyof request
+    ? {}
+    : {
+        /**
+         * Binds each Challenge to the HTTP request body with a `digest`, so a Credential is
+         * accepted only with the same body. Requests without a body get no digest. The route reads
+         * the whole body before payment, so bound its size in the server (`Mppx.toNodeListener`'s
+         * `maxBodySize`, the proxy's `maxRequestBodySize` or the framework's body limit).
+         * @default false
+         */
+        digest?: boolean | undefined
+      }
 
   export type Response<transport extends Transport.AnyTransport = Transport.Http> =
     | {
@@ -2830,6 +2946,8 @@ type ConfiguredHandler<transport extends Transport.AnyTransport = Transport.Http
     scope?: string | undefined
     _canonicalRequest: Record<string, unknown>
     _stableBinding?: Method.StableBindingFn<Method.Method> | undefined
+    /** Whether the route binds its Challenges to the request body. */
+    _digest?: boolean | undefined
     /** Whether the route requires identity (request-stage verifiers or a payment check). */
     _identity?: boolean | undefined
     /** Headers the route's identity protocols send, which a proxy strips. */
@@ -3142,6 +3260,14 @@ function composeHandlers(
         const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
           try {
             if (internal.name !== credMethod || internal.intent !== credIntent) return false
+            // A Credential without a digest answers an offer that binds no body, so an offer that
+            // binds this request's body is left to a twin without a digest.
+            if (
+              internal._digest &&
+              credential.challenge.digest === undefined &&
+              input.body !== null
+            )
+              return false
             const mismatch = internal._stableBinding
               ? getConfiguredStableBindingMismatch(
                   getStableBinding(internal._canonicalRequest, internal._stableBinding),
@@ -3769,9 +3895,14 @@ export function toNodeListener(
   return async (req, res) => {
     let result: MethodFn.Response<any>
     try {
-      const request = Request.fromNodeListener(req, res, options)
-      await Request.waitForBody(request)
-      result = await handler(request)
+      const incoming = Request.fromNodeListener(req, res, options)
+      // Reads the body before the handler, to enforce its size limit, and hands the handler a
+      // readable copy (a route with `digest` hashes it).
+      const body = incoming.body
+        ? await new globalThis.Response(incoming.body).arrayBuffer().catch(() => undefined)
+        : undefined
+      await Request.waitForBody(incoming)
+      result = await handler(body ? new globalThis.Request(incoming, { body }) : incoming)
     } catch (error) {
       if (
         !(error instanceof Request.RequestBodyTooLargeError) &&
