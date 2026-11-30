@@ -70,8 +70,8 @@ export type Options = {
    * `'resource'` is weaker for clients that don't bind: `resource` sits outside
    * the EIP-3009 signature, so a holder of a valid payload could re-present it at
    * another route with identical `accepted`. It prevents honest cross-route reuse
-   * and client bugs, not an active attacker. Body binding is unaffected either
-   * way — `challenge.digest` is verified against the actual body.
+   * and client bugs, not an active attacker. A Challenge with a body digest
+   * needs `extensions.mppx` either way: x402 itself binds no request body.
    *
    * @default 'required'
    */
@@ -202,6 +202,11 @@ export function createPath(config: ResolvedOptions): Path {
         throw new VerificationFailedError({
           reason: 'x402 payment payload does not bind required route metadata',
         })
+      // Only `extensions.mppx` carries the body digest, so no other credential binds the body.
+      if (challenge.digest !== undefined && !isRouteBound)
+        throw new VerificationFailedError({
+          reason: 'x402 payment payload does not bind the request body',
+        })
 
       if (isRouteBound) {
         if (!isDeepStrictEqual(paymentPayload.resource, expectedResource))
@@ -218,8 +223,7 @@ export function createPath(config: ResolvedOptions): Path {
         // A scoped route still binds what x402 makes bindable: the resource must
         // be echoed, not merely left out, which is the one thing a scope can ask
         // of a client that doesn't implement mppx's binding. `accepted` was
-        // compared above, and `challenge.digest` was verified against the body by
-        // assertBodyDigest().
+        // compared above.
         //
         // Only the URL is compared. `ResourceInfo` carries optional descriptive
         // fields that mppx neither advertises nor attaches meaning to, so
@@ -505,9 +509,10 @@ function stripClientNonce(info: Record<string, unknown>): Record<string, unknown
 
 async function assertBodyDigest(challenge: Challenge.Challenge, input: Request): Promise<void> {
   if (input.body === null || challenge.digest === undefined) return
-  let body: string
+  let body: Uint8Array
   try {
-    body = await input.clone().text()
+    // Compare the request's own bytes: text() would replace invalid UTF-8 and drop a BOM.
+    body = new Uint8Array(await input.clone().arrayBuffer())
   } catch {
     throw new VerificationFailedError({
       reason: 'x402 payment cannot bind streaming request body',

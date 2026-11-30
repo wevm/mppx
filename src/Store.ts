@@ -1599,52 +1599,90 @@ export declare namespace d1 {
   }
 }
 
-/** In-memory store backed by a `Map`. JSON-roundtrips values to match production behavior. */
+/**
+ * In-memory store backed by a `Map`. JSON-roundtrips values to match production behavior.
+ *
+ * Replay claims are removed once they expire, so memory stays bounded by unexpired claims.
+ */
 export function memory(options?: memory.Options): AtomicStore {
   const store = new Map<string, string>()
+  // Expiry of every stored replay marker, in the order the sweep visits them.
+  const claims = new Map<string, number>()
+
+  function set(key: string, value: unknown) {
+    store.set(key, Json.stringify(value))
+    claims.delete(key)
+    if (isReplayMarker(value)) claims.set(key, value.expires)
+    sweep()
+  }
+
+  function remove(key: string) {
+    store.delete(key)
+    claims.delete(key)
+  }
+
+  function read(key: string): unknown {
+    const expires = claims.get(key)
+    if (expires !== undefined && expires <= Date.now()) remove(key)
+    const raw = store.get(key)
+    return raw === undefined ? null : Json.parse(raw)
+  }
+
+  // Each write visits more claims than it can add, so the sweep reaches every expired claim.
+  function sweep() {
+    const now = Date.now()
+    const batch: [string, number][] = []
+    for (const entry of claims) {
+      batch.push(entry)
+      if (batch.length === memorySweepSize) break
+    }
+    for (const [key, expires] of batch) {
+      claims.delete(key)
+      if (expires <= now) store.delete(key)
+      else claims.set(key, expires)
+    }
+  }
+
   return from(
     {
       async get(key: string) {
-        const raw = store.get(key)
-        if (raw === undefined) return null as any
-        return Json.parse(raw)
+        return read(key) as any
       },
       async put(key: string, value: unknown) {
-        store.set(key, Json.stringify(value))
+        set(key, value)
       },
       async delete(key: string) {
-        store.delete(key)
+        remove(key)
       },
       async update<result>(key: string, fn: (current: unknown | null) => Change<unknown, result>) {
-        const current = store.has(key) ? (Json.parse(store.get(key)!) as never) : null
-        const change = fn(current)
-        if (change.op === 'set') store.set(key, Json.stringify(change.value))
-        if (change.op === 'delete') store.delete(key)
+        const change = fn(read(key) as never)
+        if (change.op === 'set') set(key, change.value)
+        if (change.op === 'delete') remove(key)
         return change.result
       },
       tryClaim(key: string, expires: number, owner?: string) {
         if (!Number.isFinite(expires) || expires <= Date.now()) return false
-        const current = store.has(key) ? Json.parse(store.get(key)!) : null
+        const current = read(key)
         if (current !== null && (!isReplayMarker(current) || current.expires > Date.now()))
           return false
-        store.set(
-          key,
-          Json.stringify({
-            expires,
-            ...(owner === undefined ? {} : { owner }),
-            type: 'mppx:replay',
-          }),
-        )
+        set(key, {
+          expires,
+          ...(owner === undefined ? {} : { owner }),
+          type: 'mppx:replay',
+        })
         return true
       },
       async releaseClaim(key: string, owner: string) {
-        const current = store.has(key) ? Json.parse(store.get(key)!) : null
-        if (isReplayMarker(current) && current.owner === owner) store.delete(key)
+        const current = read(key)
+        if (isReplayMarker(current) && current.owner === owner) remove(key)
       },
     },
     options,
   )
 }
+
+/** Replay claims {@link memory} checks for expiry on each write. */
+const memorySweepSize = 8
 
 export declare namespace memory {
   export type Options = {

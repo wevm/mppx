@@ -101,6 +101,55 @@ describe('Fetch.from: Request payment retries', () => {
     },
   )
 
+  test.each([
+    { name: 'a leading BOM', bytes: [0xef, 0xbb, 0xbf, 0x7b, 0x7d] },
+    { name: 'invalid UTF-8', bytes: [0x7b, 0xff, 0x7d] },
+  ])('replays an MCP-over-HTTP Request body with $name byte for byte', async ({ bytes }) => {
+    const sent: number[][] = []
+    const fetch = Fetch.from({
+      methods: [{ name: 'test', intent: 'charge', createCredential: async () => 'credential' }],
+      fetch: async (input, init) => {
+        sent.push([...new Uint8Array(await new Request(input, init).arrayBuffer())])
+        if (sent.length > 1) return new Response('OK')
+        return new Response(null, {
+          status: 402,
+          headers: {
+            'WWW-Authenticate': Challenge.serialize({
+              id: 'challenge-1',
+              realm: 'api.example.com',
+              method: 'test',
+              intent: 'charge',
+              request: {},
+            }),
+          },
+        })
+      },
+    })
+    const response = await fetch(
+      new Request(url, {
+        body: new Uint8Array(bytes),
+        headers: { accept: 'application/json, text/event-stream' },
+        method: 'POST',
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(sent).toEqual([bytes, bytes])
+  })
+
+  test('sends a FormData body with the same bytes and boundary on the paid retry', async () => {
+    const { bodies, fetch, requests } = setup([url])
+    const form = new FormData()
+    form.set('prompt', 'a cat')
+    const response = await fetch(url, { body: form, method: 'POST' })
+    expect(response.status).toBe(200)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toBe(bodies[0])
+    expect(bodies[0]).toContain('a cat')
+    const contentType = requests[0]!.headers.get('content-type')
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=/)
+    expect(requests[1]!.headers.get('content-type')).toBe(contentType)
+  })
+
   test('applies explicit init overrides to the retried Request', async () => {
     const { bodies, fetch, requests } = setup([`${url}/final`])
     const controller = new AbortController()
