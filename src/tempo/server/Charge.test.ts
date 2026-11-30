@@ -706,26 +706,29 @@ describe('tempo', () => {
         const receipts: (string | null)[] = []
         const mppx = Mppx_client.create({
           polyfill: false,
-          // Loses the first paid response after the server answered it.
+          // Loses the paid response after the server answered it.
           fetch: async (input, init) => {
             const response = await globalThis.fetch(input, init)
             const credential = new Headers(init?.headers).get('Authorization')
             if (!credential) return response
             credentials.push(credential)
             receipts.push(response.headers.get('Payment-Receipt'))
-            if (credentials.length === 1) throw new TypeError('fetch failed')
-            return response
+            throw new TypeError('fetch failed')
           },
           methods: [tempo_client({ account: accounts[1], mode, getClient: () => client })],
         })
 
         try {
-          const response = await mppx.fetch(httpServer.url)
-          expect(response.status).toBe(200)
-          expect(credentials).toHaveLength(2)
-          expect(credentials[1]).toBe(credentials[0])
+          await expect(mppx.fetch(httpServer.url)).rejects.toThrow('fetch failed')
+          expect(credentials).toHaveLength(1)
           expect(receipts[0]).toBeTruthy()
-          expect(receipts[1]).toBe(receipts[0])
+
+          // The caller sends the same credential again.
+          const retry = await globalThis.fetch(httpServer.url, {
+            headers: { Authorization: credentials[0]! },
+          })
+          expect(retry.status).toBe(200)
+          expect(retry.headers.get('Payment-Receipt')).toBe(receipts[0])
           expect(handled).toBe(2)
           expect(onPaymentSuccess).toHaveBeenCalledOnce()
 

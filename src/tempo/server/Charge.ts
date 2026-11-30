@@ -665,41 +665,16 @@ export function charge<const parameters extends charge.Parameters>(
   }
 
   /**
-   * Claims the payment of `credential` with `tryClaim`. Through a route, it first records the
-   * payment as settling, so that a duplicate sent meanwhile for the same request finds that record
-   * and waits for its Receipt instead of claiming. A request that finds no record when it loses the
-   * claim lost it to a payment settled before, and fails at once.
-   */
-  async function claim(
-    credential: Credential,
-    envelope: Method.VerifyContext<typeof Methods.charge>['envelope'],
-    tryClaim: () => boolean | Promise<boolean>,
-  ): Promise<boolean> {
-    if (!envelope || !PaymentReplay.isFromRoute(envelope)) return tryClaim()
-    const recorded = await startSettling(store, {
-      capturedRequest: envelope.capturedRequest,
-      credential,
-    })
-    if (recorded === false) return false
-    let claimed = false
-    try {
-      claimed = await tryClaim()
-    } finally {
-      if (recorded && !claimed) await dropSettling(store, credential)
-    }
-    return claimed
-  }
-
-  /**
-   * Returns `receipt` after keeping it, so that the same Credential sent again for the same
-   * request (such as after a lost response) recovers it once instead of paying again.
+   * Returns `receipt` after keeping it when the route's request may be recovered, so that the same
+   * Credential sent again for the same request (such as after a lost response) recovers it once
+   * instead of paying again.
    */
   async function settled<const receipt extends Receipt.Receipt>(
     credential: Credential,
     envelope: Method.VerifyContext<typeof Methods.charge>['envelope'],
     receipt: receipt,
   ): Promise<receipt> {
-    if (envelope && PaymentReplay.isFromRoute(envelope))
+    if (envelope && PaymentReplay.isRecoverable(envelope))
       await saveSettled(store, {
         capturedRequest: envelope.capturedRequest,
         credential,
@@ -860,9 +835,7 @@ export function charge<const parameters extends charge.Parameters>(
       switch (validated.type) {
         case 'hash': {
           const { hash, receipt } = validated
-          if (
-            !(await claim(credential, envelope, () => tryClaimHash(store, hash, replayExpires)))
-          ) {
+          if (!(await tryClaimHash(store, hash, replayExpires))) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -890,13 +863,11 @@ export function charge<const parameters extends charge.Parameters>(
           // Held through the longest grace any server may grant, not only this one's, so an
           // instance with a longer grace on the same store can't redeem the credential again.
           if (
-            !(await claim(credential, envelope, () =>
-              tryClaimZoneWithdrawal(
-                store,
-                portal,
-                senderTag,
-                replayExpires + Zone.redemptionGraceMs,
-              ),
+            !(await tryClaimZoneWithdrawal(
+              store,
+              portal,
+              senderTag,
+              replayExpires + Zone.redemptionGraceMs,
             ))
           ) {
             throw new CredentialReplayedError({
@@ -930,11 +901,7 @@ export function charge<const parameters extends charge.Parameters>(
           // Pre-broadcast dedup: catch exact byte-for-byte replays early.
           const hash = keccak256(serializedTransaction)
           const owner = Secp256k1.randomPrivateKey()
-          if (
-            !(await claim(credential, envelope, () =>
-              tryClaimHash(store, hash, replayExpires, owner),
-            ))
-          ) {
+          if (!(await tryClaimHash(store, hash, replayExpires, owner))) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -1259,7 +1226,6 @@ export function charge<const parameters extends charge.Parameters>(
             const cleanup = await Promise.allSettled([
               ...(claimedFinalHash ? [releaseHashUse(store, claimedFinalHash, owner)] : []),
               releaseHashUse(store, hash, owner),
-              dropSettling(store, credential),
             ])
             if (cleanup.some((result) => result.status === 'rejected'))
               console.error(
@@ -1280,14 +1246,13 @@ export function charge<const parameters extends charge.Parameters>(
   })
   CredentialExpiry.register(method, graceMsFor, { issue: zoneCredentialGraceMs > 0 })
   if (!relay)
-    PaymentReplay.register(method, async ({ capturedRequest, credential, take, wait }) => {
+    PaymentReplay.register(method, async ({ capturedRequest, credential, take }) => {
       const payload = Methods.charge.schema.credential.payload.safeParse(credential.payload)
       if (!payload.success) return undefined
       return takeSettled(store, {
         capturedRequest,
         credential: { ...credential, payload: payload.data },
         take,
-        wait,
       })
     })
   return relay ? (Relay.configure(method, relay) as typeof method) : method
@@ -1388,10 +1353,12 @@ export declare namespace charge {
      * is explicitly provided; otherwise proofs remain reusable until the
      * challenge expires.
      *
-     * It also keeps the Receipt of each payment settled through a route, so the
-     * same Credential sent again for the same request recovers it once. Stores
-     * don't expire values on their own: a record is deleted when it is read
-     * after it expired, and one that is never read again stays stored.
+     * It also keeps the Receipt of each payment settled through a route for a
+     * `GET` or `HEAD` request, or a request whose Challenge binds its body
+     * digest, so the same Credential sent again for the same request recovers
+     * it once. A record is deleted when that replay uses it or when it is read
+     * after it expired; in a store without expiry of its own, one that is never
+     * read again stays stored.
      */
     store?: Store.AtomicStore | undefined
     /**
@@ -2038,23 +2005,17 @@ async function isOwnBroadcast(
 /**
  * The Receipt of a settled payment, kept through its challenge's expiry plus the longest grace
  * any server grants, so that the same Credential sent again for the same request recovers it once.
- * Stores keep it until it is deleted: reading it after it expired deletes it, and a store with no
+ * It is deleted when that replay uses it or when it is read after it expired; a store with no
  * expiry of its own keeps one that is never read again.
  */
 type SettledMarker = {
   challengeId: string
   expires: number
-  /** Absent while the payment settles. */
-  receipt?: Receipt.Receipt | undefined
-  /** Whether the payment's one replay was used. */
-  replayed: boolean
+  receipt: Receipt.Receipt
   /** Digest of the request's method and URL. The Challenge binds its body digest, if any. */
   request: `0x${string}`
   type: 'mppx:settled'
 }
-
-/** How long a duplicate of a Credential waits for its payment, still settling, to settle. */
-const settledWaitMs = 10_000
 
 /** Store key of the payment a Credential settled: one per payload and source. */
 function getSettledStoreKey(credential: {
@@ -2090,64 +2051,23 @@ async function saveSettled(
       payload: unknown
       source?: string | undefined
     }
-    receipt?: Receipt.Receipt | undefined
+    receipt: Receipt.Receipt
   },
 ): Promise<void> {
-  await store.put(getSettledStoreKey(parameters.credential), toSettled(parameters)).catch(() => {})
-}
-
-/**
- * Records a payment as settling unless a live record of it exists. Returns `true` when it recorded
- * it, `false` when another request's record exists, and `undefined` when the store failed.
- */
-async function startSettling(
-  store: Store.AtomicStore<charge.StoreItemMap>,
-  parameters: Parameters<typeof saveSettled>[1],
-): Promise<boolean | undefined> {
-  const value = toSettled(parameters)
-  return store
-    .update(getSettledStoreKey(parameters.credential), (current) =>
-      isSettledMarker(current) && current.expires > Date.now()
-        ? { op: 'noop', result: false }
-        : { op: 'set', value, result: true },
-    )
-    .catch(() => undefined)
-}
-
-/** The record of a payment that is settling, or with its `receipt` once it settled. */
-function toSettled(parameters: {
-  capturedRequest: Method.CapturedRequest
-  credential: { challenge: { expires?: string | undefined; id: string } }
-  receipt?: Receipt.Receipt | undefined
-}): SettledMarker {
   const { capturedRequest, credential, receipt } = parameters
-  return {
+  const value: SettledMarker = {
     challengeId: credential.challenge.id,
     expires: Date.parse(credential.challenge.expires!) + Zone.redemptionGraceMs,
-    ...(receipt ? { receipt } : {}),
-    replayed: false,
+    receipt,
     request: getRequestDigest(capturedRequest),
     type: 'mppx:settled',
   }
-}
-
-/** Removes the record of a payment that failed to settle, so duplicates stop waiting for it. */
-async function dropSettling(
-  store: Store.AtomicStore<charge.StoreItemMap>,
-  credential: { payload: unknown; source?: string | undefined },
-): Promise<void> {
-  await store
-    .update(getSettledStoreKey(credential), (current) => ({
-      op: isSettledMarker(current) && !current.receipt ? 'delete' : 'noop',
-      result: undefined,
-    }))
-    .catch(() => {})
+  await store.put(getSettledStoreKey(credential), value).catch(() => {})
 }
 
 /**
- * Returns the Receipt of the payment `credential` settled for this request; with `take`, consumes
- * its one replay. With `wait`, waits up to {@link settledWaitMs} for a payment that is still
- * settling.
+ * Returns the Receipt of the payment `credential` settled for this request; with `take`, uses its
+ * one replay and deletes the record. A record read after it expired is deleted.
  */
 async function takeSettled(
   store: Store.AtomicStore<charge.StoreItemMap>,
@@ -2155,36 +2075,18 @@ async function takeSettled(
     capturedRequest: Method.CapturedRequest
     credential: { challenge: { id: string }; payload: unknown; source?: string | undefined }
     take: boolean
-    wait: boolean
   },
 ): Promise<Receipt.Receipt | undefined> {
-  const { capturedRequest, credential, take, wait } = parameters
+  const { capturedRequest, credential, take } = parameters
   const key = getSettledStoreKey(credential)
   const request = getRequestDigest(capturedRequest)
-  const deadline = Date.now() + (wait ? settledWaitMs : 0)
-  for (;;) {
-    const result = await store.update<
-      typeof key,
-      Receipt.Receipt | 'missing' | 'none' | 'settling'
-    >(key, (current) => {
-      if (!isSettledMarker(current)) return { op: 'noop', result: 'missing' }
-      if (current.expires <= Date.now()) return { op: 'delete', result: 'none' }
-      if (
-        current.replayed ||
-        current.challengeId !== credential.challenge.id ||
-        current.request !== request
-      )
-        return { op: 'noop', result: 'none' }
-      if (!current.receipt) return { op: 'noop', result: 'settling' }
-      if (!take) return { op: 'noop', result: current.receipt }
-      return { op: 'set', value: { ...current, replayed: true }, result: current.receipt }
-    })
-    if (typeof result === 'object') return result
-    // A payment records that it is settling before it claims the Credential, so a missing record
-    // means it was settled without one, or failed to settle.
-    if (result !== 'settling' || Date.now() >= deadline) return undefined
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
+  return store.update<typeof key, Receipt.Receipt | undefined>(key, (current) => {
+    if (!isSettledMarker(current)) return { op: 'noop', result: undefined }
+    if (current.expires <= Date.now()) return { op: 'delete', result: undefined }
+    if (current.challengeId !== credential.challenge.id || current.request !== request)
+      return { op: 'noop', result: undefined }
+    return { op: take ? 'delete' : 'noop', result: current.receipt }
+  })
 }
 
 /** Whether a live replay marker holds `hash`, read without claiming it. */

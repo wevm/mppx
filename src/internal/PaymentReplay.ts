@@ -5,32 +5,51 @@ import type * as Receipt from '../Receipt.js'
 /**
  * Returns the original Receipt when `credential` already settled a payment for the same request,
  * or `undefined`. With `take`, it consumes the one replay the payment allows; without, it only
- * reads it. With `wait`, waits a bounded time for a settlement of the same Credential that is
- * still in flight.
+ * reads it.
  */
 export type RecoverFn = (parameters: {
   capturedRequest: Method.CapturedRequest
   credential: Credential.Credential
   take: boolean
-  wait: boolean
 }) => Promise<Receipt.Receipt | undefined>
 
 // A symbol-keyed property survives the spreads that copy and configure methods.
 const recoverKey = Symbol.for('mppx.paymentReplay')
-const routeKey = Symbol.for('mppx.paymentReplay.route')
+const recoverableKey = Symbol.for('mppx.paymentReplay.recoverable')
+
+const skipped = new WeakSet<Request>()
 
 /**
- * Marks `envelope` as built by a route's payment handler. Only a payment settled with such an
- * envelope keeps a record that a Credential sent again to that route recovers; standalone
- * settlement, even with a captured request, keeps none.
+ * Turns off payment recovery for `request`, whose caller replays its own paid deliveries (the
+ * proxy's replay): a duplicate that recovered the payment would run the delivery a second time.
  */
-export function fromRoute<const envelope extends object>(envelope: envelope): envelope {
-  return Object.assign(envelope, { [routeKey]: true })
+export function skip(request: Request): Request {
+  skipped.add(request)
+  return request
 }
 
-/** Whether `envelope` was built by a route's payment handler (see {@link fromRoute}). */
-export function isFromRoute(envelope: object | undefined): boolean {
-  return (envelope as { [routeKey]?: boolean } | undefined)?.[routeKey] === true
+/**
+ * Whether the payment of a request may be recovered by sending its Credential again: only for an
+ * HTTP `GET` or `HEAD`, or a request whose Challenge binds its body digest, so the Credential sent
+ * again can only repeat the request it paid for.
+ */
+export function applies(input: unknown, challenge: { digest?: string | undefined }): boolean {
+  if (!(input instanceof globalThis.Request) || skipped.has(input)) return false
+  return input.method === 'GET' || input.method === 'HEAD' || challenge.digest !== undefined
+}
+
+/**
+ * Marks `envelope` as built by a route's payment handler for a request whose payment may be
+ * recovered (see {@link applies}). Only a payment settled with such an envelope keeps a record
+ * that a Credential sent again recovers.
+ */
+export function recoverable<const envelope extends object>(envelope: envelope): envelope {
+  return Object.assign(envelope, { [recoverableKey]: true })
+}
+
+/** Whether `envelope` was marked with {@link recoverable}. */
+export function isRecoverable(envelope: object | undefined): boolean {
+  return (envelope as { [recoverableKey]?: boolean } | undefined)?.[recoverableKey] === true
 }
 
 /**

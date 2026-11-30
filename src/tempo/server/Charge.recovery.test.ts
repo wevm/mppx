@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import { Challenge, Credential, Errors } from 'mppx'
+import { BodyDigest, Challenge, Credential, Errors } from 'mppx'
 import type * as Identity from 'mppx/identity'
 import { Mppx, tempo } from 'mppx/server'
 import {
@@ -71,6 +71,8 @@ function causedBy(error: unknown, expected: unknown): boolean {
 }
 
 async function setup(parameters: {
+  /** With a body, the Challenge binds its digest. */
+  body?: string | undefined
   confirmationTimeoutMs?: number | undefined
   /** Whether the transfer carries this challenge's attribution memo (default) or a memo that binds nothing. */
   bound?: boolean | undefined
@@ -86,6 +88,7 @@ async function setup(parameters: {
   waitForConfirmation?: boolean | undefined
 }) {
   const {
+    body,
     bound = true,
     confirmationTimeoutMs = 200,
     error = gateway,
@@ -187,9 +190,10 @@ async function setup(parameters: {
       { retryCount: 0 },
     ),
   })
+  const secretKey = 'test-secret-key-test-secret-key-32'
   const server = Mppx.create({
     realm: 'api.example.com',
-    secretKey: 'test-secret-key-test-secret-key-32',
+    secretKey,
     methods: [
       tempo.charge({
         account: recipient,
@@ -214,7 +218,12 @@ async function setup(parameters: {
   })
   const challengeResponse = await route(new Request('https://example.com'))
   if (challengeResponse.status !== 402) throw new Error('Expected challenge')
-  const challenge = Challenge.fromResponse(challengeResponse.challenge)
+  const issued = Challenge.fromResponse(challengeResponse.challenge)
+  const { id: _, ...fields } = issued
+  const challenge =
+    body === undefined
+      ? issued
+      : Challenge.from({ ...fields, digest: BodyDigest.compute(body), secretKey })
   memo = bound
     ? Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
     : `0x${'ab'.repeat(32)}`
@@ -247,8 +256,10 @@ async function setup(parameters: {
       server.broadcastCredential(credential, options),
     challenge,
     /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
-    async pay(url = 'https://example.com') {
-      const result = await route(new Request(url, { headers: { Authorization: credential } }))
+    async pay(url = 'https://example.com', init?: RequestInit, authorization = credential) {
+      const result = await route(
+        new Request(url, { ...init, headers: { Authorization: authorization } }),
+      )
       if (result.status === 402) return result.challenge
       routeHandled()
       return result.withReceipt(new Response('ok'))
@@ -759,23 +770,36 @@ async function expectReplayedResponse(response: Response) {
   })
 }
 
+/** Keys of payment recovery records among the store calls `spy` saw. */
+function settledKeys(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls
+    .map(([key]) => String(key))
+    .filter((key) => key.startsWith('mppx:charge:settled:'))
+}
+
 describe('a credential sent again after its payment settled', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
 
   test('recovers the original receipt once without settling again', async () => {
-    const { onPaymentSuccess, pay, routeHandled, sends } = await setup({ sponsored: false })
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { onPaymentSuccess, pay, routeHandled, sends } = await setup({ sponsored: false, store })
     const paid = await pay()
     expect(paid.status).toBe(200)
     const receipt = paid.headers.get('Payment-Receipt')
     expect(receipt).toBeTruthy()
+    const key = settledKeys(put)[0]!
+    expect(await store.get(key)).not.toBeNull()
 
     // The response was lost: the same credential is sent again.
     const retry = await pay()
     expect(retry.status).toBe(200)
     expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
     expect(routeHandled).toHaveBeenCalledTimes(2)
+    // The one replay deletes the record.
+    expect(await store.get(key)).toBeNull()
 
     await expectReplayedResponse(await pay())
     expect(routeHandled).toHaveBeenCalledTimes(2)
@@ -820,76 +844,52 @@ describe('a credential sent again after its payment settled', () => {
     await expectReplayedResponse(await pay())
   })
 
-  test('waits for a duplicate that arrives before the payment is recorded as settling', async () => {
+  test('does not recover a POST whose challenge binds no body digest, nor record it', async () => {
     const store = Store.memory()
-    const { update } = store
-    let record!: () => void
-    const recorded = new Promise<void>((resolve) => {
-      record = resolve
-    })
-    let held = false
-    // Holds the first request before it records its payment as settling.
-    store.update = (async (key: string, fn: never) => {
-      if (!held && key.startsWith('mppx:charge:settled:')) {
-        held = true
-        await recorded
-      }
-      return update(key as never, fn)
-    }) as typeof update
-    const { pay, sends } = await setup({ sponsored: false, store })
-    const first = pay()
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    const second = pay()
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    record()
-    const [a, b] = await Promise.all([first, second])
-    expect(a.status).toBe(200)
-    expect(b.status).toBe(200)
-    expect(b.headers.get('Payment-Receipt')).toBe(a.headers.get('Payment-Receipt'))
+    const put = vi.spyOn(store, 'put')
+    const update = vi.spyOn(store, 'update')
+    const { challenge, pay, routeHandled, sends } = await setup({ sponsored: false, store })
+    const post = { body: '{"prompt":"a cat"}', method: 'POST' }
+    expect((await pay(undefined, post)).status).toBe(200)
+    await expectReplayedResponse(await pay(undefined, post))
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 60_000, toFake: ['Date'] })
+    await expectExpiredResponse(await pay(undefined, post))
+    expect(settledKeys(put)).toEqual([])
+    expect(settledKeys(update)).toEqual([])
+    expect(routeHandled).toHaveBeenCalledOnce()
     expect(sends()).toBe(1)
   })
 
-  test('waits a bounded time for a duplicate whose payment does not settle', async () => {
-    const { pay, sends, state } = await setup({
-      confirmationTimeoutMs: 5_000,
-      error: 'hang',
-      sponsored: false,
-    })
-    state.outcome = 'missing'
-    void pay()
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
-    let answered = false
-    const duplicate = pay().finally(() => {
-      answered = true
-    })
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(answered).toBe(false)
-    vi.setSystemTime(Date.now() + 10_000)
-    await expectReplayedResponse(await duplicate)
+  test('recovers a POST whose challenge binds its body digest', async () => {
+    const body = '{"prompt":"a cat"}'
+    const { pay, sends } = await setup({ body, sponsored: false })
+    const paid = await pay(undefined, { body, method: 'POST' })
+    expect(paid.status).toBe(200)
+    // Another body does not match the digest, and leaves the recovery in place.
+    await expectReplayedResponse(
+      await pay(undefined, { body: '{"prompt":"a dog"}', method: 'POST' }),
+    )
+    const retry = await pay(undefined, { body, method: 'POST' })
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(paid.headers.get('Payment-Receipt'))
     expect(sends()).toBe(1)
   })
 
-  test('stops waiting when the payment fails to settle', async () => {
-    const { pay, state } = await setup({
-      confirmationTimeoutMs: 5_000,
-      error: invalidSignature,
-      sponsored: false,
-    })
-    let release!: () => void
-    state.outcome = 'rejected'
-    state.gate = new Promise((resolve) => {
-      release = resolve
-    })
-    const first = pay()
-    await new Promise((resolve) => setTimeout(resolve, 100))
+  test('does not recover it for a credential with another source', async () => {
+    const { challenge, pay, signature } = await setup({ sponsored: false })
+    expect((await pay()).status).toBe(200)
+    const other = Credential.serialize(
+      Credential.from({
+        challenge,
+        payload: { signature, type: 'transaction' },
+        source: `did:pkh:eip155:42431:0x${'33'.repeat(20)}`,
+      }),
+    )
     const started = Date.now()
-    const duplicate = pay()
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    release()
-    expect((await first).ok).toBe(false)
-    await expectReplayedResponse(await duplicate)
-    expect(Date.now() - started).toBeLessThan(2_000)
+    expect((await pay(undefined, undefined, other)).status).toBe(402)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    // The one recovery is still there for the credential that paid.
+    expect((await pay()).status).toBe(200)
   })
 
   test('recovers it after the challenge expired, within the grace window', async () => {
@@ -926,9 +926,7 @@ describe('a credential sent again after its payment settled', () => {
     const put = vi.spyOn(store, 'put')
     const { challenge, pay } = await setup({ sponsored: false, store })
     expect((await pay()).status).toBe(200)
-    const key = put.mock.calls
-      .map(([key]) => key as string)
-      .find((key) => key.startsWith('mppx:charge:settled:'))!
+    const key = settledKeys(put)[0]!
     expect(await store.get(key)).not.toBeNull()
     vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 5 * 60_000 + 1, toFake: ['Date'] })
     await expectExpiredResponse(await pay())
@@ -945,22 +943,19 @@ describe('a credential sent again after its payment settled', () => {
     await expectExpiredResponse(await pay())
   })
 
-  test('recovers concurrent duplicates with one settlement', async () => {
+  test('answers a duplicate of a payment still settling with the replay error at once', async () => {
     const { onPaymentSuccess, pay, sends, state } = await setup({ sponsored: false })
     let release!: () => void
     state.gate = new Promise((resolve) => {
       release = resolve
     })
     const first = pay()
-    // The duplicate finds the first request settling and waits for it.
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    const second = pay()
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await vi.waitFor(() => expect(sends()).toBe(1))
+    await expectReplayedResponse(await pay())
     release()
-    const [a, b] = await Promise.all([first, second])
-    expect(a.status).toBe(200)
-    expect(b.status).toBe(200)
-    expect(b.headers.get('Payment-Receipt')).toBe(a.headers.get('Payment-Receipt'))
+    expect((await first).status).toBe(200)
+    // Once settled, the payment is recovered once.
+    expect((await pay()).status).toBe(200)
     expect(sends()).toBe(1)
     expect(onPaymentSuccess).toHaveBeenCalledOnce()
   })

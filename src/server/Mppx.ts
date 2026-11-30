@@ -1725,21 +1725,20 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         })
         return { challenge: response, status: 402 } as const
       }
+      // Whether a Credential sent again after its payment settled (such as when its response was
+      // lost) gets the original Receipt once, without settling again.
+      const recoverable = PaymentReplay.applies(input, credential.challenge)
       // Reject credentials without expires (fail-closed) or with expired timestamp, unless this
-      // same Credential already paid for this request (such as when its response was lost):
-      // then it gets the original Receipt once, without settling again, after the identity check.
+      // same Credential already paid for this request: then it is recovered after the identity
+      // check.
       let expired: Errors.PaymentExpiredError | undefined
       try {
         CredentialExpiry.assertFor(method, credential)
       } catch (error) {
         if (
+          !recoverable ||
           !(error instanceof Errors.PaymentExpiredError) ||
-          !(await PaymentReplay.recover(method, {
-            capturedRequest,
-            credential,
-            take: false,
-            wait: false,
-          }))
+          !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))
         )
           return rejectExpiry(error as Errors.PaymentError)
         expired = error
@@ -1770,13 +1769,14 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
+      const fields = {
+        capturedRequest,
+        challenge: credential.challenge,
+        credential: parsedCredential,
+        request: parsedRequest,
+      }
       const envelope: Method.VerifiedChallengeEnvelope = Object.freeze(
-        PaymentReplay.fromRoute({
-          capturedRequest,
-          challenge: credential.challenge,
-          credential: parsedCredential,
-          request: parsedRequest,
-        }),
+        recoverable ? PaymentReplay.recoverable(fields) : fields,
       )
 
       // The payment check runs once against the answered Challenge, before settlement.
@@ -1811,7 +1811,6 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           capturedRequest,
           credential,
           take: true,
-          wait: false,
         })
         return recovered ? replay(recovered) : rejectExpiry(expired)
       }
@@ -1835,14 +1834,13 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           request,
         } as never)
       } catch (e) {
-        // A duplicate of a Credential whose payment is settling, or already settled, for this
-        // request gets that payment's Receipt once instead of the replay error.
-        if (e instanceof Errors.CredentialReplayedError) {
+        // A duplicate of a Credential whose payment already settled for this request gets that
+        // payment's Receipt once instead of the replay error.
+        if (recoverable && e instanceof Errors.CredentialReplayedError) {
           const settled = await PaymentReplay.recover(method, {
             capturedRequest,
             credential,
             take: true,
-            wait: true,
           })
           if (settled) return replay(settled)
         }
