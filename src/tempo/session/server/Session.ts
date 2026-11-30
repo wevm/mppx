@@ -563,6 +563,7 @@ export function session<const parameters extends session.Parameters>(
       capturedRequest: envelope?.capturedRequest,
       payloadAction: payload.action,
       sseEnabled: Boolean(parameters.sse),
+      unitType: context.request.unitType,
     })
     // An HTTP request's charge is recorded as undelivered until its response is wrapped with the
     // receipt, so a retry with the same voucher is served once without charging again.
