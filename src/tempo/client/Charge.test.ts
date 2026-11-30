@@ -2308,32 +2308,74 @@ describe('offers the client cannot pay', () => {
     expect(prepared.challenge.id).toBe(`offer-${selected}`)
   })
 
-  test('fetch pays a later offer when the first one has a memo an explicit push client cannot pay', async () => {
+  /** A push client whose credentials are stand-ins, recording the offer and context each pays. */
+  function standInPushClient(offers: readonly ReturnType<typeof offer>[]) {
     const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
       new Request(input, init).headers.has('Authorization')
         ? new Response('OK')
-        : paymentRequired([
-            offer({ amount: '1', memo, supportedModes: ['pull', 'push'] }),
-            offer({ amount: '1', supportedModes: ['push'] }),
-          ]),
+        : paymentRequired(offers),
     )
-    const mppx = Mppx.create({
-      fetch: upstream as never,
-      methods: [charge({ account, mode: 'push' })],
-      polyfill: false,
-    })
-    const selected: string[] = []
-    // Pay with a stand-in credential, so the test reads which offer was chosen without paying.
-    mppx.onChallengeReceived(({ challenge }) => {
-      selected.push(challenge.id)
+    const method = charge({ account, mode: 'push' })
+    const paid: { context: unknown; id: string }[] = []
+    // Pay with a stand-in credential, so the test reads which offer was paid without a chain.
+    vi.spyOn(method, 'createCredential').mockImplementation(async ({ challenge, context }) => {
+      paid.push({ context, id: challenge.id })
       return Credential.serialize({
         challenge,
         payload: { hash: `0x${'00'.repeat(32)}`, type: 'hash' },
       })
     })
+    return { method, paid, upstream }
+  }
+
+  test('fetch pays a later offer when the first one has a memo an explicit push client cannot pay', async () => {
+    const { method, paid, upstream } = standInPushClient([
+      offer({ amount: '1', memo, supportedModes: ['pull', 'push'] }),
+      offer({ amount: '1', supportedModes: ['push'] }),
+    ])
+    const mppx = Mppx.create({ fetch: upstream as never, methods: [method], polyfill: false })
     const response = await mppx.fetch('https://api.example.com/resource')
     expect(response.status).toBe(200)
-    expect(selected).toEqual(['offer-1'])
+    expect(paid.map(({ id }) => id)).toEqual(['offer-1'])
+  })
+
+  test.each(['onChallenge', 'challenge.received'] as const)(
+    'fetch pays a pull-only offer that an explicit push client pays by pull from %s',
+    async (hook) => {
+      const { method, paid, upstream } = standInPushClient([
+        offer({ amount: '1', supportedModes: ['pull'] }),
+      ])
+      const mppx = Mppx.create({
+        fetch: upstream as never,
+        methods: [method],
+        onChallenge:
+          hook === 'onChallenge'
+            ? async (_challenge, { createCredential }) => createCredential({ mode: 'pull' })
+            : undefined,
+        polyfill: false,
+      })
+      if (hook === 'challenge.received')
+        mppx.onChallengeReceived(({ createCredential }) => createCredential({ mode: 'pull' }))
+      const response = await mppx.fetch('https://api.example.com/resource')
+      expect(response.status).toBe(200)
+      expect(paid).toEqual([{ context: { mode: 'pull' }, id: 'offer-0' }])
+    },
+  )
+
+  test('fetch still selects by the context the caller passes when onChallenge is installed', async () => {
+    const { method, paid, upstream } = standInPushClient([
+      offer({ amount: '1', supportedModes: ['pull'] }),
+    ])
+    const mppx = Mppx.create({
+      fetch: upstream as never,
+      methods: [method],
+      onChallenge: async (_challenge, { createCredential }) => createCredential({ mode: 'pull' }),
+      polyfill: false,
+    })
+    await expect(
+      mppx.fetch('https://api.example.com/resource', { context: { mode: 'push' } }),
+    ).rejects.toThrow('No method found')
+    expect(paid).toEqual([])
   })
 
   test('a memo offer follows the mode the caller passes at selection', () => {
