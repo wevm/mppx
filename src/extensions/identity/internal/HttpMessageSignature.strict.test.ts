@@ -21,6 +21,10 @@ function tapRequest(components: string) {
 test.each([
   ['a duplicate component', '"@authority" "@path" "@path"'],
   ['@signature-params as a component', '"@authority" "@path" "@signature-params"'],
+  [
+    'a duplicate parameterized component',
+    '"@authority" "@path" "signature-agent";key="a" "signature-agent";key="a"',
+  ],
 ])('TAP verification rejects %s as malformed', async (_, components) => {
   const keys = await keyPair()
   const result = await Tap.verifier({
@@ -33,6 +37,18 @@ test.each([
       "status": "invalid",
     }
   `)
+})
+
+test('TAP verification accepts one header covered under different parameters', async () => {
+  const keys = await keyPair()
+  const result = await Tap.verifier({
+    keyResolver: () => keys.publicKey,
+    nonceStore: Store.memory(),
+  }).verify(tapRequest('"@authority" "@path" "signature-agent";key="a" "signature-agent";key="b"'))
+  expect(result).not.toEqual({
+    reason: 'The HTTP message signature is malformed.',
+    status: 'invalid',
+  })
 })
 
 test.each(['@path', '@signature-params'])(
