@@ -2718,6 +2718,122 @@ describe('Fetch.from: 402 retry path', () => {
     expect(createCredential).toHaveBeenCalledTimes(payments)
   })
 
+  test('does not pay again after a 402 answers a push payment', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    const method = MethodResponse.registerBroadcastHash(
+      MethodResponse.registerTransactionHash(
+        { ...noopMethod, createCredential },
+        (credential) => `hash:${credential}`,
+      ),
+      (credential) => `hash:${credential}`,
+    )
+    const transport = Transport_server.http()
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async (input) => {
+      requests++
+      if (requests === 1) return make402({ id: 'first' })
+      return transport.respondChallenge({
+        challenge: Challenge.fromResponse(make402({ id: 'second' })),
+        error: new Errors.PaymentExpiredError(),
+        input: new Request(input as string),
+      })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const error = await fetch('https://example.com/api').catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'first' },
+      credential: 'credential',
+      transactionHash: 'hash:credential',
+    })
+    expect(createCredential).toHaveBeenCalledTimes(1)
+    expect(requests).toBe(2)
+  })
+
+  test('releases the body of a 402 that answers a push payment', async () => {
+    const method = MethodResponse.registerBroadcastHash(
+      { ...noopMethod, createCredential: async () => 'credential' },
+      (credential) => `hash:${credential}`,
+    )
+    const cancel = vi.fn()
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      if (requests === 1) return make402({ id: 'first' })
+      const { headers } = make402({ id: 'second' })
+      return new Response(new ReadableStream({ cancel, pull() {} }), { headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const error = await fetch('https://example.com/api').catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  test('returns a 402 without a new Challenge that answers a push payment', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    const method = MethodResponse.registerBroadcastHash(
+      { ...noopMethod, createCredential },
+      (credential) => `hash:${credential}`,
+    )
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      if (requests === 1) return make402({ id: 'first' })
+      return new Response('settled', {
+        headers: { 'Payment-Receipt': 'receipt' },
+        status: 402,
+      })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const response = await fetch('https://example.com/api')
+
+    expect(response.status).toBe(402)
+    expect(response.headers.get('Payment-Receipt')).toBe('receipt')
+    expect(await response.text()).toBe('settled')
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test('does not pay again after a 402 answers a push payment for a non-selected offer', async () => {
+    const pushMethod = MethodResponse.registerBroadcastHash(
+      { ...noopMethod, intent: 'charge', name: 'push' },
+      (credential) => {
+        const { payload } = Credential.deserialize<{ hash?: string }>(credential)
+        return payload.hash
+      },
+    )
+    const offers = () => {
+      const headers = new Headers()
+      for (const response of [
+        make402({ id: 'selected' }),
+        make402({ id: 'push', intent: 'charge', method: 'push' }),
+      ])
+        headers.append('WWW-Authenticate', response.headers.get('WWW-Authenticate')!)
+      return new Response(null, { headers, status: 402 })
+    }
+    const onChallenge = vi.fn(async () => {
+      const [, push] = Challenge.fromResponseList(offers())
+      return Credential.serialize({ challenge: push!, payload: { hash: '0xpushed' } })
+    })
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      return offers()
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [noopMethod, pushMethod], onChallenge })
+    const error = await fetch('https://example.com/api').catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({ challenge: { id: 'push' }, transactionHash: '0xpushed' })
+    expect(onChallenge).toHaveBeenCalledTimes(1)
+    expect(requests).toBe(2)
+  })
+
   test.each([
     { name: 'Authorization header', headers: { Authorization: 'Payment previously-settled' } },
     {

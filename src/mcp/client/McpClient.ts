@@ -2,12 +2,14 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { McpError } from '@modelcontextprotocol/sdk/types.js'
 
 import * as Challenge from '../../Challenge.js'
+import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as PendingSettlement from '../../client/internal/PendingSettlement.js'
 import * as ProofRealm from '../../client/internal/ProofRealm.js'
 import { adapterPaymentMetaKey } from '../../client/internal/protocols/Mcp.js'
 import * as SpendGate from '../../client/internal/SpendGate.js'
 import * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Credential from '../../Credential.js'
+import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as core_Mcp from '../../Mcp.js'
@@ -278,6 +280,16 @@ function createPaymentAwareCallTool<methods extends Methods>(
       throw error
     }
     const parsed = Credential.deserialize(credential)
+    // A push payment moved funds before the server answered: paying a new Challenge would pay
+    // twice, so hand back its transaction hash to reconcile instead.
+    const broadcastHash = MethodResponse.getBroadcastHash(selected.method, credential)
+    const pushedPayment = (cause: unknown) =>
+      new PaymentOutcomeUnknownError({
+        cause,
+        challenge: selected.challenge,
+        credential,
+        transactionHash: broadcastHash,
+      })
 
     try {
       const retryResult = await callTool(
@@ -297,7 +309,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
       // (a replay): paying the fresh Challenge would pay twice, so the result is final.
       if (nextPaymentRequired && isInvalidChallenge(nextPaymentRequired))
         return withReceipt(retryResult)
-      if (nextPaymentRequired && attemptsRemaining > 1)
+      if (nextPaymentRequired && attemptsRemaining > 1) {
+        if (broadcastHash) throw pushedPayment(undefined)
         return retryWithPayment(
           params,
           call,
@@ -305,10 +318,12 @@ function createPaymentAwareCallTool<methods extends Methods>(
           retryResult,
           attemptsRemaining - 1,
         )
+      }
       return withReceipt(retryResult)
     } catch (error) {
       if (!isPaymentRequiredError(error) || attemptsRemaining <= 1) throw error
       if (isInvalidChallenge(error.data)) throw error
+      if (broadcastHash) throw pushedPayment(error)
       return retryWithPayment(params, call, error.data, error, attemptsRemaining - 1)
     }
   }
