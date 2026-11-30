@@ -274,7 +274,10 @@ export function createPath(config: ResolvedOptions): Path {
         }),
         // The facilitator gets the resource this route advertised when the client left it out,
         // so echoed extensions (a Bazaar declaration) always come with the URL they describe.
-        { ...paymentPayload, resource: paymentPayload.resource ?? expectedResource },
+        {
+          ...paymentPayload,
+          resource: facilitatorResource(paymentPayload.resource ?? expectedResource),
+        },
       )
     },
 
@@ -551,6 +554,17 @@ function markPendingCredential<const credential extends Credential.Credential>(
     value: true,
   })
   return credential
+}
+
+/**
+ * The resource as forwarded to the facilitator: the request URL without its query string or
+ * fragment, which identify one request rather than the resource and stay on this server.
+ */
+function facilitatorResource(resource: x402_Types.ResourceInfo): x402_Types.ResourceInfo {
+  const url = new URL(resource.url)
+  url.search = ''
+  url.hash = ''
+  return { ...resource, url: url.toString() }
 }
 
 function markCredential<const credential extends Credential.Credential>(

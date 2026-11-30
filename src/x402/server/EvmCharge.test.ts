@@ -936,6 +936,35 @@ describe('x402 evm charge extensions', () => {
     }
   })
 
+  test('the facilitator gets the resource without the request query string', async () => {
+    const { facilitator, payloads } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+    const queried = 'https://example.com/paid?q=private&token=abc#section'
+
+    const challenged = await route(request(queried))
+    if (challenged.status !== 402) throw new Error()
+    const paymentRequired = readChallenge(challenged.challenge)
+    const accepted = paymentRequired.accepts[0]!
+    const resource = { description: 'A paid route.', url: paymentRequired.resource.url }
+    const result = await route(
+      request(queried, await thirdPartyCredential({ accepted, extensions: { bazaar }, resource })),
+    )
+
+    expect(result.status).toBe(200)
+    expect(payloads.verify).toHaveLength(1)
+    expect(payloads.settle).toHaveLength(1)
+    for (const payload of [payloads.verify[0], payloads.settle[0]]) {
+      expect(payload?.resource).toEqual({
+        description: 'A paid route.',
+        url: 'https://example.com/paid',
+      })
+    }
+  })
+
   test('composed offers keep every offer when only one declares x402.extensions', async () => {
     const { facilitator } = createRecordingFacilitator()
     const mppx = Mppx.create({
