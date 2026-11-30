@@ -3,6 +3,7 @@ import type * as http from 'node:http'
 import * as Credential from '../Credential.js'
 import * as Metadata from '../discovery/internal/Metadata.js'
 import { generateProxy } from '../discovery/OpenApi.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import * as Scope from '../server/internal/scope.js'
 import * as Mppx from '../server/Mppx.js'
 import * as Request from '../server/Request.js'
@@ -219,7 +220,9 @@ export function create(config: create.Config): Proxy {
         return new Response('Payload Too Large', { status: 413 })
       if (!body) return new Response('Payload Too Large', { status: 413 })
       replayBody = body
-      paidRequest = Replay.withBody(request, body)
+      // Replay delivers a duplicate's paid response itself, so the payment method must not
+      // recover the payment and run the upstream again.
+      paidRequest = PaymentReplay.skip(Replay.withBody(request, body))
       replayKey = Replay.key({
         authority: replay.authority,
         scope: JSON.stringify([

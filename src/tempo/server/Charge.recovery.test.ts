@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import { Challenge, Credential, Errors } from 'mppx'
+import { BodyDigest, Challenge, Credential, Errors } from 'mppx'
+import type * as Identity from 'mppx/identity'
 import { Mppx, tempo } from 'mppx/server'
 import {
   type BaseError,
@@ -20,7 +21,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { signTransaction } from 'viem/actions'
 import { tempoModerato } from 'viem/chains'
 import { Abis, Transaction } from 'viem/tempo'
-import { expect, test, vi } from 'vp/test'
+import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as Store from '../../Store.js'
 import * as Attribution from '../Attribution.js'
@@ -70,11 +71,17 @@ function causedBy(error: unknown, expected: unknown): boolean {
 }
 
 async function setup(parameters: {
+  /** With a body, the Challenge binds its digest. */
+  body?: string | undefined
+  /** Whether each Challenge carries a per-issuance nonce (default). */
+  challengeNonce?: boolean | undefined
   confirmationTimeoutMs?: number | undefined
   /** Whether the transfer carries this challenge's attribution memo (default) or a memo that binds nothing. */
   bound?: boolean | undefined
   /** Thrown by broadcasts unless the outcome is `normal`; `hang` never settles. */
   error?: unknown
+  /** The route's payment-stage identity check. */
+  identity?: Identity.PaymentCheck | undefined
   sponsorBudgetStore?: Store.AtomicStore | undefined
   sponsored: boolean
   store?: Store.AtomicStore | undefined
@@ -83,9 +90,12 @@ async function setup(parameters: {
   waitForConfirmation?: boolean | undefined
 }) {
   const {
+    body,
     bound = true,
+    challengeNonce,
     confirmationTimeoutMs = 200,
     error = gateway,
+    identity,
     sponsorBudgetStore,
     sponsored,
     store = Store.memory(),
@@ -183,9 +193,11 @@ async function setup(parameters: {
       { retryCount: 0 },
     ),
   })
+  const secretKey = 'test-secret-key-test-secret-key-32'
   const server = Mppx.create({
+    ...(challengeNonce === undefined ? {} : { challengeNonce }),
     realm: 'api.example.com',
-    secretKey: 'test-secret-key-test-secret-key-32',
+    secretKey,
     methods: [
       tempo.charge({
         account: recipient,
@@ -203,11 +215,19 @@ async function setup(parameters: {
       }),
     ],
   })
-  const challengeResponse = await server.charge({ amount: '1', decimals: 6 })(
-    new Request('https://example.com'),
-  )
+  const route = server.charge({
+    amount: '1',
+    decimals: 6,
+    ...(identity ? { identity: { payment: identity } } : {}),
+  })
+  const challengeResponse = await route(new Request('https://example.com'))
   if (challengeResponse.status !== 402) throw new Error('Expected challenge')
-  const challenge = Challenge.fromResponse(challengeResponse.challenge)
+  const issued = Challenge.fromResponse(challengeResponse.challenge)
+  const { id: _, ...fields } = issued
+  const challenge =
+    body === undefined
+      ? issued
+      : Challenge.from({ ...fields, digest: BodyDigest.compute(body), secretKey })
   memo = bound
     ? Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
     : `0x${'ab'.repeat(32)}`
@@ -234,9 +254,22 @@ async function setup(parameters: {
     Credential.from({ challenge, payload: { signature, type: 'transaction' } }),
   )
 
+  const routeHandled = vi.fn()
   return {
-    broadcast: () => server.broadcastCredential(credential),
+    broadcast: (options?: Parameters<typeof server.broadcastCredential>[1]) =>
+      server.broadcastCredential(credential, options),
+    challenge,
     challengeId: challenge.id,
+    /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
+    async pay(url = 'https://example.com', init?: RequestInit, authorization = credential) {
+      const result = await route(
+        new Request(url, { ...init, headers: { Authorization: authorization } }),
+      )
+      if (result.status === 402) return result.challenge
+      routeHandled()
+      return result.withReceipt(new Response('ok'))
+    },
+    routeHandled,
     finalHash: () => finalHash!,
     lookupHashes,
     onPaymentSuccess,
@@ -740,6 +773,347 @@ test('a failed broadcast record delete does not fail a settled payment', async (
   } finally {
     store.delete = originalDelete
   }
+})
+
+async function expectExpiredResponse(response: Response) {
+  expect(response.status).toBe(402)
+  expect(await response.json()).toMatchObject({
+    type: 'https://paymentauth.org/problems/payment-expired',
+  })
+}
+
+async function expectReplayedResponse(response: Response) {
+  expect(response.status).toBe(402)
+  expect(await response.json()).toMatchObject({
+    type: 'https://paymentauth.org/problems/invalid-challenge',
+  })
+}
+
+/** Keys of payment recovery records among the store calls `spy` saw. */
+function settledKeys(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls
+    .map(([key]) => String(key))
+    .filter((key) => key.startsWith('mppx:charge:settled:'))
+}
+
+describe('a credential sent again after its payment settled', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('recovers the original receipt once without settling again', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { onPaymentSuccess, pay, routeHandled, sends } = await setup({ sponsored: false, store })
+    const paid = await pay()
+    expect(paid.status).toBe(200)
+    const receipt = paid.headers.get('Payment-Receipt')
+    expect(receipt).toBeTruthy()
+    const key = settledKeys(put)[0]!
+    expect(await store.get(key)).not.toBeNull()
+
+    // The response was lost: the same credential is sent again.
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    expect(routeHandled).toHaveBeenCalledTimes(2)
+    // The one replay deletes the record.
+    expect(await store.get(key)).toBeNull()
+
+    await expectReplayedResponse(await pay())
+    expect(routeHandled).toHaveBeenCalledTimes(2)
+    expect(sends()).toBe(1)
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
+
+  test('recovers a sponsored payment', async () => {
+    const { pay, sends } = await setup({ sponsored: true })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover it for another request', async () => {
+    const { pay, sends } = await setup({ sponsored: false })
+    expect((await pay()).status).toBe(200)
+    await expectReplayedResponse(await pay('https://example.com/other'))
+    // The one recovery is still there for the same request.
+    expect((await pay()).status).toBe(200)
+    expect(sends()).toBe(1)
+  })
+
+  test.each([
+    { name: 'without request context', options: undefined },
+    {
+      name: 'with the same request',
+      options: {
+        capturedRequest: {
+          headers: new Headers(),
+          method: 'GET',
+          url: new URL('https://example.com'),
+        },
+        request: { amount: '1', decimals: 6 },
+      },
+    },
+  ])('does not recover a payment settled outside a route ($name)', async ({ options }) => {
+    const { broadcast, pay } = await setup({ sponsored: false })
+    await broadcast(options)
+    await expectReplayedResponse(await pay())
+  })
+
+  test('does not recover a POST whose challenge binds no body digest, nor record it', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const update = vi.spyOn(store, 'update')
+    const { challenge, pay, routeHandled, sends } = await setup({ sponsored: false, store })
+    const post = { body: '{"prompt":"a cat"}', method: 'POST' }
+    expect((await pay(undefined, post)).status).toBe(200)
+    await expectReplayedResponse(await pay(undefined, post))
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 60_000, toFake: ['Date'] })
+    await expectExpiredResponse(await pay(undefined, post))
+    expect(settledKeys(put)).toEqual([])
+    expect(settledKeys(update)).toEqual([])
+    expect(routeHandled).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+  })
+
+  test('recovers a POST whose challenge binds its body digest', async () => {
+    const body = '{"prompt":"a cat"}'
+    const { pay, sends } = await setup({ body, sponsored: false })
+    const paid = await pay(undefined, { body, method: 'POST' })
+    expect(paid.status).toBe(200)
+    // Another body does not match the digest, and leaves the recovery in place.
+    await expectReplayedResponse(
+      await pay(undefined, { body: '{"prompt":"a dog"}', method: 'POST' }),
+    )
+    const retry = await pay(undefined, { body, method: 'POST' })
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(paid.headers.get('Payment-Receipt'))
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover it for a credential with another source', async () => {
+    const { challenge, pay, signature } = await setup({ sponsored: false })
+    expect((await pay()).status).toBe(200)
+    const other = Credential.serialize(
+      Credential.from({
+        challenge,
+        payload: { signature, type: 'transaction' },
+        source: `did:pkh:eip155:42431:0x${'33'.repeat(20)}`,
+      }),
+    )
+    const started = Date.now()
+    expect((await pay(undefined, undefined, other)).status).toBe(402)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    // The one recovery is still there for the credential that paid.
+    expect((await pay()).status).toBe(200)
+  })
+
+  test('recovers it after the challenge expired, within the grace window', async () => {
+    const { challenge, pay, sends } = await setup({ sponsored: false })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 60_000, toFake: ['Date'] })
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    await expectExpiredResponse(await pay())
+    expect(sends()).toBe(1)
+  })
+
+  test('keeps the recovery for a retry after a failed identity check', async () => {
+    let verification: Identity.Verification = { status: 'valid', value: true }
+    const { challenge, pay, sends } = await setup({
+      identity: { requires: [], verify: () => verification },
+      sponsored: false,
+    })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 60_000, toFake: ['Date'] })
+    verification = { status: 'unavailable', reason: 'Identity provider is down.' }
+    expect((await pay()).status).toBe(503)
+    verification = { status: 'valid', value: true }
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    await expectExpiredResponse(await pay())
+    expect(sends()).toBe(1)
+  })
+
+  test('deletes the record of a payment once it can no longer be recovered', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { challenge, pay } = await setup({ sponsored: false, store })
+    expect((await pay()).status).toBe(200)
+    const key = settledKeys(put)[0]!
+    expect(await store.get(key)).not.toBeNull()
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 5 * 60_000 + 1, toFake: ['Date'] })
+    await expectExpiredResponse(await pay())
+    expect(await store.get(key)).toBeNull()
+  })
+
+  test('does not recover it after the grace window', async () => {
+    const { challenge, pay } = await setup({ sponsored: false })
+    expect((await pay()).status).toBe(200)
+    vi.useFakeTimers({
+      now: Date.parse(challenge.expires!) + 5 * 60_000 + 1,
+      toFake: ['Date'],
+    })
+    await expectExpiredResponse(await pay())
+  })
+
+  test('recovers it when the challenge expires while the credential is verified', async () => {
+    let expireDuringCheck = false
+    const { challenge, pay, sends } = await setup({
+      identity: {
+        requires: [],
+        verify: () => {
+          // The handler's own expiry check has passed; the method's check runs after this.
+          if (expireDuringCheck) vi.setSystemTime(Date.parse(challenge.expires!) + 1_000)
+          return { status: 'valid', value: true }
+        },
+      },
+      sponsored: false,
+    })
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    expireDuringCheck = true
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover nor record it when challenges carry no nonce', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { pay, routeHandled, sends } = await setup({
+      challengeNonce: false,
+      sponsored: false,
+      store,
+    })
+    expect((await pay()).status).toBe(200)
+    // Every requester of the route gets this same Challenge, so a copy of the credential is
+    // not taken for the payer's own retry.
+    await expectReplayedResponse(await pay())
+    expect(settledKeys(put)).toEqual([])
+    expect(routeHandled).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+  })
+
+  test('keeps the record of each challenge one transaction paid', async () => {
+    const merchant = '0x2222222222222222222222222222222222222222'
+    const payer = '0x5555555555555555555555555555555555555555'
+    const currency = '0x20c0000000000000000000000000000000000001'
+    const hash = `0x${'cd'.repeat(32)}` as const
+    let memos: `0x${string}`[] = []
+    const client = createClient({
+      chain: tempoModerato,
+      transport: custom({
+        async request({ method }) {
+          if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+          if (method !== 'eth_getTransactionReceipt') throw new Error(`unexpected ${method}`)
+          return {
+            blockHash: hash,
+            blockNumber: '0x10',
+            contractAddress: null,
+            cumulativeGasUsed: '0x1',
+            effectiveGasPrice: '0x1',
+            from: payer,
+            gasUsed: '0x1',
+            logs: memos.map((memo, index) => ({
+              address: currency,
+              blockHash: hash,
+              blockNumber: '0x10',
+              data: encodeAbiParameters([{ type: 'uint256' }], [1_000_000n]),
+              logIndex: `0x${index.toString(16)}`,
+              removed: false,
+              topics: encodeEventTopics({
+                abi: Abis.tip20,
+                eventName: 'TransferWithMemo',
+                args: { from: payer, to: merchant, memo },
+              }),
+              transactionHash: hash,
+              transactionIndex: '0x0',
+            })),
+            logsBloom: `0x${'00'.repeat(256)}`,
+            status: '0x1',
+            to: currency,
+            transactionHash: hash,
+            transactionIndex: '0x0',
+            type: '0x76',
+          }
+        },
+      }),
+    })
+    const server = Mppx.create({
+      realm: 'api.example.com',
+      secretKey: 'test-secret-key-test-secret-key-32',
+      methods: [
+        tempo.charge({
+          account: merchant,
+          currency,
+          getClient: () => client,
+          store: Store.memory(),
+          testnet: true,
+        }),
+      ],
+    })
+    const route = server.charge({ amount: '1', decimals: 6 })
+    const issue = async () => {
+      const result = await route(new Request('https://example.com'))
+      if (result.status !== 402) throw new Error('Expected challenge')
+      return Challenge.fromResponse(result.challenge)
+    }
+    const pay = async (challenge: Challenge.Challenge) => {
+      const result = await route(
+        new Request('https://example.com', {
+          headers: {
+            Authorization: Credential.serialize(
+              Credential.from({ challenge, payload: { hash, type: 'hash' } }),
+            ),
+          },
+        }),
+      )
+      return result.status === 402 ? result.challenge : result.withReceipt(new Response('ok'))
+    }
+
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const first = await issue()
+    vi.setSystemTime(Date.now() + 2 * 60_000)
+    const second = await issue()
+    // One transaction pays both challenges.
+    memos = [first, second].map((challenge) =>
+      Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm }),
+    )
+    vi.setSystemTime(Date.parse(first.expires!) - 1_000)
+    const receipt = (await pay(first)).headers.get('Payment-Receipt')
+    expect(receipt).toBeTruthy()
+    // After the first challenge expired, the same transaction pays the second.
+    vi.setSystemTime(Date.parse(first.expires!) + 1_000)
+    expect((await pay(second)).status).toBe(200)
+    // The first credential's retry still recovers its own receipt.
+    const retry = await pay(first)
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+  })
+
+  test('answers a duplicate of a payment still settling with the replay error at once', async () => {
+    const { onPaymentSuccess, pay, sends, state } = await setup({ sponsored: false })
+    let release!: () => void
+    state.gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const first = pay()
+    await vi.waitFor(() => expect(sends()).toBe(1))
+    await expectReplayedResponse(await pay())
+    release()
+    expect((await first).status).toBe(200)
+    // Once settled, the payment is recovered once.
+    expect((await pay()).status).toBe(200)
+    expect(sends()).toBe(1)
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
 })
 
 test('rejects unmigrated custom replay stores before configuring a payment method', () => {
