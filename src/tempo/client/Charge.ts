@@ -375,10 +375,10 @@ export function charge(parameters: charge.Parameters = {}) {
         // that carries it: pay such a challenge with a transaction.
         const serverMemo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
         if (explicitMode) {
-          if (!supportedModes.includes(explicitMode))
-            throw new Error(`Challenge does not support ${explicitMode} mode.`)
           if (serverMemo && explicitMode === 'push')
             throw new Error('Push mode is not supported for a challenge with a memo.')
+          if (!supportedModes.includes(explicitMode))
+            throw new Error(`Challenge does not support ${explicitMode} mode.`)
           return explicitMode
         }
 
