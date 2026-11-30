@@ -595,6 +595,7 @@ export function session<const parameters extends session.Parameters>(
         capturedRequest: envelope?.capturedRequest,
         payloadAction: payload.action,
         sseEnabled: Boolean(parameters.sse),
+        unitType: context.request.unitType,
       }),
       store,
       voucherStateMaxAge: parameters.voucherStateMaxAge,
