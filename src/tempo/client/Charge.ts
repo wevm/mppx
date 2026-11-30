@@ -27,7 +27,6 @@ import * as Credential from '../../Credential.js'
 import * as Currency from '../../Currency.js'
 import * as Errors from '../../Errors.js'
 import * as Expires from '../../Expires.js'
-import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as ChallengeMeta from '../../internal/challengeMeta.js'
 import * as Method from '../../Method.js'
 import * as PaymentRequest from '../../PaymentRequest.js'
@@ -116,32 +115,22 @@ export function charge(parameters: charge.Parameters = {}) {
   const pendingZoneWithdrawals = new Map<string, PendingZoneWithdrawal>()
 
   const method = Method.toClient(Methods.charge, {
-    // Skip offers that violate client policy or that the client can't pay by transfer, so an
-    // acceptable offer can be chosen. Zone payments are judged when the credential is created.
-    canHandleChallenge({ challenge, context }) {
+    // Skip offers that violate client policy so an acceptable offer can be chosen.
+    canHandleChallenge({ challenge }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
+        // A challenge with a server memo can't be paid by push, so one that takes only push
+        // can't be paid at all: leave it for another offer.
         const { amount, methodDetails } = challenge.request as ChargeRequest
-        const modes = (methodDetails?.supportedModes as
-          | readonly Methods.ChargeMode[]
-          | undefined) ?? ['pull', 'push']
-        // A server memo is shared by every payer of a route, so the server refuses a pushed
-        // payment that carries it: such a challenge is paid only by pull.
-        const memo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
-        // The mode is fixed only once the caller passes its context. Without one, the caller may
-        // still pick any mode the challenge takes, such as the CLI, whose extensions supply the
-        // context after selection, or the deferred pass waiting for the caller's context.
-        const mode =
-          context === undefined || context === AcceptPayment.deferredContext
-            ? undefined
-            : ((context as ChargeContext).mode ?? parameters.mode)
-        const payable =
-          mode === undefined
-            ? !memo || modes.includes('pull')
-            : modes.includes(mode) && !(memo && mode === 'push')
-        // Only an unpayable transfer parses the amount: a zero amount is paid with a signed
-        // proof, in any mode.
-        return payable || BigInt(amount) === 0n
+        const modes = methodDetails?.supportedModes as readonly string[] | undefined
+        if (
+          (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined &&
+          modes &&
+          !modes.includes('pull') &&
+          BigInt(amount) > 0n
+        )
+          return false
+        return true
       } catch {
         return false
       }

@@ -405,11 +405,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           challenges,
           methods,
           paymentPreferences.entries,
-          // Methods select by the request's context, or their own settings without one. An
-          // `onChallenge` or `challenge.received` handler may still pay with a context of its
-          // own, such as another mode, so with one installed the context stays open.
-          context ??
-            (onChallenge || hasEventObservers(events, 'challenge.received') ? undefined : {}),
+          context,
         )
         const orderedCandidates = await resolveChallengeOrder(
           candidates,

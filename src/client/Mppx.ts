@@ -323,8 +323,7 @@ export function create<
           challenges,
           methods,
           preferences,
-          // Without a context yet, prefer offers the methods' own settings can pay.
-          selectionContext ?? {},
+          selectionContext,
         )
       } catch (error) {
         // Only legacy-escaped offers passed the policy, but the deferred pass below may still
