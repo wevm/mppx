@@ -99,6 +99,54 @@ test('refuses a nonce a per-key verifier already claimed', async () => {
   ).toEqual({ reason: 'The signature nonce has already been used.', status: 'invalid' })
 })
 
+test('accepts exactly one of two concurrent copies when the first claim is acknowledged late', async () => {
+  const keys = await keyPair()
+  const memory = Identity.Store.memory()
+  let calls = 0
+  const nonceStore: typeof memory = {
+    ...memory,
+    async tryClaim(key, expires, owner) {
+      const claimed = await memory.tryClaim!(key, expires, owner)
+      if (calls++ === 0) await new Promise((resolve) => setTimeout(resolve, 20))
+      return claimed
+    },
+  }
+  const signed = await Tap.Client.prover({
+    scope: '*',
+    intent: Tap.Constants.intents.browse,
+    key: keys,
+    keyId: 'tap-agent',
+  }).prove(new Request('https://merchant.example/browse'), {
+    created: Math.floor(Date.now() / 1_000),
+    nonce: 'E'.repeat(86),
+  })
+  const verifier = Tap.Server.verifier({ keyResolver: () => keys.publicKey, nonceStore })
+  const results = await Promise.all([verifier.verify(signed.clone()), verifier.verify(signed)])
+  expect(results.map((result) => result.status).sort()).toEqual(['invalid', 'valid'])
+})
+
+test('a nonce containing ":" does not claim another key\'s per-key entry', async () => {
+  const keys = await keyPair()
+  const nonceStore = Identity.Store.memory()
+  const nonce = 'F'.repeat(86)
+  const signed = await Tap.Client.prover({
+    scope: '*',
+    intent: Tap.Constants.intents.browse,
+    key: keys,
+    keyId: 'tap-agent',
+  }).prove(new Request('https://merchant.example/browse'), {
+    created: Math.floor(Date.now() / 1_000),
+    nonce: `other-agent:${nonce}`,
+  })
+  expect(
+    await Tap.Server.verifier({ keyResolver: () => keys.publicKey, nonceStore }).verify(signed),
+  ).toMatchObject({ status: 'valid' })
+  // An earlier release claims `tap:<keyId>:<nonce>` for another key's proof.
+  expect(
+    await Identity.Store.tryClaim(nonceStore, `tap:other-agent:${nonce}`, Date.now() + 60_000),
+  ).toBe(true)
+})
+
 test('rejects a nonce already used by another key', async () => {
   const nonceStore = Identity.Store.memory()
   const context = {

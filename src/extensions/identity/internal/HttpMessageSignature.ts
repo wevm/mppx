@@ -263,6 +263,10 @@ export async function verify(
  * Claims a signature's nonce. A namespace-wide claim also claims the per-key ID entry, so a
  * verifier that still claims per key (an earlier release, mid-deploy) refuses a nonce this one
  * accepted, and this one refuses a nonce such a verifier accepted.
+ *
+ * The namespace-wide entry is claimed first, so of two concurrent copies only the one that wins
+ * it goes on to claim the per-key entry. Its nonce is percent-encoded, so the key has a single
+ * `:` and never equals a per-key entry (`<namespace>:<keyId>:<nonce>`).
  */
 async function claimNonce(
   store: Store.AtomicStore,
@@ -271,10 +275,11 @@ async function claimNonce(
   input: SignatureInput,
   expires: number,
 ): Promise<boolean> {
-  const perKey = await Store.tryClaim(store, `${namespace}:${input.keyId}:${input.nonce}`, expires)
-  if (scope !== 'namespace') return perKey
-  const shared = await Store.tryClaim(store, `${namespace}:${input.nonce}`, expires)
-  return perKey && shared
+  const perKey = `${namespace}:${input.keyId}:${input.nonce}`
+  if (scope !== 'namespace') return Store.tryClaim(store, perKey, expires)
+  const shared = `${namespace}:${encodeURIComponent(input.nonce)}`
+  if (!(await Store.tryClaim(store, shared, expires))) return false
+  return Store.tryClaim(store, perKey, expires)
 }
 
 function parse(
@@ -453,11 +458,19 @@ function hasExpectedTag(entry: unknown, tags: ReadonlySet<string>): boolean {
 
 /** RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`. */
 function hasValidComponents(components: readonly Component[]): boolean {
-  const identifiers = components.map(serializeComponent)
-  return (
-    new Set(identifiers).size === identifiers.length &&
-    !components.some((component) => component.id === Constants.components.signatureParams)
-  )
+  const ids = new Set<string>()
+  const repeated = new Set<string>()
+  for (const { id } of components) {
+    if (id === Constants.components.signatureParams) return false
+    if (ids.has(id)) repeated.add(id)
+    ids.add(id)
+  }
+  if (!repeated.size) return true
+  // Only components that share an identifier can collide once their parameters are serialized.
+  const identifiers = components
+    .filter((component) => repeated.has(component.id))
+    .map(serializeComponent)
+  return new Set(identifiers).size === identifiers.length
 }
 
 function serializeComponent(component: Component): string {
