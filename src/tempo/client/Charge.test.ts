@@ -5,6 +5,7 @@ import {
   type Address,
   createClient,
   custom,
+  decodeFunctionData,
   encodeErrorResult,
   http,
   isAddressEqual,
@@ -18,6 +19,7 @@ import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
+import * as Attribution from '../Attribution.js'
 import * as defaults from '../internal/defaults.js'
 import * as Methods from '../Methods.js'
 import { charge } from './Charge.js'
@@ -562,6 +564,77 @@ describe('tempo.charge client', () => {
       expect(signTransaction).toHaveBeenCalledOnce()
       expect(credential.payload).toEqual({ signature: '0xdeadbeef', type: 'transaction' })
       expect(credential.source).toBe(`did:pkh:eip155:${chainId}:${selectedAccount.address}`)
+    } finally {
+      vi.doUnmock('viem/actions')
+      vi.resetModules()
+    }
+  })
+
+  test('resolveAccount sees the attribution memo on every memo-less split transfer', async () => {
+    vi.resetModules()
+    const chainId = 42431
+    const splitRecipient = '0x5555555555555555555555555555555555555555'
+    const calls: charge.ResolveAccountInfo[] = []
+    const prepareTransactionRequest = vi.fn(async () => ({}))
+    const sendCallsSync = vi.fn()
+    const signTransaction = vi.fn(async () => '0xdeadbeef')
+    vi.doMock('viem/actions', () => ({
+      prepareTransactionRequest,
+      sendCallsSync,
+      signTransaction,
+      signTypedData: vi.fn(),
+    }))
+
+    try {
+      const { charge: chargeWithMockedActions } = await import('./Charge.js')
+      const client = createClient({
+        account,
+        chain: { ...tempoLocalnet, id: 42431 },
+        transport: http('http://127.0.0.1'),
+      })
+      // A resolver that checks call scopes refuses calls its keys don't cover, as the
+      // Accounts SDK does for a pinned access key without `transferWithMemo` to a split recipient.
+      const method = chargeWithMockedActions({
+        account,
+        getClient: () => client,
+        resolveAccount(info) {
+          calls.push(info)
+          throw new Error('no access key covers these calls')
+        },
+      })
+      const challenge = createChallenge({
+        amount: '1',
+        chainId,
+        splits: [{ amount: '0.2', recipient: splitRecipient }],
+        supportedModes: ['pull'],
+      })
+
+      await expect(method.createCredential({ challenge, context: {} })).rejects.toThrow(
+        'no access key covers these calls',
+      )
+
+      expect(calls).toHaveLength(1)
+      if (calls[0]!.operation.kind !== 'executeCalls') throw new Error('expected executeCalls')
+      const memo = Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
+      const transfers = calls[0]!.operation.calls!.map((call) => {
+        const { args, functionName } = decodeFunctionData({ abi: Abis.tip20, data: call.data })
+        return { args, functionName, to: call.to }
+      })
+      expect(
+        transfers.map(({ args, functionName, to }) => ({
+          functionName,
+          memo: functionName === 'transferWithMemo' ? (args[2] as string) : undefined,
+          recipient: (args[0] as string).toLowerCase(),
+          to: to.toLowerCase(),
+        })),
+      ).toEqual([
+        { functionName: 'transferWithMemo', memo, recipient, to: currency },
+        { functionName: 'transferWithMemo', memo, recipient: splitRecipient, to: currency },
+      ])
+      // The refusal comes before anything is prepared, signed or sent.
+      expect(prepareTransactionRequest).not.toHaveBeenCalled()
+      expect(signTransaction).not.toHaveBeenCalled()
+      expect(sendCallsSync).not.toHaveBeenCalled()
     } finally {
       vi.doUnmock('viem/actions')
       vi.resetModules()
