@@ -817,30 +817,25 @@ describe('a credential sent again after its payment settled', () => {
   ])('does not recover a payment settled outside a route ($name)', async ({ options }) => {
     const { broadcast, pay } = await setup({ sponsored: false })
     await broadcast(options)
-    // It holds the claim but left no record, so the copy waits for one until the deadline.
-    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
-    const copy = pay()
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    vi.setSystemTime(Date.now() + 10_000)
-    await expectReplayedResponse(await copy)
+    await expectReplayedResponse(await pay())
   })
 
   test('waits for a duplicate that arrives before the payment is recorded as settling', async () => {
     const store = Store.memory()
-    const { put } = store
+    const { update } = store
     let record!: () => void
     const recorded = new Promise<void>((resolve) => {
       record = resolve
     })
     let held = false
-    // Holds the first request between claiming the hash and recording its payment as settling.
-    store.put = (async (key: string, value: unknown) => {
+    // Holds the first request before it records its payment as settling.
+    store.update = (async (key: string, fn: never) => {
       if (!held && key.startsWith('mppx:charge:settled:')) {
         held = true
         await recorded
       }
-      return put(key as never, value as never)
-    }) as typeof put
+      return update(key as never, fn)
+    }) as typeof update
     const { pay, sends } = await setup({ sponsored: false, store })
     const first = pay()
     await new Promise((resolve) => setTimeout(resolve, 100))
