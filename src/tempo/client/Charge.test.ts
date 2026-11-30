@@ -506,14 +506,16 @@ describe('tempo.charge client', () => {
         supportedModes: ['pull', 'push'],
       })
       expect(result).toBeInstanceOf(Error)
-      expect((result as Error).message).toBe('Challenge does not support push mode.')
+      expect((result as Error).message).toBe(
+        'Push mode is not supported for a challenge with a memo.',
+      )
       expect(sendCallsSync).not.toHaveBeenCalled()
     })
 
     test('refuses a push-only challenge without paying', async () => {
       const { result, sendCallsSync } = await pay({ supportedModes: ['push'] })
       expect(result).toBeInstanceOf(Error)
-      expect((result as Error).message).toBe('Challenge supports no payment mode.')
+      expect((result as Error).message).toBe('Challenge has a memo but does not support pull mode.')
       expect(sendCallsSync).not.toHaveBeenCalled()
     })
 
