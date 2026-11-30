@@ -25,6 +25,8 @@ test.each([
     'a duplicate parameterized component',
     '"@authority" "@path" "signature-agent";key="a" "signature-agent";key="a"',
   ],
+  ['a component with unsupported parameters', '"@authority" "@path" "signature-agent";sf'],
+  ['a component with parameters besides key', '"@authority" "@path" "signature-agent";key="a";bs'],
 ])('TAP verification rejects %s as malformed', async (_, components) => {
   const keys = await keyPair()
   const result = await Tap.verifier({

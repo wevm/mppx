@@ -456,21 +456,28 @@ function hasExpectedTag(entry: unknown, tags: ReadonlySet<string>): boolean {
   return typeof tag === 'string' && tags.has(tag)
 }
 
-/** RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`. */
+/**
+ * RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`.
+ *
+ * This runs before any key lookup, so it compares components by identifier and their one
+ * supported `key` parameter rather than serializing parameters. Components with any other
+ * parameters are refused here, as the signature base refuses them later.
+ */
 function hasValidComponents(components: readonly Component[]): boolean {
-  const ids = new Set<string>()
-  const repeated = new Set<string>()
-  for (const { id } of components) {
+  const seen = new Set<string>()
+  for (const { id, parameters } of components) {
     if (id === Constants.components.signatureParams) return false
-    if (ids.has(id)) repeated.add(id)
-    ids.add(id)
+    let identifier = id
+    if (parameters?.size) {
+      const key = parameters.get('key')
+      if (parameters.size !== 1 || typeof key !== 'string') return false
+      // Identifiers and keys are printable ASCII, so a newline separates them unambiguously.
+      identifier = `${id}\n${key}`
+    }
+    if (seen.has(identifier)) return false
+    seen.add(identifier)
   }
-  if (!repeated.size) return true
-  // Only components that share an identifier can collide once their parameters are serialized.
-  const identifiers = components
-    .filter((component) => repeated.has(component.id))
-    .map(serializeComponent)
-  return new Set(identifiers).size === identifiers.length
+  return true
 }
 
 function serializeComponent(component: Component): string {
