@@ -27,7 +27,7 @@ const client = createClient({ chain: tempoChain, transport: custom({ request: rp
 const config = { recipient, getClient: () => client } as const
 const secretKey = 'test-secret-key-test-secret-key-32'
 
-test.each([false, true])('proof replay preserves explicit store policy: %s', async (withStore) => {
+test.each([false, true])('proof replay is rejected with explicit store: %s', async (withStore) => {
   const account = privateKeyToAccount(`0x${'01'.repeat(32)}`)
   const proofClient = createClient({
     chain: tempoChain,
@@ -78,7 +78,7 @@ test.each([false, true])('proof replay preserves explicit store policy: %s', asy
     )
     const pay = () => route(new Request('https://example.com', { headers: { authorization } }))
     expect((await pay()).status).toBe(200)
-    expect((await pay()).status).toBe(withStore ? 402 : 200)
+    expect((await pay()).status).toBe(402)
   }
 })
 
