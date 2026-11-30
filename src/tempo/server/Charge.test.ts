@@ -673,6 +673,78 @@ describe('tempo', () => {
     },
   )
 
+  describe('lost paid response', () => {
+    test.each([
+      { mode: 'push', type: 'hash' },
+      { mode: 'pull', type: 'transaction' },
+    ] as const)(
+      'recovers the original receipt for a $type credential sent again',
+      async ({ mode }) => {
+        const onPaymentSuccess = vi.fn()
+        let handled = 0
+        const lossyServer = Mppx_server.create({
+          methods: [
+            tempo_server.charge({
+              account: accounts[0],
+              currency: asset,
+              getClient: () => client,
+              onPaymentSuccess,
+            }),
+          ],
+          realm,
+          secretKey,
+        })
+        const httpServer = await Http.createServer(async (req, res) => {
+          const result = await Mppx_server.toNodeListener(
+            lossyServer.charge({ amount: '1', decimals: 6 }),
+          )(req, res)
+          if (result.status === 402) return
+          handled++
+          res.end('OK')
+        })
+        const credentials: string[] = []
+        const receipts: (string | null)[] = []
+        const mppx = Mppx_client.create({
+          polyfill: false,
+          // Loses the first paid response after the server answered it.
+          fetch: async (input, init) => {
+            const response = await globalThis.fetch(input, init)
+            const credential = new Headers(init?.headers).get('Authorization')
+            if (!credential) return response
+            credentials.push(credential)
+            receipts.push(response.headers.get('Payment-Receipt'))
+            if (credentials.length === 1) throw new TypeError('fetch failed')
+            return response
+          },
+          methods: [tempo_client({ account: accounts[1], mode, getClient: () => client })],
+        })
+
+        try {
+          const response = await mppx.fetch(httpServer.url)
+          expect(response.status).toBe(200)
+          expect(credentials).toHaveLength(2)
+          expect(credentials[1]).toBe(credentials[0])
+          expect(receipts[0]).toBeTruthy()
+          expect(receipts[1]).toBe(receipts[0])
+          expect(handled).toBe(2)
+          expect(onPaymentSuccess).toHaveBeenCalledOnce()
+
+          // Later copies of the credential are rejected as replays.
+          const replay = await globalThis.fetch(httpServer.url, {
+            headers: { Authorization: credentials[0]! },
+          })
+          expect(replay.status).toBe(402)
+          expect(await replay.json()).toMatchObject({
+            type: 'https://paymentauth.org/problems/invalid-challenge',
+          })
+          expect(handled).toBe(2)
+        } finally {
+          httpServer.close()
+        }
+      },
+    )
+  })
+
   describe('payer', () => {
     test.each([
       { mode: 'push', type: 'hash' },

@@ -16,6 +16,7 @@ import * as CredentialExpiry from '../internal/CredentialExpiry.js'
 import * as Env from '../internal/env.js'
 import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import type { DeepReadonly, MaybePromise } from '../internal/types.js'
 import { warnOnce } from '../internal/warnOnce.js'
 import * as x402_Header from '../internal/x402/Header.js'
@@ -1707,25 +1708,36 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      // Reject credentials without expires (fail-closed) or with expired timestamp
+      // Reject credentials without expires (fail-closed) or with expired timestamp, unless this
+      // same Credential already paid for this request (such as when its response was lost):
+      // then it gets the original Receipt once, without settling again.
+      let recovered: Receipt.Receipt | undefined
       try {
         CredentialExpiry.assertFor(method, credential)
       } catch (error) {
-        await emitPaymentFailed({
-          challenge,
-          credential,
-          error: error as Errors.PaymentError,
-          request: parsedRequest,
-          retryChallenge: challenge,
-          submittedChallenge: credential.challenge,
-        })
-        const response = await emitChallenge({
-          challenge,
-          credential,
-          request: parsedRequest,
-          error: error as Errors.PaymentError,
-        })
-        return { challenge: response, status: 402 }
+        if (error instanceof Errors.PaymentExpiredError)
+          recovered = await PaymentReplay.recover(method, {
+            capturedRequest,
+            credential,
+            wait: false,
+          })
+        if (!recovered) {
+          await emitPaymentFailed({
+            challenge,
+            credential,
+            error: error as Errors.PaymentError,
+            request: parsedRequest,
+            retryChallenge: challenge,
+            submittedChallenge: credential.challenge,
+          })
+          const response = await emitChallenge({
+            challenge,
+            credential,
+            request: parsedRequest,
+            error: error as Errors.PaymentError,
+          })
+          return { challenge: response, status: 402 }
+        }
       }
       // Validate payload structure against method schema
       let parsedCredential: Credential.Credential
@@ -1779,6 +1791,14 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return identityRejection(checked)
       }
 
+      const replay = (receipt: Receipt.Receipt) =>
+        success(receipt, {
+          challengeId: credential.challenge.id,
+          credentialForReceipt: parsedCredential,
+          envelopeForReceipt: envelope,
+        })
+      if (recovered) return replay(recovered)
+
       // User-provided verification (e.g., check signature, submit tx, verify payment).
       // If verification fails, re-issue the challenge so the client can retry.
       let receiptData: Receipt.Receipt
@@ -1798,6 +1818,16 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           request,
         } as never)
       } catch (e) {
+        // A duplicate of a Credential whose payment is settling, or already settled, for this
+        // request gets that payment's Receipt once instead of the replay error.
+        if (e instanceof Errors.CredentialReplayedError) {
+          const settled = await PaymentReplay.recover(method, {
+            capturedRequest,
+            credential,
+            wait: true,
+          })
+          if (settled) return replay(settled)
+        }
         if (!(e instanceof Errors.PaymentError))
           console.error('mppx: internal verification error', e)
         const error =

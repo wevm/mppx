@@ -621,9 +621,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             transactionHash: MethodResponse.getTransactionHash(selected.method, credential),
           })
-        try {
-          ;({ response, headers: identityHeaders } = await send(
-            paymentInput,
+        const sendCredential = (input: RequestInfo | URL) =>
+          send(
+            input,
             {
               ...transport.setCredential(
                 {
@@ -638,6 +638,23 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               redirect: 'manual',
             },
             { challenge: paidChallenge, headers: identityHeaders },
+          )
+        // Kept for a resend of a charge, since sending consumes a request body.
+        const resendInput =
+          selectedChallenge.intent === 'charge' ? cloneRequestInput(paymentInput) : paymentInput
+        try {
+          ;({ response, headers: identityHeaders } = await sendCredential(paymentInput).catch(
+            async (cause: unknown) => {
+              if (selectedChallenge.intent !== 'charge' || isAbort(cause, signal)) throw cause
+              // The response was lost, but the charge may have settled: send the same credential
+              // once more, even past its Challenge's expiry. A server that settled it answers with
+              // the original receipt instead of charging again.
+              const resent = await sendCredential(resendInput)
+              // A server that cannot recover it rejects the credential: the outcome stays unknown.
+              if (await transport.isPaymentRequired(resent.response, transportRequest as never))
+                throw cause
+              return resent
+            },
           ))
         } catch (cause) {
           outcomeUnknown = unknownOutcome(cause)
@@ -1306,6 +1323,12 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
     current = current[MPPX_FETCH_WRAPPER] as WrappedFetch
   }
   return current as typeof globalThis.fetch
+}
+
+/** Whether `error` ended a request because the caller canceled it or its deadline passed. */
+function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
+  const name = (error as { name?: unknown } | undefined)?.name
+  return signal?.aborted === true || name === 'AbortError' || name === 'TimeoutError'
 }
 
 function cloneRequestInput(input: RequestInfo | URL): RequestInfo | URL {

@@ -20,7 +20,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { signTransaction } from 'viem/actions'
 import { tempoModerato } from 'viem/chains'
 import { Abis } from 'viem/tempo'
-import { expect, test, vi } from 'vp/test'
+import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as Store from '../../Store.js'
 import * as Attribution from '../Attribution.js'
@@ -203,9 +203,8 @@ async function setup(parameters: {
       }),
     ],
   })
-  const challengeResponse = await server.charge({ amount: '1', decimals: 6 })(
-    new Request('https://example.com'),
-  )
+  const route = server.charge({ amount: '1', decimals: 6 })
+  const challengeResponse = await route(new Request('https://example.com'))
   if (challengeResponse.status !== 402) throw new Error('Expected challenge')
   const challenge = Challenge.fromResponse(challengeResponse.challenge)
   memo = bound
@@ -234,8 +233,18 @@ async function setup(parameters: {
     Credential.from({ challenge, payload: { signature, type: 'transaction' } }),
   )
 
+  const routeHandled = vi.fn()
   return {
     broadcast: () => server.broadcastCredential(credential),
+    challenge,
+    /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
+    async pay(url = 'https://example.com') {
+      const result = await route(new Request(url, { headers: { Authorization: credential } }))
+      if (result.status === 402) return result.challenge
+      routeHandled()
+      return result.withReceipt(new Response('ok'))
+    },
+    routeHandled,
     finalHash: () => finalHash!,
     lookupHashes,
     onPaymentSuccess,
@@ -725,6 +734,153 @@ test('a failed broadcast record delete does not fail a settled payment', async (
   } finally {
     store.delete = originalDelete
   }
+})
+
+async function expectExpiredResponse(response: Response) {
+  expect(response.status).toBe(402)
+  expect(await response.json()).toMatchObject({
+    type: 'https://paymentauth.org/problems/payment-expired',
+  })
+}
+
+async function expectReplayedResponse(response: Response) {
+  expect(response.status).toBe(402)
+  expect(await response.json()).toMatchObject({
+    type: 'https://paymentauth.org/problems/invalid-challenge',
+  })
+}
+
+describe('a credential sent again after its payment settled', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('recovers the original receipt once without settling again', async () => {
+    const { onPaymentSuccess, pay, routeHandled, sends } = await setup({ sponsored: false })
+    const paid = await pay()
+    expect(paid.status).toBe(200)
+    const receipt = paid.headers.get('Payment-Receipt')
+    expect(receipt).toBeTruthy()
+
+    // The response was lost: the same credential is sent again.
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    expect(routeHandled).toHaveBeenCalledTimes(2)
+
+    await expectReplayedResponse(await pay())
+    expect(routeHandled).toHaveBeenCalledTimes(2)
+    expect(sends()).toBe(1)
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
+
+  test('recovers a sponsored payment', async () => {
+    const { pay, sends } = await setup({ sponsored: true })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover it for another request', async () => {
+    const { pay, sends } = await setup({ sponsored: false })
+    expect((await pay()).status).toBe(200)
+    await expectReplayedResponse(await pay('https://example.com/other'))
+    // The one recovery is still there for the same request.
+    expect((await pay()).status).toBe(200)
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover a payment settled outside a route', async () => {
+    const { broadcast, pay } = await setup({ sponsored: false })
+    await broadcast()
+    await expectReplayedResponse(await pay())
+  })
+
+  test('waits a bounded time for a duplicate whose payment does not settle', async () => {
+    const { pay, sends, state } = await setup({
+      confirmationTimeoutMs: 5_000,
+      error: 'hang',
+      sponsored: false,
+    })
+    state.outcome = 'missing'
+    void pay()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    let answered = false
+    const duplicate = pay().finally(() => {
+      answered = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(answered).toBe(false)
+    vi.setSystemTime(Date.now() + 10_000)
+    await expectReplayedResponse(await duplicate)
+    expect(sends()).toBe(1)
+  })
+
+  test('stops waiting when the payment fails to settle', async () => {
+    const { pay, state } = await setup({
+      confirmationTimeoutMs: 5_000,
+      error: invalidSignature,
+      sponsored: false,
+    })
+    let release!: () => void
+    state.outcome = 'rejected'
+    state.gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const first = pay()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const started = Date.now()
+    const duplicate = pay()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    release()
+    expect((await first).ok).toBe(false)
+    await expectReplayedResponse(await duplicate)
+    expect(Date.now() - started).toBeLessThan(2_000)
+  })
+
+  test('recovers it after the challenge expired, within the grace window', async () => {
+    const { challenge, pay, sends } = await setup({ sponsored: false })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 60_000, toFake: ['Date'] })
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    await expectExpiredResponse(await pay())
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover it after the grace window', async () => {
+    const { challenge, pay } = await setup({ sponsored: false })
+    expect((await pay()).status).toBe(200)
+    vi.useFakeTimers({
+      now: Date.parse(challenge.expires!) + 5 * 60_000 + 1,
+      toFake: ['Date'],
+    })
+    await expectExpiredResponse(await pay())
+  })
+
+  test('recovers concurrent duplicates with one settlement', async () => {
+    const { onPaymentSuccess, pay, sends, state } = await setup({ sponsored: false })
+    let release!: () => void
+    state.gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const first = pay()
+    // The duplicate finds the first request settling and waits for it.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const second = pay()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    release()
+    const [a, b] = await Promise.all([first, second])
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+    expect(b.headers.get('Payment-Receipt')).toBe(a.headers.get('Payment-Receipt'))
+    expect(sends()).toBe(1)
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
 })
 
 test('rejects unmigrated custom replay stores before configuring a payment method', () => {

@@ -1639,39 +1639,125 @@ describe('Fetch.from: 402 retry path', () => {
     expect(failures[0]).toMatchObject({ credential: 'credential', transactionHash: undefined })
   })
 
-  test.each([
-    ['a network error', new TypeError('fetch failed')],
-    ['an abort', new DOMException('The operation was aborted.', 'AbortError')],
-  ])('reports %s on the paid retry and rethrows it', async (_name, cause) => {
-    const method = MethodResponse.registerTransactionHash(
-      { ...noopMethod },
-      (credential) => `hash:${credential}`,
-    )
-    let calls = 0
+  const chargeMethod = { ...noopMethod, intent: 'charge' }
+
+  test('resends the same charge credential once after a lost paid response', async () => {
+    const sent: (string | null)[] = []
     const failures: unknown[] = []
-    const eventDispatcher = Fetch.createEventDispatcher<[typeof method]>()
+    const eventDispatcher = Fetch.createEventDispatcher()
     eventDispatcher.on('payment.failed', (payload) => {
       failures.push(payload.error)
     })
     const fetch = Fetch.from({
       eventDispatcher,
-      fetch: async () => {
-        if (++calls === 1) return make402()
-        throw cause
+      fetch: async (_input, init) => {
+        const authorization = new Headers(init?.headers).get('Authorization')
+        if (!authorization) return make402({ intent: 'charge' })
+        sent.push(authorization)
+        if (sent.length === 1) throw new TypeError('fetch failed')
+        return new Response('ok')
       },
-      methods: [method],
+      methods: [chargeMethod],
     })
 
-    await expect(fetch('https://example.com/api')).rejects.toBe(cause)
-    expect(calls).toBe(2)
-    expect(failures).toEqual([expect.any(Errors.PaymentOutcomeUnknownError)])
-    expect(failures[0]).toMatchObject({
-      cause,
-      challenge: { id: 'abc' },
-      credential: 'credential',
-      transactionHash: 'hash:credential',
-    })
+    const response = await fetch('https://example.com/api', { body: 'hello', method: 'POST' })
+
+    expect(response.status).toBe(200)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toBe(sent[0])
+    expect(failures).toEqual([])
   })
+
+  test('resends a lost paid request with its body', async () => {
+    const bodies: string[] = []
+    const fetch = Fetch.from({
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        if (!request.headers.has('Authorization')) return make402({ intent: 'charge' })
+        bodies.push(await request.text())
+        if (bodies.length === 1) throw new TypeError('fetch failed')
+        return new Response('ok')
+      },
+      methods: [chargeMethod],
+    })
+
+    const response = await fetch(
+      new Request('https://example.com/api', { body: 'hello', method: 'POST' }),
+    )
+
+    expect(response.status).toBe(200)
+    expect(bodies).toEqual(['hello', 'hello'])
+  })
+
+  test('resends a lost paid request after its challenge expired', async () => {
+    const expires = new Date(Date.now() + 1_000).toISOString()
+    let paid = 0
+    const fetch = Fetch.from({
+      fetch: async (_input, init) => {
+        if (!new Headers(init?.headers).has('Authorization'))
+          return make402({ expires, intent: 'charge' })
+        if (++paid === 1) {
+          vi.useFakeTimers({ now: Date.parse(expires) + 1, toFake: ['Date'] })
+          throw new TypeError('fetch failed')
+        }
+        return new Response('ok')
+      },
+      methods: [chargeMethod],
+    })
+
+    try {
+      expect((await fetch('https://example.com/api')).status).toBe(200)
+      expect(paid).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test.each([
+    ['a charge whose resend is rejected', 'charge', new TypeError('fetch failed'), 3],
+    [
+      'an aborted charge',
+      'charge',
+      new DOMException('The operation was aborted.', 'AbortError'),
+      2,
+    ],
+    ['a network error', 'test', new TypeError('fetch failed'), 2],
+    ['an abort', 'test', new DOMException('The operation was aborted.', 'AbortError'), 2],
+  ])(
+    'reports %s on the paid retry and rethrows it',
+    async (_name, intent, cause, expectedCalls) => {
+      const method = MethodResponse.registerTransactionHash(
+        { ...noopMethod, intent },
+        (credential) => `hash:${credential}`,
+      )
+      let calls = 0
+      const failures: unknown[] = []
+      const eventDispatcher = Fetch.createEventDispatcher<[typeof method]>()
+      eventDispatcher.on('payment.failed', (payload) => {
+        failures.push(payload.error)
+      })
+      const fetch = Fetch.from({
+        eventDispatcher,
+        fetch: async () => {
+          if (++calls === 2) throw cause
+          // The first request's challenge, or a rejection of the resent charge credential.
+          return make402({ intent })
+        },
+        methods: [method],
+      })
+
+      await expect(fetch('https://example.com/api')).rejects.toBe(cause)
+      // A lost charge response is resent once with the same credential; an abort is not.
+      expect(calls).toBe(expectedCalls)
+      expect(failures).toEqual([expect.any(Errors.PaymentOutcomeUnknownError)])
+      expect(failures[0]).toMatchObject({
+        cause,
+        challenge: { id: 'abc' },
+        credential: 'credential',
+        transactionHash: 'hash:credential',
+      })
+    },
+  )
 
   test.each([
     ['a complete body', ['settle failed'], true, 'settle failed', false],
