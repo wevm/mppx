@@ -250,6 +250,7 @@ export function charge<const parameters extends charge.Parameters>(
     context: CredentialContext,
     transfers: readonly ExpectedTransfer[],
     isFeePayerTx = false,
+    requireBoundMemo = !isFeePayerTx,
   ) {
     const { amount, currency, machineTokenEnabled, recipient } = context
     const machineRoute = machineTokenEnabled
@@ -270,7 +271,7 @@ export function charge<const parameters extends charge.Parameters>(
     assertChallengeBoundCallMemo(matchedCalls, {
       challengeId: context.challenge.id,
       realm: context.challenge.realm,
-      required: !isFeePayerTx,
+      required: requireBoundMemo,
     })
 
     if (machineRoute)
@@ -529,12 +530,23 @@ export function charge<const parameters extends charge.Parameters>(
       methodDetails?.feePayer === true &&
       requestAllowsFeePayer &&
       !!(Account.is(request.feePayer) ? request.feePayer : feePayer || remoteFeePayer)
+    // A transaction this server already broadcast for this challenge, with an unknown outcome,
+    // is recovered on retry under the rules it was first sent with, which may not have needed
+    // the attribution memo.
+    const boundMemoRequired =
+      !isFeePayerTx &&
+      !(await isOwnBroadcast(
+        store,
+        keccak256(await Transaction.serialize(Transaction.deserialize(serializedTransaction))),
+        challenge.id,
+      ))
     const transfers = getExpectedTransfers({ amount, methodDetails, recipient })
     const { settlementSenders, fundingCurrency } = validatePaymentRoute(
       transaction.calls ?? [],
       context,
       transfers,
       isFeePayerTx,
+      boundMemoRequired,
     )
 
     if (isFeePayerTx) {
@@ -572,6 +584,7 @@ export function charge<const parameters extends charge.Parameters>(
     }
 
     return {
+      boundMemoRequired,
       fundingCurrency,
       isFeePayerTx,
       serializedTransaction,
@@ -636,6 +649,7 @@ export function charge<const parameters extends charge.Parameters>(
 
       case 'transaction': {
         const {
+          boundMemoRequired,
           fundingCurrency,
           isFeePayerTx,
           serializedTransaction,
@@ -650,6 +664,7 @@ export function charge<const parameters extends charge.Parameters>(
             serializedTransaction,
             transfers,
           },
+          boundMemoRequired,
           fundingCurrency,
           isFeePayerTx,
           payer: transaction.from as `0x${string}`,
@@ -870,6 +885,7 @@ export function charge<const parameters extends charge.Parameters>(
 
         case 'transaction': {
           const {
+            boundMemoRequired,
             fundingCurrency,
             isFeePayerTx,
             serializedTransaction,
@@ -1118,7 +1134,7 @@ export function charge<const parameters extends charge.Parameters>(
               assertChallengeBoundMemo(matchedLogs, {
                 challengeId: challenge.id,
                 realm: challenge.realm,
-                required: !isFeePayerTx,
+                required: boundMemoRequired,
               })
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({

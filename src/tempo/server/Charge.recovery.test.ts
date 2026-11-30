@@ -19,7 +19,7 @@ import {
 import { privateKeyToAccount } from 'viem/accounts'
 import { signTransaction } from 'viem/actions'
 import { tempoModerato } from 'viem/chains'
-import { Abis } from 'viem/tempo'
+import { Abis, Transaction } from 'viem/tempo'
 import { expect, test, vi } from 'vp/test'
 
 import * as Store from '../../Store.js'
@@ -236,6 +236,7 @@ async function setup(parameters: {
 
   return {
     broadcast: () => server.broadcastCredential(credential),
+    challengeId: challenge.id,
     finalHash: () => finalHash!,
     lookupHashes,
     onPaymentSuccess,
@@ -607,6 +608,42 @@ test('an unsponsored pull without the challenge-bound attribution memo is never 
   })
   expect(sends()).toBe(0)
   expect(onPaymentSuccess).not.toHaveBeenCalled()
+})
+test('an unbound pull this server already broadcast for the challenge is recovered on retry', async () => {
+  // A transaction sent without the attribution memo before it was required, whose outcome was
+  // unknown, is still recovered from this server's own broadcast record for the challenge.
+  const { broadcast, challengeId, finalHash, signature, state, store } = await setup({
+    bound: false,
+    error: alreadyKnown,
+    sponsored: false,
+  })
+  const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+  await store.put(`mppx:charge:broadcast:${hash.toLowerCase()}`, {
+    challengeId,
+    expires: Date.now() + 60_000,
+    type: 'mppx:broadcast',
+  })
+  state.outcome = 'pending'
+  const receipt = await broadcast()
+  expect(receipt).toMatchObject({ status: 'success', reference: finalHash() })
+  expect(finalHash().toLowerCase()).toBe(hash.toLowerCase())
+})
+test("an unbound pull with another challenge's broadcast record still needs the memo", async () => {
+  const { broadcast, sends, signature, state, store } = await setup({
+    bound: false,
+    error: alreadyKnown,
+    sponsored: false,
+  })
+  const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+  await store.put(`mppx:charge:broadcast:${hash.toLowerCase()}`, {
+    challengeId: 'another-challenge',
+    expires: Date.now() + 60_000,
+    type: 'mppx:broadcast',
+  })
+  state.outcome = 'pending'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toMatchObject({ message: expect.stringContaining('not bound to this challenge') })
+  expect(sends()).toBe(0)
 })
 test('a pull retried after an unknown outcome recovers its own duplicate broadcast', async () => {
   // The first attempt's own send timed out with an unknown outcome, so the server remembers its
