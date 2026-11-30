@@ -430,6 +430,10 @@ export function charge(parameters: charge.Parameters = {}) {
         const hash = receipts?.[0]?.transactionHash
         // The calls were sent and may have paid, so spending limits keep counting them.
         if (!hash) throw FundsMoved.mark(new Error('No transaction receipt returned.'))
+        // A reverted transaction moved nothing, so no server can accept it and the challenge may
+        // be retried.
+        if (receipts?.some((receipt) => receipt.status === 'reverted'))
+          throw new Error(`Payment transaction ${hash} reverted.`)
         return Credential.serialize({
           challenge,
           payload: { hash, type: 'hash' },
@@ -550,10 +554,13 @@ async function getMachineTokenFundingError(
   return MachineTokenCharge.getInsufficientBalanceError(client, { account, amount, chainId })
 }
 
-/** Returns the hash of a push (`hash`) credential's transaction, which the client already broadcast. */
+/**
+ * Returns the hash of the Tempo transaction a push (`hash`) or Zone (`zone`) credential names,
+ * which moved funds before the credential was sent.
+ */
 function pushedHash(credential: string): Hex.Hex | undefined {
   const { payload } = Credential.deserialize<{ hash?: Hex.Hex; type?: string }>(credential)
-  return payload.type === 'hash' ? payload.hash : undefined
+  return payload.type === 'hash' || payload.type === 'zone' ? payload.hash : undefined
 }
 
 /**

@@ -1256,6 +1256,50 @@ describe('tempo', () => {
           expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
         })
 
+        test('refuses a replayed hash credential after expiry before reading the chain', async () => {
+          const handler = createWithGrace()
+          const expiresAt = Date.now() + 10_000
+          const challenge = await issueExpiring(handler, expiresAt)
+          const credential = hashCredential(challenge, await push([pay(challenge.id)]))
+
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
+          const request = vi.spyOn(client, 'request')
+          try {
+            await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+              status: 'success',
+            })
+            request.mockClear()
+            await expect(handler.verifyCredential(credential)).rejects.toThrow(
+              'Transaction hash has already been used',
+            )
+            expect(request).not.toHaveBeenCalled()
+          } finally {
+            request.mockRestore()
+            clock.mockRestore()
+          }
+        })
+
+        test('gives a hash credential no grace for a Challenge marked by an earlier release', async () => {
+          const handler = createWithGrace()
+          const expiresAt = Date.now() + 10_000
+          const { id: _, opaque: __, ...issued } = await issueExpiring(handler, expiresAt)
+          // Earlier releases issued this marker and claimed transaction hashes only until the expiry.
+          const challenge = Challenge.from({
+            ...issued,
+            meta: { ...issued.meta, _mppx_expiry_grace: '1' },
+            secretKey,
+          })
+          const credential = hashCredential(challenge, await push([pay(challenge.id)]))
+
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
+          try {
+            const error = await handler.verifyCredential(credential).catch((e) => e)
+            expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
+          } finally {
+            clock.mockRestore()
+          }
+        })
+
         test('gives a hash credential no grace by default', async () => {
           const handler = create()
           const expiresAt = Date.now() + 10_000

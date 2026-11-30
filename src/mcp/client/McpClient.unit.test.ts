@@ -5,9 +5,11 @@ import { Methods } from 'mppx/tempo'
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as Budget from '../../client/Budget.js'
+import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import {
   PaymentExpiredError,
   PaymentLimitExceededError,
+  PaymentOutcomeUnknownError,
   ZoneSettlementPendingError,
 } from '../../Errors.js'
 import * as McpClient from './McpClient.js'
@@ -558,6 +560,44 @@ describe('MCP client replayed credentials', () => {
     expect(createCredential).toHaveBeenCalledOnce()
     expect(calls).toHaveLength(2)
   })
+
+  test.each(['error', 'result'] as const)(
+    'does not pay again when a push payment gets a payment-required %s',
+    async (answer) => {
+      const calls: unknown[] = []
+      const client = {
+        async callTool() {
+          calls.push(undefined)
+          const challenges = { challenges: [calls.length === 1 ? challenge : fresh], httpStatus: 402 }
+          if (calls.length === 1 || answer === 'error')
+            throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', challenges)
+          return {
+            _meta: { [core_Mcp.paymentRequiredMetaKey]: challenges },
+            content: [],
+            isError: true,
+          }
+        },
+      }
+      const createCredential = vi.fn(async ({ challenge }: { challenge: Challenge.Challenge }) =>
+        Credential.serialize({ challenge, payload: { hash: '0xpushed', type: 'hash' } }),
+      )
+      const mcp = McpClient.wrap(client as unknown as Pick<Client, 'callTool'>, {
+        methods: [
+          MethodResponse.registerBroadcastHash(
+            Method.toClient(Methods.charge, { createCredential }),
+            (credential) => Credential.deserialize<{ hash: string }>(credential).payload.hash,
+          ),
+        ],
+      })
+
+      const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+      expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({ challenge: { id: 'replay-test' }, transactionHash: '0xpushed' })
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(calls).toHaveLength(2)
+    },
+  )
 
   test('does not pay when a credential the caller attached gets invalid-challenge', async () => {
     const attached = Credential.from({

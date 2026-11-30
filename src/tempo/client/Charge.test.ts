@@ -1690,11 +1690,15 @@ describe('tempo.charge client', () => {
       expect(MethodResponse.getTransactionHash(charge(), credential)).toBe(expected)
     })
 
-    test('reports only push credentials as already broadcast', () => {
+    test('reports only push and Zone credentials as already broadcast', () => {
       const hash = `0x${'ab'.repeat(32)}` as const
       const push = Credential.serialize({
         challenge: createChallenge(),
         payload: { hash, type: 'hash' },
+      })
+      const zone = Credential.serialize({
+        challenge: createChallenge(),
+        payload: { hash, senderTag: `0x${'cd'.repeat(32)}`, type: 'zone', zoneId: 1 },
       })
       const pull = Credential.serialize({
         challenge: createChallenge(),
@@ -1702,6 +1706,7 @@ describe('tempo.charge client', () => {
       })
 
       expect(MethodResponse.getBroadcastHash(charge(), push)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(charge(), zone)).toBe(hash)
       expect(MethodResponse.getBroadcastHash(charge(), pull)).toBeUndefined()
     })
   })

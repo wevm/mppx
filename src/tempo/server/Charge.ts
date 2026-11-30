@@ -110,18 +110,26 @@ export function charge<const parameters extends charge.Parameters>(
   /**
    * Grace for a credential presented after its challenge expired: only a `hash` or `zone`
    * credential gets one, and only for a challenge issued with the grace on. A challenge issued
-   * without it (by an earlier release, whose replay claims end at the expiry, or with no grace)
-   * gets none.
+   * without it (with no grace, or by an earlier release, whose replay claims end at the expiry)
+   * gets none, and a `hash` credential gets none for a challenge whose marker an earlier
+   * release issued, since that release claimed transaction hashes only until the expiry.
    */
   const graceMsFor = (credential: {
     challenge: Parameters<typeof ChallengeMeta.hasExpiryGrace>[0]
     payload: unknown
-  }) =>
-    credentialGraceMs > 0 &&
-    isPushCredential(credential) &&
-    ChallengeMeta.hasExpiryGrace(credential.challenge)
-      ? credentialGraceMs
-      : undefined
+  }) => {
+    if (credentialGraceMs <= 0) return undefined
+    const { payload } = credential
+    const type =
+      typeof payload === 'object' && payload !== null && 'type' in payload
+        ? payload.type
+        : undefined
+    if (type === 'zone' && ChallengeMeta.hasExpiryGrace(credential.challenge))
+      return credentialGraceMs
+    if (type === 'hash' && ChallengeMeta.hasHashExpiryGrace(credential.challenge))
+      return credentialGraceMs
+    return undefined
+  }
   if (configuredAllowedFeeTokens?.length === 0)
     throw new Error('`allowedFeeTokens` must contain at least one token.')
   const storeKeyPrefix = parameters.storeKeyPrefix ?? ''
@@ -325,6 +333,13 @@ export function charge<const parameters extends charge.Parameters>(
     // Only a primary transfer carrying this challenge's attribution memo counts toward it.
     const isBound = boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
     const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
+    // A credential presented after its challenge expired needs a block lookup to accept: refuse
+    // one whose transaction hash is already claimed before reading the chain.
+    if (
+      Date.parse(challenge.expires!) <= Date.now() &&
+      (await isHashUsed(store, payload.hash as `0x${string}`))
+    )
+      throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
     const receipt = await getTransactionReceipt(client, {
       hash: payload.hash as `0x${string}`,
     })
@@ -810,7 +825,7 @@ export function charge<const parameters extends charge.Parameters>(
       // longest grace any server may grant, so a `hash` credential presented after the expiry,
       // or a server with a longer grace on the same store, can't redeem it again.
       const hashReplayExpires =
-        replayExpires + (ChallengeMeta.hasExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0)
+        replayExpires + (ChallengeMeta.hasHashExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0)
 
       switch (validated.type) {
         case 'hash': {
@@ -1912,17 +1927,6 @@ function getZoneWithdrawalStoreKey(
   senderTag: `0x${string}`,
 ): `mppx:charge:${string}` {
   return `mppx:charge:zone:${portal.toLowerCase()}:${senderTag.toLowerCase()}`
-}
-
-/** Whether a credential pays with a transaction already on chain: a `hash` or a Zone withdrawal. */
-function isPushCredential(credential: { payload: unknown }) {
-  const { payload } = credential
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    'type' in payload &&
-    (payload.type === 'hash' || payload.type === 'zone')
-  )
 }
 
 /**

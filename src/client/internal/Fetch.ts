@@ -66,6 +66,48 @@ type PreparedCredential = {
 }
 
 let originalFetch: typeof globalThis.fetch | undefined
+
+/**
+ * Returns the hash of a payment the client broadcast itself for `credential`, read through the
+ * selected method or any installed method for the offer the credential pays.
+ */
+function getBroadcastHash(
+  methods: readonly Method.AnyClient[],
+  selected: Method.AnyClient,
+  credential: string,
+  paid: Challenge.Challenge,
+): string | undefined {
+  const own = MethodResponse.getBroadcastHash(selected, credential)
+  if (own) return own
+  for (const method of methods) {
+    if (method === selected || method.name !== paid.method || method.intent !== paid.intent)
+      continue
+    const hash = MethodResponse.getBroadcastHash(method, credential)
+    if (hash) return hash
+  }
+  return undefined
+}
+
+/**
+ * Releases the connection of a response the caller never receives: buffers its body within
+ * the paid-retry error bound when observers get it, and cancels it otherwise.
+ */
+async function releaseBody(response: Response, observed: boolean): Promise<Response> {
+  if (!observed) {
+    void response.body?.cancel().catch(() => {})
+    return response
+  }
+  try {
+    return await bufferErrorBody(response)
+  } catch {
+    void response.body?.cancel().catch(() => {})
+    return new Response(null, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    })
+  }
+}
 const eventObserverChecks = new WeakMap<object, (name: keyof ClientEventMap) => boolean>()
 
 /**
@@ -386,6 +428,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let preparedCredential: PreparedCredential | undefined
     // Set when the paid request throws after the credential was sent.
     let outcomeUnknown: PaymentOutcomeUnknownError | undefined
+    // Set when a 402 answers a push payment the client already broadcast.
+    let pushedPayment: PaymentOutcomeUnknownError | undefined
 
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
@@ -428,6 +472,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               skippedChallengeCount(response),
             ),
           )
+        }
+        // A push payment moved funds before the server answered: paying the new Challenge
+        // would pay twice, so hand back its transaction hash to reconcile instead.
+        if (pushedPayment) {
+          response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
+          outcomeUnknown = pushedPayment
+          throw pushedPayment
         }
 
         const selectedChallenge = selected.challenge
@@ -647,12 +698,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response,
           transportRequest as never,
         )
-        // A push payment moved funds before the server answered: paying the new Challenge
-        // would pay twice, so hand back its transaction hash to reconcile instead.
-        if (paymentRequired && MethodResponse.getBroadcastHash(selected.method, credential)) {
-          outcomeUnknown = unknownOutcome()
-          throw outcomeUnknown
-        }
+        // Read through the method of the offer the credential pays, which a handler's own
+        // credential can make another than the selected one.
+        const broadcastHash =
+          paymentRequired &&
+          getBroadcastHash(methods, selected.method, credential, paidChallenge)
+        if (broadcastHash)
+          pushedPayment = new PaymentOutcomeUnknownError({
+            challenge: selectedChallenge,
+            credential,
+            transactionHash: broadcastHash,
+          })
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,
