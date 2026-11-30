@@ -752,8 +752,17 @@ export function session<const parameters extends session.Parameters>(
     ...(parameters.sse
       ? {}
       : {
-          onReceipt({ credential }) {
+          onReceipt({ credential, envelope }) {
             const payload = requireSessionCredentialPayload(credential.payload)
+            // Only a receipt for a request this method charged delivers that charge.
+            if (
+              !shouldApplyVerifiedHttpAccounting({
+                capturedRequest: envelope?.capturedRequest,
+                payloadAction: payload.action,
+                sseEnabled: false,
+              })
+            )
+              return
             const voucher = undeliveredVoucher(payload)
             if (!voucher) return
             return ChannelStore.clearUndeliveredCharge(

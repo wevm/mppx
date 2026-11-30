@@ -2799,9 +2799,9 @@ describe('precompile server session unit guardrails', () => {
   )
 
   describe('default HTTP auto-billing', () => {
-    function createRoute(
+    function createMppx(
       rawStore: Store.AtomicStore,
-      options: { chargeOnAcceptance?: boolean | undefined } = {},
+      options: { chargeOnAcceptance?: boolean | undefined; state?: ChainState | undefined } = {},
     ) {
       return Mppx_server.create({
         methods: [
@@ -2814,12 +2814,23 @@ describe('precompile server session unit guardrails', () => {
             store: rawStore,
             unitType: 'request',
             chargeOnAcceptance: options.chargeOnAcceptance,
-            getClient: () => createStateClient(payer),
+            getClient: () => createStateClient(payer, options.state),
           }),
         ],
         realm: 'api.example.com',
         secretKey: 'test-secret-key-test-secret-key-32',
-      }).session({ amount: '1', decimals: 0, unitType: 'request' })
+      })
+    }
+
+    function createRoute(
+      rawStore: Store.AtomicStore,
+      options: { chargeOnAcceptance?: boolean | undefined; state?: ChainState | undefined } = {},
+    ) {
+      return createMppx(rawStore, options).session({
+        amount: '1',
+        decimals: 0,
+        unitType: 'request',
+      })
     }
 
     /** Requests a fresh challenge from `route` and pays it with `payload`. */
@@ -2924,6 +2935,84 @@ describe('precompile server session unit guardrails', () => {
         units: 2,
         undeliveredCharge: { amount: 1n, cumulativeAmount: 2n, signature: second.signature },
       })
+    })
+
+    test('serves one retry of an undelivered response after settlement captured its voucher', async () => {
+      const rawStore = Store.memory()
+      const store = channelStore(rawStore)
+      const openPayload = await createOpenPayload({ initialAmount: 1n })
+      await persistPrecompileChannel(store, openPayload, {
+        highestVoucherAmount: 0n,
+        highestVoucher: null,
+        spent: 0n,
+        units: 0,
+      })
+      const state: ChainState = { settled: 0n, deposit: 1_000n, closeRequestedAt: 0 }
+      const route = createRoute(rawStore, { state })
+      const voucher = await ClientOps.createVoucherPayload(
+        createSigningClient(),
+        payer,
+        openPayload.descriptor,
+        Types.uint96(1n),
+        chainId,
+      )
+
+      // Charged, but the response never reaches the client; settlement then captures the voucher.
+      expect((await pay(route, voucher)).status).toBe(200)
+      state.settled = 1n
+
+      const retry = await pay(route, voucher)
+      expect(retry.status).toBe(200)
+      if (retry.status !== 200) throw new Error('expected paid response')
+      retry.withReceipt(new Response('paid-content'))
+      await delivered()
+      expect((await pay(route, voucher)).status).toBe(402)
+      expect(await store.getChannel(openPayload.channelId)).toMatchObject({ spent: 1n, units: 1 })
+    })
+
+    test('a standalone receipt for the same voucher keeps an undelivered response retryable', async () => {
+      const rawStore = Store.memory()
+      const store = channelStore(rawStore)
+      const openPayload = await createOpenPayload({ initialAmount: 1n })
+      await persistPrecompileChannel(store, openPayload, {
+        highestVoucherAmount: 0n,
+        highestVoucher: null,
+        spent: 0n,
+        units: 0,
+      })
+      const mppx = createMppx(rawStore)
+      const route = mppx.session({ amount: '1', decimals: 0, unitType: 'request' })
+      const voucher = await ClientOps.createVoucherPayload(
+        createSigningClient(),
+        payer,
+        openPayload.descriptor,
+        Types.uint96(1n),
+        chainId,
+      )
+      const challenge = await route(new Request('https://api.example.com/resource'))
+      if (challenge.status !== 402) throw new Error('expected challenge')
+      const authorization = Credential.serialize({
+        challenge: Challenge.fromResponse(challenge.challenge),
+        payload: voucher,
+        source: sourceFor(),
+      })
+
+      // Charged, but the response never reaches the client.
+      const paid = await route(
+        new Request('https://api.example.com/resource', {
+          headers: { Authorization: authorization },
+        }),
+      )
+      expect(paid.status).toBe(200)
+
+      await mppx.verifyCredential(authorization)
+      await delivered()
+      expect((await store.getChannel(openPayload.channelId))?.undeliveredCharge).toMatchObject({
+        amount: 1n,
+        cumulativeAmount: 1n,
+      })
+      expect((await pay(route, voucher)).status).toBe(200)
+      expect(await store.getChannel(openPayload.channelId)).toMatchObject({ spent: 1n, units: 1 })
     })
 
     test('a retry after a restart serves an undelivered response once', async () => {

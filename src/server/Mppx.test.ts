@@ -6163,6 +6163,61 @@ describe('challenge', () => {
     }
   })
 
+  test('calls onReceipt only for MCP responses that carry the receipt', async () => {
+    const onReceipt = vi.fn()
+    const mppx = Mppx.create({
+      methods: [
+        Method.toServer(mockCharge, {
+          async verify() {
+            return mockReceipt('alpha')
+          },
+          onReceipt,
+        }),
+      ],
+      realm,
+      secretKey,
+      transport: Transport.mcp(),
+    })
+    const input: Mcp.JsonRpcRequest = {
+      id: 1,
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: {},
+    }
+    const first = await mppx.alpha.charge(challengeOpts)(input)
+    if (first.status !== 402 || !('error' in first.challenge) || !first.challenge.error)
+      throw new Error()
+    const challenge = first.challenge.error.data?.challenges[0]
+    if (!challenge) throw new Error()
+    const paid = () =>
+      mppx.alpha.charge(challengeOpts)({
+        ...input,
+        params: {
+          _meta: {
+            [Mcp.credentialMetaKey]: Credential.from({ challenge, payload: { token: 'valid' } }),
+          },
+        },
+      })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    const failed = await paid()
+    if (failed.status !== 200) throw new Error()
+    const error = failed.withReceipt({
+      jsonrpc: '2.0',
+      id: 1,
+      error: { code: -32603, message: 'tool failed' },
+    })
+    expect(error).not.toHaveProperty(['result'])
+    await settle()
+    expect(onReceipt).not.toHaveBeenCalled()
+
+    const succeeded = await paid()
+    if (succeeded.status !== 200) throw new Error()
+    succeeded.withReceipt({ jsonrpc: '2.0', id: 1, result: { content: [] } })
+    await settle()
+    expect(onReceipt).toHaveBeenCalledTimes(1)
+  })
+
   test('mppx.challenge.alpha.charge returns a valid Challenge object', async () => {
     const mppx = Mppx.create({
       methods: [alphaChargeServer, alphaSessionServer, betaChargeServer],

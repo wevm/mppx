@@ -510,8 +510,9 @@ export type RespondFn<method extends Method> = (
  * Optional hook called once a verified credential's receipt is handed to the application: when
  * `withReceipt(response)` attaches it to the application's response, or when
  * `broadcastCredential()` returns it. Use it, for example, to record that a charged response was
- * delivered. It is not called for responses returned by {@link RespondFn}. `withReceipt()` does not
- * wait for it, and its errors are ignored.
+ * delivered. It is not called for responses returned by {@link RespondFn}, nor when the transport
+ * returns the response without a receipt (an MCP error response). `withReceipt()` does not wait
+ * for it, and its errors are ignored.
  */
 export type OnReceiptFn<method extends Method> = (
   parameters: Pick<VerifyContext<method>, 'credential' | 'envelope'> & { receipt: Receipt.Receipt },

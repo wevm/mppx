@@ -1544,9 +1544,12 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
                 envelope: envelopeForReceipt,
                 receipt: receiptData,
               }
-              // The response is already built, so the hook can neither delay nor fail it.
+              // The response is already built, so the hook can neither delay nor fail it. A transport
+              // that returns the response unchanged (an MCP error) attached no receipt.
               void Promise.resolve(output)
-                .then(() => onReceipt(parameters as never))
+                .then((delivered) => {
+                  if (delivered !== response) return onReceipt(parameters as never)
+                })
                 .catch(() => {})
             }
             return output

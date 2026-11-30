@@ -860,6 +860,10 @@ export async function validateVoucher(
   )
   if (!valid) throw new InvalidSignatureError({ reason: 'invalid voucher signature' })
 
+  // Checked before the settled amount, so a voucher that settlement already captured still reads
+  // as not advancing and its undelivered response can be served again.
+  if (parameters.requireAdvance && voucher.cumulativeAmount === channel.highestVoucherAmount)
+    throw new DeltaTooSmallError({ reason: 'voucher does not add new funds for this request' })
   if (voucher.cumulativeAmount <= channelState.settled)
     throw new VerificationFailedError({
       reason: 'voucher cumulativeAmount is below on-chain settled amount',
