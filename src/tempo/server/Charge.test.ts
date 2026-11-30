@@ -4624,7 +4624,7 @@ describe('tempo', () => {
       httpServer.close()
     })
 
-    test('behavior: proof credential remains reusable until expiry without store', async () => {
+    test('behavior: rejects replayed proof credential without store', async () => {
       const httpServer = await Http.createServer(async (req, res) => {
         const result = await Mppx_server.toNodeListener(
           server.charge({ amount: '0', decimals: 6 }),
@@ -4666,7 +4666,9 @@ describe('tempo', () => {
       const replayResponse = await fetch(httpServer.url, {
         headers: { Authorization: Credential.serialize(credential) },
       })
-      expect(replayResponse.status).toBe(200)
+      expect(replayResponse.status).toBe(402)
+      const replayBody = (await replayResponse.json()) as { detail: string }
+      expect(replayBody.detail).toContain('Proof credential has already been used.')
 
       httpServer.close()
     })

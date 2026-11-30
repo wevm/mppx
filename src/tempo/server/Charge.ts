@@ -160,11 +160,6 @@ export function charge<const parameters extends charge.Parameters>(
         [key: `mppx:charge:sponsor-budget:${string}`]: SponsorBudget.State
       }>)
     : undefined
-  const proofStore = parameters.store
-    ? Store.from(parameters.store as Store.AtomicStore<charge.StoreItemMap>, {
-        keyPrefix: storeKeyPrefix,
-      })
-    : undefined
 
   const { recipient, feePayer, remoteFeePayer } = Account.resolve(parameters)
   if (configuredFeeToken && remoteFeePayer)
@@ -339,6 +334,7 @@ export function charge<const parameters extends charge.Parameters>(
     // A push payment (hash credential) must carry the challenge-bound attribution memo.
     assertChallengeBoundMemo(matchedLogs, {
       challengeId: challenge.id,
+      isBound,
       realm: challenge.realm,
       required: true,
     })
@@ -857,7 +853,7 @@ export function charge<const parameters extends charge.Parameters>(
         }
 
         case 'proof': {
-          if (proofStore && !(await tryClaimProof(proofStore, challenge.id, replayExpires))) {
+          if (!(await tryClaimProof(store, challenge.id, replayExpires))) {
             throw new CredentialReplayedError({
               reason: 'Proof credential has already been used',
             })
@@ -1313,9 +1309,8 @@ export declare namespace charge {
      * in-memory store. Pass `Store.memory()` explicitly to accept replay
      * protection scoped to one instance.
      *
-     * For zero-dollar proof auth, replay prevention is enabled only when a store
-     * is explicitly provided; otherwise proofs remain reusable until the
-     * challenge expires.
+     * Zero-dollar proof credentials are single use per Challenge, claimed in
+     * this store until the Challenge expires.
      */
     store?: Store.AtomicStore | undefined
     /**
@@ -2174,6 +2169,8 @@ function assertChallengeBoundCallMemo(
 /** The challenge a payment's attribution memo binds to. */
 type ChallengeBinding = {
   challengeId: string
+  /** Matches this binding's memos, when the caller already built it with `boundMemoMatcher`. */
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
   realm: string
   /**
    * Whether the payment must carry an attribution memo bound to this challenge. Push payments
@@ -2199,11 +2196,13 @@ function isChallengeBound(
   memos: readonly (`0x${string}` | undefined)[],
   parameters: ChallengeBinding,
 ): boolean {
+  // Hashes the expected realm and challenge ID once, on the first attribution memo.
+  let isBound = parameters.isBound
   let bound = false
   for (const memo of memos) {
     if (!memo || !Attribution.isMppMemo(memo)) continue
-    if (!Attribution.verifyServer(memo, parameters.realm)) return false
-    if (!Attribution.verifyChallengeBinding(memo, parameters.challengeId)) return false
+    isBound ??= boundMemoMatcher(parameters)
+    if (!isBound(memo)) return false
     bound = true
   }
   return bound || !parameters.required
