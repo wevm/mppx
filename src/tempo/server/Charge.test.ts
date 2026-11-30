@@ -372,10 +372,16 @@ describe('tempo', () => {
             : { type: 'transaction' as const, signature }
         const credential = Credential.serialize(Credential.from({ challenge, payload }))
         rpcMethods.length = 0
-        // Push payments (hash) must carry the challenge-bound memo on the primary transfer. Pull payments need no
-        // memo. Both reject any attribution memo for another realm or challenge.
+        // Push payments (hash) must carry the challenge-bound memo on the primary transfer, and
+        // unsponsored pull payments on any transfer. Sponsored pull payments need no memo. All
+        // reject any attribution memo for another realm or challenge.
         // A push payment's primary transfer must carry it: a memo only on the split doesn't count.
-        const expectAccepted = mode === 'hash' ? accepted && memos[0] === 'bound' : accepted
+        const expectAccepted =
+          mode === 'hash'
+            ? accepted && memos[0] === 'bound'
+            : mode === 'sponsored'
+              ? accepted
+              : accepted && memos.includes('bound')
 
         if (expectAccepted) {
           await expect(handler.validateCredential(credential)).resolves.toMatchObject({
@@ -400,6 +406,56 @@ describe('tempo', () => {
           expect(rpcMethods).not.toContain('eth_call')
         }
       })
+    })
+
+    test('an unsponsored pull credential needs the challenge-bound attribution memo', async () => {
+      const handler = Mppx_server.create({
+        methods: [
+          tempo_server.charge({
+            getClient: () => client,
+            currency: asset,
+            account: accounts[0],
+            store: Store.memory(),
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const pay = async (bound: boolean) => {
+        const result = await handler.charge({ amount: '1', decimals: 6 })(
+          new Request('https://example.com'),
+        )
+        if (result.status !== 402) throw new Error('expected payment challenge')
+        const challenge = Challenge.fromResponse(result.challenge, {
+          methods: [tempo_client.charge()],
+        })
+        const prepared = await prepareTransactionRequest(client, {
+          account: accounts[1],
+          calls: [
+            tokenTransferCall({
+              amount: 1_000_000n,
+              to: accounts[0].address,
+              token: asset,
+              ...(bound && {
+                memo: Attribution.encode({ challengeId: challenge.id, serverId: realm }),
+              }),
+            }),
+          ],
+          nonceKey: 'expiring',
+        } as never)
+        prepared.gas = prepared.gas! + 5_000n
+        const signature = await signTransaction(client, prepared as never)
+        return handler.verifyCredential(
+          Credential.serialize(
+            Credential.from({ challenge, payload: { type: 'transaction' as const, signature } }),
+          ),
+        )
+      }
+
+      await expect(pay(false)).rejects.toThrow(
+        'Payment verification failed: memo is not bound to this challenge.',
+      )
+      await expect(pay(true)).resolves.toMatchObject({ status: 'success' })
     })
 
     test('a pull-settled transaction cannot be redeemed again as a hash credential', async () => {
@@ -1272,6 +1328,121 @@ describe('tempo', () => {
           await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
             'memo is not bound to this challenge',
           )
+        })
+      })
+
+      describe('credentialGraceMs', () => {
+        const issueExpiring = async (handler: ReturnType<typeof create>, expiresAt: number) => {
+          const result = await handler.charge({
+            amount: '1',
+            decimals: 6,
+            expires: new Date(expiresAt).toISOString(),
+          })(new Request('https://example.com'))
+          if (result.status !== 402) throw new Error('expected payment challenge')
+          return Challenge.fromResponse(result.challenge, { methods: [tempo_client.charge()] })
+        }
+        const createWithGrace = () =>
+          Mppx_server.create({
+            methods: [
+              tempo_server.charge({
+                account: accounts[0],
+                credentialGraceMs: 60_000,
+                currency: asset,
+                getClient: () => client,
+                store: Store.memory(),
+              }),
+            ],
+            realm,
+            secretKey,
+          })
+
+        test('accepts a hash credential presented after expiry for a transaction mined before it', async () => {
+          const handler = createWithGrace()
+          const expiresAt = Date.now() + 10_000
+          const challenge = await issueExpiring(handler, expiresAt)
+          const credential = hashCredential(challenge, await push([pay(challenge.id)]))
+
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
+          try {
+            await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+              status: 'success',
+            })
+            // The replay claim outlives the expiry, so the grace can't redeem the hash again.
+            clock.mockReturnValue(expiresAt + 30_000)
+            await expect(handler.verifyCredential(credential)).rejects.toThrow(
+              'Transaction hash has already been used',
+            )
+          } finally {
+            clock.mockRestore()
+          }
+        })
+
+        test('rejects a hash credential for a transaction mined after expiry', async () => {
+          const handler = createWithGrace()
+          const challenge = await issueExpiring(handler, Date.now() - 5_000)
+          const hash = await push([pay(challenge.id)])
+          const error = await handler
+            .verifyCredential(hashCredential(challenge, hash))
+            .catch((e) => e)
+          expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
+        })
+
+        test('refuses a replayed hash credential after expiry before reading the chain', async () => {
+          const handler = createWithGrace()
+          const expiresAt = Date.now() + 10_000
+          const challenge = await issueExpiring(handler, expiresAt)
+          const credential = hashCredential(challenge, await push([pay(challenge.id)]))
+
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
+          const request = vi.spyOn(client, 'request')
+          try {
+            await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+              status: 'success',
+            })
+            request.mockClear()
+            await expect(handler.verifyCredential(credential)).rejects.toThrow(
+              'Transaction hash has already been used',
+            )
+            expect(request).not.toHaveBeenCalled()
+          } finally {
+            request.mockRestore()
+            clock.mockRestore()
+          }
+        })
+
+        test('gives a hash credential no grace for a Challenge marked by an earlier release', async () => {
+          const handler = createWithGrace()
+          const expiresAt = Date.now() + 10_000
+          const { id: _, opaque: __, ...issued } = await issueExpiring(handler, expiresAt)
+          // Earlier releases issued this marker and claimed transaction hashes only until the expiry.
+          const challenge = Challenge.from({
+            ...issued,
+            meta: { ...issued.meta, _mppx_expiry_grace: '1' },
+            secretKey,
+          })
+          const credential = hashCredential(challenge, await push([pay(challenge.id)]))
+
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
+          try {
+            const error = await handler.verifyCredential(credential).catch((e) => e)
+            expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
+          } finally {
+            clock.mockRestore()
+          }
+        })
+
+        test('gives a hash credential no grace by default', async () => {
+          const handler = create()
+          const expiresAt = Date.now() + 10_000
+          const challenge = await issueExpiring(handler, expiresAt)
+          const credential = hashCredential(challenge, await push([pay(challenge.id)]))
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
+          try {
+            const error = await handler.verifyCredential(credential).catch((e) => e)
+            expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
+          } finally {
+            clock.mockRestore()
+          }
         })
       })
     })
@@ -6141,6 +6312,50 @@ describe('tempo', () => {
         )
       },
     )
+
+    test('a challenge with a body digest needs a pull transaction that carries its attribution memo', async () => {
+      const handler = server.charge({ amount: '1', decimals: 6, digest: true })
+      const body = '{"prompt":"hello"}'
+      const result = await handler(new Request('https://example.com', { body, method: 'POST' }))
+      if (result.status !== 402) throw new Error('expected payment challenge')
+      const challenge = Challenge.fromResponse(result.challenge, {
+        methods: [tempo_client.charge()],
+      })
+      expect(challenge.digest).toBeDefined()
+
+      const pay = async (memo?: Hex.Hex) => {
+        const prepared = await prepareTransactionRequest(client, {
+          account: accounts[1],
+          calls: [
+            tokenTransferCall({
+              amount: BigInt(challenge.request.amount),
+              to: challenge.request.recipient as Hex.Hex,
+              token: challenge.request.currency as Hex.Hex,
+              ...(memo ? { memo } : {}),
+            }),
+          ],
+          nonceKey: 'expiring',
+        } as never)
+        prepared.gas = prepared.gas! + 5_000n
+        const signature = await signTransaction(client, prepared as never)
+        const authorization = Credential.serialize(
+          Credential.from({ challenge, payload: { type: 'transaction' as const, signature } }),
+        )
+        return handler(
+          new Request('https://example.com', {
+            body,
+            headers: { Authorization: authorization },
+            method: 'POST',
+          }),
+        )
+      }
+
+      expect((await pay()).status).toBe(402)
+      expect(
+        (await pay(Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })))
+          .status,
+      ).toBe(200)
+    })
 
     test('client always generates attribution memo (hash credential)', async () => {
       const httpServer = await Http.createServer(async (req, res) => {
