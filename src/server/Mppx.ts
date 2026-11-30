@@ -1708,36 +1708,41 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
+      const rejectExpiry = async (error: Errors.PaymentError) => {
+        await emitPaymentFailed({
+          challenge,
+          credential,
+          error,
+          request: parsedRequest,
+          retryChallenge: challenge,
+          submittedChallenge: credential.challenge,
+        })
+        const response = await emitChallenge({
+          challenge,
+          credential,
+          request: parsedRequest,
+          error,
+        })
+        return { challenge: response, status: 402 } as const
+      }
       // Reject credentials without expires (fail-closed) or with expired timestamp, unless this
       // same Credential already paid for this request (such as when its response was lost):
-      // then it gets the original Receipt once, without settling again.
-      let recovered: Receipt.Receipt | undefined
+      // then it gets the original Receipt once, without settling again, after the identity check.
+      let expired: Errors.PaymentExpiredError | undefined
       try {
         CredentialExpiry.assertFor(method, credential)
       } catch (error) {
-        if (error instanceof Errors.PaymentExpiredError)
-          recovered = await PaymentReplay.recover(method, {
+        if (
+          !(error instanceof Errors.PaymentExpiredError) ||
+          !(await PaymentReplay.recover(method, {
             capturedRequest,
             credential,
+            take: false,
             wait: false,
-          })
-        if (!recovered) {
-          await emitPaymentFailed({
-            challenge,
-            credential,
-            error: error as Errors.PaymentError,
-            request: parsedRequest,
-            retryChallenge: challenge,
-            submittedChallenge: credential.challenge,
-          })
-          const response = await emitChallenge({
-            challenge,
-            credential,
-            request: parsedRequest,
-            error: error as Errors.PaymentError,
-          })
-          return { challenge: response, status: 402 }
-        }
+          }))
+        )
+          return rejectExpiry(error as Errors.PaymentError)
+        expired = error
       }
       // Validate payload structure against method schema
       let parsedCredential: Credential.Credential
@@ -1797,7 +1802,17 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           credentialForReceipt: parsedCredential,
           envelopeForReceipt: envelope,
         })
-      if (recovered) return replay(recovered)
+      if (expired) {
+        // Takes the one replay only after the identity check passed, so a failed check leaves it
+        // for a retry.
+        const recovered = await PaymentReplay.recover(method, {
+          capturedRequest,
+          credential,
+          take: true,
+          wait: false,
+        })
+        return recovered ? replay(recovered) : rejectExpiry(expired)
+      }
 
       // User-provided verification (e.g., check signature, submit tx, verify payment).
       // If verification fails, re-issue the challenge so the client can retry.
@@ -1824,6 +1839,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           const settled = await PaymentReplay.recover(method, {
             capturedRequest,
             credential,
+            take: true,
             wait: true,
           })
           if (settled) return replay(settled)

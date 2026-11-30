@@ -4,12 +4,14 @@ import type * as Receipt from '../Receipt.js'
 
 /**
  * Returns the original Receipt when `credential` already settled a payment for the same request,
- * consuming the one replay it allows, or `undefined`. With `wait`, waits a bounded time for a
- * settlement of the same Credential that is still in flight.
+ * or `undefined`. With `take`, it consumes the one replay the payment allows; without, it only
+ * reads it. With `wait`, waits a bounded time for a settlement of the same Credential that is
+ * still in flight.
  */
 export type RecoverFn = (parameters: {
   capturedRequest: Method.CapturedRequest
   credential: Credential.Credential
+  take: boolean
   wait: boolean
 }) => Promise<Receipt.Receipt | undefined>
 

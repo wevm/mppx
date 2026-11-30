@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 
 import { Challenge, Credential, Errors } from 'mppx'
+import type * as Identity from 'mppx/identity'
 import { Mppx, tempo } from 'mppx/server'
 import {
   type BaseError,
@@ -75,6 +76,8 @@ async function setup(parameters: {
   bound?: boolean | undefined
   /** Thrown by broadcasts unless the outcome is `normal`; `hang` never settles. */
   error?: unknown
+  /** The route's payment-stage identity check. */
+  identity?: Identity.PaymentCheck | undefined
   sponsorBudgetStore?: Store.AtomicStore | undefined
   sponsored: boolean
   store?: Store.AtomicStore | undefined
@@ -86,6 +89,7 @@ async function setup(parameters: {
     bound = true,
     confirmationTimeoutMs = 200,
     error = gateway,
+    identity,
     sponsorBudgetStore,
     sponsored,
     store = Store.memory(),
@@ -203,7 +207,11 @@ async function setup(parameters: {
       }),
     ],
   })
-  const route = server.charge({ amount: '1', decimals: 6 })
+  const route = server.charge({
+    amount: '1',
+    decimals: 6,
+    ...(identity ? { identity: { payment: identity } } : {}),
+  })
   const challengeResponse = await route(new Request('https://example.com'))
   if (challengeResponse.status !== 402) throw new Error('Expected challenge')
   const challenge = Challenge.fromResponse(challengeResponse.challenge)
@@ -795,7 +803,41 @@ describe('a credential sent again after its payment settled', () => {
   test('does not recover a payment settled outside a route', async () => {
     const { broadcast, pay } = await setup({ sponsored: false })
     await broadcast()
-    await expectReplayedResponse(await pay())
+    // It holds the claim but left no record, so the copy waits for one until the deadline.
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const copy = pay()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    vi.setSystemTime(Date.now() + 10_000)
+    await expectReplayedResponse(await copy)
+  })
+
+  test('waits for a duplicate that arrives before the payment is recorded as settling', async () => {
+    const store = Store.memory()
+    const { put } = store
+    let record!: () => void
+    const recorded = new Promise<void>((resolve) => {
+      record = resolve
+    })
+    let held = false
+    // Holds the first request between claiming the hash and recording its payment as settling.
+    store.put = (async (key: string, value: unknown) => {
+      if (!held && key.startsWith('mppx:charge:settled:')) {
+        held = true
+        await recorded
+      }
+      return put(key as never, value as never)
+    }) as typeof put
+    const { pay, sends } = await setup({ sponsored: false, store })
+    const first = pay()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const second = pay()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    record()
+    const [a, b] = await Promise.all([first, second])
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+    expect(b.headers.get('Payment-Receipt')).toBe(a.headers.get('Payment-Receipt'))
+    expect(sends()).toBe(1)
   })
 
   test('waits a bounded time for a duplicate whose payment does not settle', async () => {
@@ -850,6 +892,38 @@ describe('a credential sent again after its payment settled', () => {
     expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
     await expectExpiredResponse(await pay())
     expect(sends()).toBe(1)
+  })
+
+  test('keeps the recovery for a retry after a failed identity check', async () => {
+    let verification: Identity.Verification = { status: 'valid', value: true }
+    const { challenge, pay, sends } = await setup({
+      identity: { requires: [], verify: () => verification },
+      sponsored: false,
+    })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 60_000, toFake: ['Date'] })
+    verification = { status: 'unavailable', reason: 'Identity provider is down.' }
+    expect((await pay()).status).toBe(503)
+    verification = { status: 'valid', value: true }
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    await expectExpiredResponse(await pay())
+    expect(sends()).toBe(1)
+  })
+
+  test('deletes the record of a payment once it can no longer be recovered', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { challenge, pay } = await setup({ sponsored: false, store })
+    expect((await pay()).status).toBe(200)
+    const key = put.mock.calls
+      .map(([key]) => key as string)
+      .find((key) => key.startsWith('mppx:charge:settled:'))!
+    expect(await store.get(key)).not.toBeNull()
+    vi.useFakeTimers({ now: Date.parse(challenge.expires!) + 5 * 60_000 + 1, toFake: ['Date'] })
+    await expectExpiredResponse(await pay())
+    expect(await store.get(key)).toBeNull()
   })
 
   test('does not recover it after the grace window', async () => {
