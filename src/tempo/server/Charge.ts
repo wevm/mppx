@@ -546,7 +546,13 @@ export function charge<const parameters extends charge.Parameters>(
         keccak256(await Transaction.serialize(Transaction.deserialize(serializedTransaction))),
         challenge.id,
       ))
-    const transfers = getExpectedTransfers({ amount, methodDetails, recipient })
+    // A Challenge with a body digest binds the body only through a transaction that names it, so
+    // the primary transfer must carry this challenge's attribution memo.
+    const isBound =
+      credential.challenge.digest === undefined
+        ? undefined
+        : boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
+    const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
     const { settlementSenders, fundingCurrency } = validatePaymentRoute(
       transaction.calls ?? [],
       context,

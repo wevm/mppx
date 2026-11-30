@@ -7,6 +7,7 @@ import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
+import { exactText } from '../../internal/exactText.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
@@ -368,6 +369,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     init: from.RequestInit<methods> | undefined,
     canRefetch: boolean,
   ): Promise<Response> => {
+    // Sending FormData picks a new multipart boundary each time, so encode it once and send the
+    // same bytes on the paid retry.
+    if (typeof FormData !== 'undefined' && init?.body instanceof FormData)
+      init = await encodeFormData(input, init)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
     const paymentPreferences = resolvePaymentPreferences(callerHeaders, resolvedAcceptPayment)
@@ -1330,10 +1335,27 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
       signal && copy.body
         ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
         : copy
-    return body.text().catch(() => undefined)
+    return body
+      .arrayBuffer()
+      .then(exactText)
+      .catch(() => undefined)
   } catch {
     return undefined
   }
+}
+
+/** Encodes a FormData body once, with the multipart `content-type` its bytes need. */
+async function encodeFormData<init extends RequestInit>(
+  input: RequestInfo | URL,
+  init: init,
+): Promise<init> {
+  const encoded = new Request('http://localhost', { body: init.body ?? null, method: 'POST' })
+  const headers = new Headers(
+    init.headers ?? (input instanceof Request ? input.headers : undefined),
+  )
+  const contentType = encoded.headers.get('content-type')
+  if (contentType && !headers.has('content-type')) headers.set('content-type', contentType)
+  return { ...init, body: await encoded.arrayBuffer(), headers }
 }
 
 function withCapturedBody<methods extends readonly Method.AnyClient[]>(

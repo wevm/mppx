@@ -259,3 +259,53 @@ test.each(['unapproved', 'raw-only'] as const)(
     expect(intent).not.toHaveBeenCalled()
   },
 )
+
+test('Express fails a route with digest when no body parser provides the body', async () => {
+  const mppx = Core.create({
+    methods: [
+      tempo.charge({
+        store: Store.memory(),
+        currency: '0x20c0000000000000000000000000000000000000',
+        recipient: '0x0000000000000000000000000000000000000001',
+      }),
+    ],
+    secretKey: 'test-secret-key-test-secret-key-32',
+  })
+  const errors: unknown[] = []
+  const app = express()
+  app.post('/unparsed', payment(mppx.charge, { amount: '1', digest: true }), (_req, res) =>
+    res.send('protected'),
+  )
+  app.post(
+    '/parsed',
+    express.raw({ type: '*/*' }),
+    payment(mppx.charge, { amount: '1', digest: true }),
+    (_req, res) => res.send('protected'),
+  )
+  app.use(
+    (error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      errors.push(error)
+      res.status(500).send('Internal Server Error')
+    },
+  )
+  const server = app.listen(0, '127.0.0.1')
+  servers.push(server)
+  await new Promise<void>((resolve) => server.once('listening', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('No listener address')
+  const base = `http://127.0.0.1:${address.port}`
+
+  const unparsed = await fetch(`${base}/unparsed`, { body: '{"prompt":"hello"}', method: 'POST' })
+  expect(unparsed.status).toBe(500)
+  expect(unparsed.headers.has('WWW-Authenticate')).toBe(false)
+  expect(String(errors[0])).toContain('needs the request body')
+
+  const empty = await fetch(`${base}/unparsed`, { method: 'POST' })
+  expect(empty.status).toBe(402)
+  expect(empty.headers.get('WWW-Authenticate')).not.toContain('digest=')
+
+  const parsed = await fetch(`${base}/parsed`, { body: '{"prompt":"hello"}', method: 'POST' })
+  expect(parsed.status).toBe(402)
+  expect(parsed.headers.get('WWW-Authenticate')).toContain('digest=')
+  expect(errors).toHaveLength(1)
+})

@@ -168,7 +168,8 @@ export function create(config: create.Config): Proxy {
       ? Replay.credentialOf(request, credentialHeaders(handler))
       : undefined
     let boundedBody: Uint8Array | undefined
-    if ((!handler || paymentCredential) && request.body) {
+    // A route that binds the body reads it before its Challenge, so it is bounded here too.
+    if ((!handler || paymentCredential || bindsBody(handler)) && request.body) {
       const body = await Replay.readBody(request, maxRequestBodySize)
       if (!body) return new Response('Payload Too Large', { status: 413 })
       boundedBody = body
@@ -613,6 +614,15 @@ function requiresFreshVerification(
     offers.some((offer) => offer._identity) ||
     (!selected && offers.some((offer) => offer.intent === 'session'))
   )
+}
+
+/** Whether any offer of a handler binds its Challenges to the request body. */
+function bindsBody(handler: Service.IntentHandler): boolean {
+  if (!('_internal' in handler)) return false
+  type Offer = { _digest?: boolean | undefined }
+  const internal = handler._internal as (Offer & { offers?: readonly Offer[] }) | undefined
+  const offers = internal?.offers ?? (internal ? [internal] : [])
+  return offers.some((offer) => offer._digest === true)
 }
 
 function getConfiguredScope(handler: Service.IntentHandler): string | undefined {
