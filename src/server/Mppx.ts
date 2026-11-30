@@ -1880,8 +1880,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           ? await resolveRouteChallenge({
               capturedRequest,
               challengeNonce,
+              credential: null,
               defaults,
               description,
+              digest: bodyDigest,
               expires,
               header: credentialHeader,
               meta: challengeMeta,

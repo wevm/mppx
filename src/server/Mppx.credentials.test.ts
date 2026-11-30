@@ -492,3 +492,46 @@ test('retry Challenge after a failed verify runs the request hook again', async 
   expect(new Set(payments).size).toBe(payments.length)
   expect(Challenge.fromResponse(response).request.recipient).toBe(current)
 })
+test('retry Challenge rebuild passes a null Credential and keeps the body digest', async () => {
+  const credentials: unknown[] = []
+  const handler = Mppx.create({
+    realm,
+    secretKey,
+    methods: [
+      Method.toServer(
+        Method.from({
+          name: 'mock',
+          intent: 'charge',
+          schema: {
+            credential: { payload: z.object({ token: z.string() }) },
+            request: z.object({ amount: z.string(), currency: z.string() }),
+          },
+        }),
+        {
+          async request({ credential, request }) {
+            credentials.push(credential)
+            return request
+          },
+          async verify() {
+            throw new Errors.VerificationFailedError({ reason: 'rejected' })
+          },
+        },
+      ),
+    ],
+  }).charge({ ...options, digest: true })
+  const body = '{"prompt":"hello"}'
+  const post = (headers: Record<string, string> = {}) =>
+    new Request(url, { body, headers, method: 'POST' })
+
+  const first = await handler(post())
+  if (first.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(first.challenge)
+  credentials.length = 0
+
+  const result = await handler(post({ Authorization: authorization(challenge) }))
+  if (result.status !== 402) throw new Error('expected a challenge')
+  // The first call carries the Credential; the retry rebuild runs as a fresh 402 would.
+  expect(credentials).toHaveLength(2)
+  expect(credentials[1]).toBeNull()
+  expect(Challenge.fromResponse(result.challenge).digest).toBe(BodyDigest.compute(body))
+})
