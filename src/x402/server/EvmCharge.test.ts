@@ -911,4 +911,82 @@ describe('x402 evm charge extensions', () => {
       expect(payload?.resource).toEqual(resource)
     }
   })
+  test('a payload that echoes extensions without a resource reaches the facilitator with the route resource', async () => {
+    const { facilitator, payloads } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+
+    const challenged = await route(request('https://example.com/paid'))
+    if (challenged.status !== 402) throw new Error()
+    const accepted = readChallenge(challenged.challenge).accepts[0]!
+    const result = await route(
+      request(
+        'https://example.com/paid',
+        await thirdPartyCredential({ accepted, extensions: { bazaar } }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    for (const payload of [payloads.verify[0], payloads.settle[0]]) {
+      expect(payload?.extensions).toEqual({ bazaar })
+      expect(payload?.resource).toEqual({ url: 'https://example.com/paid' })
+    }
+  })
+
+  test('composed offers keep every offer when only one declares x402.extensions', async () => {
+    const { facilitator } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: { extensions: { bazaar }, facilitator },
+        }),
+        evm({ currency: evm.assets.base.USDC, recipient, x402: { facilitator } }),
+      ],
+      secretKey,
+    })
+    const result = await mppx.compose(
+      [mppx.methods[0]!, { amount: '0.25' }],
+      [mppx.methods[1]!, { amount: '0.25' }],
+    )(request('https://example.com/paid'))
+    if (result.status !== 402) throw new Error()
+    const paymentRequired = readChallenge(result.challenge)
+    expect(paymentRequired.error).not.toContain('Cannot merge')
+    expect(paymentRequired.accepts.map((offer) => offer.network)).toEqual([
+      'eip155:84532',
+      'eip155:8453',
+    ])
+    expect(paymentRequired.extensions?.bazaar).toEqual(bazaar)
+  })
+
+  test('composed offers that declare the same extension differently are not merged', async () => {
+    const { facilitator } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: { extensions: { bazaar }, facilitator },
+        }),
+        evm({
+          currency: evm.assets.base.USDC,
+          recipient,
+          x402: { extensions: { bazaar: { ...bazaar, schema: {} } }, facilitator },
+        }),
+      ],
+      secretKey,
+    })
+    const result = await mppx.compose(
+      [mppx.methods[0]!, { amount: '0.25' }],
+      [mppx.methods[1]!, { amount: '0.25' }],
+    )(request('https://example.com/paid'))
+    if (result.status !== 402) throw new Error()
+    const paymentRequired = readChallenge(result.challenge)
+    expect(paymentRequired.error).toContain('Cannot merge')
+    expect(paymentRequired.accepts).toHaveLength(1)
+  })
 })

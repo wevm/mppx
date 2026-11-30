@@ -272,7 +272,9 @@ export function createPath(config: ResolvedOptions): Path {
             chainId: request.methodDetails.chainId,
           }),
         }),
-        paymentPayload,
+        // The facilitator gets the resource this route advertised when the client left it out,
+        // so echoed extensions (a Bazaar declaration) always come with the URL they describe.
+        { ...paymentPayload, resource: paymentPayload.resource ?? expectedResource },
       )
     },
 

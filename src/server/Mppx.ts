@@ -3796,14 +3796,9 @@ function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly st
   if (values.length === 0) return []
   const [first, ...rest] = values.map((value) => x402_Header.decodePaymentRequired(value))
   if (!first) throw new Error('Expected at least one x402 payment-required header.')
-  const incompatible = rest.some(
-    (value) =>
-      !isDeepStrictEqual(value.resource, first.resource) ||
-      !isDeepStrictEqual(
-        withoutSiwx(value.extensions as Record<string, unknown> | undefined),
-        withoutSiwx(first.extensions as Record<string, unknown> | undefined),
-      ),
-  )
+  const extensions = mergeExtensions([first, ...rest])
+  const incompatible =
+    !extensions || rest.some((value) => !isDeepStrictEqual(value.resource, first.resource))
   if (incompatible)
     return [
       x402_Header.encodePaymentRequired({
@@ -3817,11 +3812,12 @@ function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly st
     .filter((value): value is string => value !== undefined && value.length > 0)
     .join('; ')
   const siwx = mergeSiwx([first, ...rest])
+  const merged = siwx ? { ...extensions, [x402_Siwx.extensionKey]: siwx } : extensions
   return [
     x402_Header.encodePaymentRequired({
       ...first,
       accepts: [first.accepts, ...rest.map((value) => value.accepts)].flat(),
-      ...(siwx ? { extensions: { ...first.extensions, [x402_Siwx.extensionKey]: siwx } } : {}),
+      ...(Object.keys(merged).length > 0 ? { extensions: merged } : {}),
       ...(error ? { error } : {}),
     }),
   ]
@@ -3845,6 +3841,28 @@ function mergeSiwx(
     for (const chain of extension.supportedChains)
       chains.set(`${chain.chainId}:${chain.type}`, chain)
   return { ...first, supportedChains: [...chains.values()] }
+}
+
+const x402RouteBindingKey = 'mppx'
+
+/**
+ * x402 extensions sit beside every offer, so composed offers share one map. Offers may declare
+ * different extensions (one `evm()` declares `bazaar`, another none); they merge unless
+ * two declare the same key differently, or the `mppx` route binding differs. SIWX merges apart.
+ */
+function mergeExtensions(
+  values: readonly { extensions?: Record<string, unknown> | undefined }[],
+): x402_Types.Extensions | undefined {
+  const maps = values.map((value) => withoutSiwx(value.extensions) ?? {})
+  const binding = maps[0]?.[x402RouteBindingKey]
+  if (maps.some((map) => !isDeepStrictEqual(map[x402RouteBindingKey], binding))) return undefined
+  const merged: Record<string, unknown> = {}
+  for (const map of maps)
+    for (const [key, value] of Object.entries(map)) {
+      if (key in merged && !isDeepStrictEqual(merged[key], value)) return undefined
+      merged[key] = value
+    }
+  return merged as x402_Types.Extensions
 }
 
 function withoutSiwx(extensions: Record<string, unknown> | undefined) {
