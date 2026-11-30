@@ -6,6 +6,7 @@ const handlers = new WeakMap<Method.AnyClient, Handler>()
 const attempts = new WeakMap<object, Attempt>()
 const origins = new WeakMap<object, string>()
 const transactionHashes = new WeakMap<Method.AnyClient, TransactionHash>()
+const broadcastHashes = new WeakMap<Method.AnyClient, TransactionHash>()
 
 export type AttemptOutcome = {
   challenges?: readonly Challenge.Challenge[] | undefined
@@ -93,6 +94,30 @@ export function getTransactionHash(
     return transactionHashes.get(method)?.(credential)
   } catch {
     // Reconciliation metadata must never mask the payment outcome itself.
+    return undefined
+  }
+}
+
+/**
+ * Registers how to read the hash of a payment the client broadcast itself before sending the
+ * credential (a push payment), without changing the public method shape.
+ */
+export function registerBroadcastHash<const method extends Method.AnyClient>(
+  method: method,
+  derive: TransactionHash,
+): method {
+  broadcastHashes.set(method, derive)
+  return method
+}
+
+/**
+ * Returns the hash of the payment the client already broadcast for `credential`, if any: its
+ * funds moved whatever the server answers, so paying a new Challenge for it would pay twice.
+ */
+export function getBroadcastHash(method: Method.AnyClient, credential: string): string | undefined {
+  try {
+    return broadcastHashes.get(method)?.(credential)
+  } catch {
     return undefined
   }
 }

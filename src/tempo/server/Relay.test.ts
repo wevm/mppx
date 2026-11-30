@@ -113,7 +113,7 @@ describe('relay boundary', () => {
         testnet: true,
         zoneCredentialGraceMs: 60_000,
       }),
-    ).toThrow('`zoneCredentialGraceMs` is not supported with `relay`.')
+    ).toThrow('`credentialGraceMs` is not supported with `relay`.')
   })
 
   test('sends the complete credential to the configured validation endpoint', async () => {
