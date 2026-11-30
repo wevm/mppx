@@ -1,5 +1,11 @@
 # mppx
 
+## 0.22.3
+
+### Patch Changes
+
+- 955c4c1: Tempo charge hash verification now hashes the challenge binding once per verification instead of once per matched memo.
+
 ## 0.22.2
 
 ### Patch Changes
