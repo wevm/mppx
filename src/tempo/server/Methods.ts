@@ -88,12 +88,13 @@ export function tempo<const parameters extends tempo.Parameters>(
   }
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = Currencies.resolve(parameters ?? {})
-  const sponsorBudget = sharedSponsorBudget(parameters)
+  const store = sharedStore(parameters)
+  const sponsorBudget = sharedSponsorBudget({ ...parameters, store })
   const sessions = sessionOffers(
     parameters as NoExtraKeys<parameters, CurrencyParameters<session_.Parameters>> | undefined,
   )
   function createMethods(currency: typeof first, index: number) {
-    const configured = { ...shared, ...currency, sponsorBudget } as unknown as Omit<
+    const configured = { ...shared, ...currency, sponsorBudget, store } as unknown as Omit<
       parameters,
       'currency' | 'currencies' | 'decimals' | 'chainId'
     > &
@@ -198,6 +199,14 @@ function resolveCurrencies(parameters: {
   })
 }
 
+/**
+ * Shares one charge store across sibling offers, so a credential is accepted once across them.
+ * A relay finalizes credentials itself, so it needs no shared local store.
+ */
+function sharedStore(parameters: Pick<charge_.Parameters, 'relay' | 'store'> = {}) {
+  return parameters.store ?? (parameters.relay ? undefined : fallbackStore('tempo.charge'))
+}
+
 /** Shares sponsor exposure across sibling offers without changing replay-store policy. */
 function sharedSponsorBudget(
   parameters: Pick<charge_.Parameters, 'relay' | 'store' | 'sponsorBudget'> = {},
@@ -205,11 +214,7 @@ function sharedSponsorBudget(
   if (parameters.sponsorBudget === false) return false
   return {
     ...parameters.sponsorBudget,
-    // A relay finalizes credentials itself, so it needs no shared local store.
-    store:
-      parameters.sponsorBudget?.store ??
-      parameters.store ??
-      (parameters.relay ? Store.memory() : fallbackStore('tempo.charge')),
+    store: parameters.sponsorBudget?.store ?? parameters.store ?? Store.memory(),
   }
 }
 
@@ -219,9 +224,10 @@ function chargeOffers<const parameters extends CurrencyParameters<charge_.Parame
 ) {
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = resolveCurrencies(parameters ?? {})
-  const sponsorBudget = sharedSponsorBudget(parameters)
+  const store = sharedStore(parameters)
+  const sponsorBudget = sharedSponsorBudget({ ...parameters, store })
   function create(currency: typeof first) {
-    const configured = { ...shared, ...currency, sponsorBudget } as unknown as Omit<
+    const configured = { ...shared, ...currency, sponsorBudget, store } as unknown as Omit<
       parameters,
       'currencies' | 'currency' | 'decimals' | 'chainId'
     > &

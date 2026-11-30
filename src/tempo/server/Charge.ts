@@ -870,6 +870,8 @@ export function charge<const parameters extends charge.Parameters>(
 
         case 'proof': {
           if (!(await tryClaimProof(store, challenge.id, replayExpires))) {
+            // A claim also fails when the Challenge expired since the check above.
+            Expires.assert(expires, challenge.id)
             throw new CredentialReplayedError({
               reason: 'Proof credential has already been used',
             })
