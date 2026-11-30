@@ -5676,109 +5676,118 @@ describe('onSessionSettlement', () => {
     })
   })
 
-  test('delta reflects incremental close when channel has prior on-chain settlement', async () => {
-    const events: { trigger: string; amount: bigint; delta: bigint }[] = []
-    const openPayload = await createOpenPayload()
-    const priorSettled = 50n
-    const closedAmount = 100n
-    const refundedAmount = 900n
-    const rawStore = Store.memory()
+  test.each([
+    { priorSettled: 50n, spent: 100n },
+    { priorSettled: 100n, spent: 0n },
+  ])(
+    'close captures no more than max(spent=$spent, settled=$priorSettled)',
+    async ({ priorSettled, spent }) => {
+      const events: { trigger: string; amount: bigint; delta: bigint }[] = []
+      const openPayload = await createOpenPayload()
+      const closedAmount = 100n
+      const refundedAmount = 900n
+      const rawStore = Store.memory()
 
-    const closeClient = createClient({
-      account: payer,
-      chain: testChain,
-      transport: custom(
-        {
-          async request(args) {
-            if (args.method === 'eth_chainId') return `0x${chainId.toString(16)}`
-            if (args.method === 'eth_getTransactionCount') return '0x0'
-            if (args.method === 'eth_estimateGas') return '0x5208'
-            if (args.method === 'eth_maxPriorityFeePerGas') return '0x1'
-            if (args.method === 'eth_getBlockByNumber') return { baseFeePerGas: '0x1' }
-            if (args.method === 'eth_sendRawTransaction') return `0x${'dd'.repeat(32)}`
-            if (args.method === 'eth_sendTransaction') return `0x${'dd'.repeat(32)}`
-            if (args.method === 'eth_getTransactionReceipt')
-              return transactionReceipt([
-                closedLog(openPayload.channelId, closedAmount, refundedAmount),
-              ])
-            if (args.method === 'eth_call') {
-              return encodeFunctionResult({
-                abi: escrowAbi,
-                functionName: 'getChannelState',
-                result: { settled: priorSettled, deposit: 1_000n, closeRequestedAt: 0 },
-              })
-            }
-            throw new Error(`unexpected rpc request: ${args.method}`)
+      const closeClient = createClient({
+        account: payer,
+        chain: testChain,
+        transport: custom(
+          {
+            async request(args) {
+              if (args.method === 'eth_chainId') return `0x${chainId.toString(16)}`
+              if (args.method === 'eth_getTransactionCount') return '0x0'
+              if (args.method === 'eth_estimateGas') return '0x5208'
+              if (args.method === 'eth_maxPriorityFeePerGas') return '0x1'
+              if (args.method === 'eth_getBlockByNumber') return { baseFeePerGas: '0x1' }
+              if (args.method === 'eth_sendRawTransaction') return `0x${'dd'.repeat(32)}`
+              if (args.method === 'eth_sendTransaction') return `0x${'dd'.repeat(32)}`
+              if (args.method === 'eth_getTransactionReceipt')
+                return transactionReceipt([
+                  closedLog(openPayload.channelId, closedAmount, refundedAmount),
+                ])
+              if (args.method === 'eth_call') {
+                return encodeFunctionResult({
+                  abi: escrowAbi,
+                  functionName: 'getChannelState',
+                  result: { settled: priorSettled, deposit: 1_000n, closeRequestedAt: 0 },
+                })
+              }
+              throw new Error(`unexpected rpc request: ${args.method}`)
+            },
           },
+          { retryCount: 0 },
+        ),
+      })
+
+      const method = session({
+        amount: '1',
+        chainId,
+        currency: token,
+        decimals: 0,
+        recipient: payee,
+        store: rawStore,
+        unitType: 'request',
+        getClient: () => closeClient,
+        onSessionSettlement: (ctx) => {
+          events.push({ trigger: ctx.trigger, amount: ctx.amount, delta: ctx.delta })
         },
-        { retryCount: 0 },
-      ),
-    })
+      })
 
-    const method = session({
-      amount: '1',
-      chainId,
-      currency: token,
-      decimals: 0,
-      recipient: payee,
-      store: rawStore,
-      unitType: 'request',
-      getClient: () => closeClient,
-      onSessionSettlement: (ctx) => {
-        events.push({ trigger: ctx.trigger, amount: ctx.amount, delta: ctx.delta })
-      },
-    })
-
-    await persistPrecompileChannel(channelStore(rawStore), openPayload, {
-      payee: payer.address,
-      spent: 100n,
-      settledOnChain: priorSettled,
-      highestVoucherAmount: 100n,
-      highestVoucher: {
-        channelId: openPayload.channelId,
-        cumulativeAmount: 100n,
-        signature: '0x1234',
-      },
-    })
-
-    const signature = await Voucher.signVoucher(
-      createSigningClient(),
-      payer,
-      { channelId: openPayload.channelId, cumulativeAmount: 100n },
-      tip20ChannelEscrow,
-      chainId,
-    )
-    const closeSignature = await Voucher.signCloseAuthorization(
-      createSigningClient(),
-      payer,
-      { channelId: openPayload.channelId, cumulativeAmount: 100n },
-      tip20ChannelEscrow,
-      chainId,
-    )
-
-    await method.verify({
-      credential: {
-        challenge: makeChallenge(openPayload.channelId),
-        payload: {
-          action: 'close',
+      await persistPrecompileChannel(channelStore(rawStore), openPayload, {
+        payee: payer.address,
+        spent,
+        settledOnChain: priorSettled,
+        highestVoucherAmount: 100n,
+        highestVoucher: {
           channelId: openPayload.channelId,
-          closeSignature,
-          descriptor: openPayload.descriptor,
-          cumulativeAmount: '100',
-          signature,
+          cumulativeAmount: 100n,
+          signature: '0x1234',
         },
-        source: sourceFor(),
-      },
-      request: verifyRequest(openPayload.channelId),
-    })
+      })
 
-    expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({
-      trigger: 'close',
-      amount: closedAmount,
-      delta: closedAmount - priorSettled,
-    })
-  })
+      const signature = await Voucher.signVoucher(
+        createSigningClient(),
+        payer,
+        { channelId: openPayload.channelId, cumulativeAmount: 100n },
+        tip20ChannelEscrow,
+        chainId,
+      )
+      const closeSignature = await Voucher.signCloseAuthorization(
+        createSigningClient(),
+        payer,
+        { channelId: openPayload.channelId, cumulativeAmount: 100n },
+        tip20ChannelEscrow,
+        chainId,
+      )
+
+      await method.verify({
+        credential: {
+          challenge: makeChallenge(openPayload.channelId),
+          payload: {
+            action: 'close',
+            channelId: openPayload.channelId,
+            closeSignature,
+            descriptor: openPayload.descriptor,
+            cumulativeAmount: '100',
+            signature,
+          },
+          source: sourceFor(),
+        },
+        request: verifyRequest(openPayload.channelId),
+      })
+
+      const closed = await channelStore(rawStore).getChannel(openPayload.channelId)
+      expect(closed?.finalized).toBe(true)
+      expect(closed?.spent).toBe(spent)
+      expect(closed?.settledOnChain).toBe(closedAmount)
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        trigger: 'close',
+        amount: closedAmount,
+        delta: closedAmount - priorSettled,
+      })
+    },
+  )
 
   test('isolates errors in onSessionSettlement handler', async () => {
     const store = Store.memory()
