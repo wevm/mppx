@@ -3347,6 +3347,22 @@ describe('compose', () => {
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
   })
 
+  test('rejects composed x402 offers with different digest settings', () => {
+    const mppx = Mppx.create({ methods: [x402Method], realm, secretKey })
+    expect(() =>
+      mppx.compose(
+        ['evm/charge', { amount: '0.01', digest: true }],
+        ['evm/charge', { amount: '0.02' }],
+      ),
+    ).toThrow('x402 offers in a composed route must use the same `digest` setting.')
+    expect(() =>
+      mppx.compose(
+        ['evm/charge', { amount: '0.01', digest: true }],
+        ['evm/charge', { amount: '0.02', digest: true }],
+      ),
+    ).not.toThrow()
+  })
+
   test.each(['canOffer', 'selectOffers'] as const)(
     'enforces %s before settling a self-issued x402 offer',
     async (policy) => {

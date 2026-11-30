@@ -3143,6 +3143,16 @@ function composeHandlers(
     throw new TypeError(
       'A composed route cannot pair offers with the same payment terms where only one has an identity payment check.',
     )
+  // Composed x402 offers share one PAYMENT-REQUIRED header, whose single `extensions.mppx` carries
+  // the body digest, so they must all bind the body or none of them.
+  const transportDigests = new Set(
+    handlers
+      .flatMap((handler) => getConfiguredOffers(handler as ConfiguredHandler))
+      .filter((offer) => offer._transport.matchCredential !== undefined)
+      .map((offer) => offer._digest === true),
+  )
+  if (transportDigests.size > 1)
+    throw new TypeError('x402 offers in a composed route must use the same `digest` setting.')
 
   const offerSelector = selectOffers
   const offerEntries = handlers.map((handler) => {
