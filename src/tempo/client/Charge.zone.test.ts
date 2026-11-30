@@ -1,9 +1,10 @@
-import { Challenge } from 'mppx'
+import { Challenge, Credential } from 'mppx'
 import { Budget, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, tempo } from 'mppx/server'
 import { createClient, custom, defineChain } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { tempoModerato } from 'viem/chains'
+import { tempo as tempoMainnet } from 'viem/tempo/chains'
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
@@ -176,6 +177,85 @@ describe('tempo.charge client zone selection', () => {
         expires ? { expires: new Date(Date.now() + expires).toISOString() } : {},
       )
       expect(method.canHandleChallenge!({ challenge: c, context })).toBe(false)
+    })
+
+    describe('without a chain ID', () => {
+      /** A client on Tempo mainnet, whose chain the Moderato Zone does not settle on. */
+      const mainnet = createClient({
+        chain: tempoMainnet,
+        transport: custom({
+          async request({ method }) {
+            throw new Error(`mainnet: ${method}`)
+          },
+        }),
+      })
+
+      async function chainlessChallenge() {
+        const c = await memoChallenge()
+        const { chainId: _, ...methodDetails } = c.request.methodDetails as Record<string, unknown>
+        return { ...c, request: { ...c.request, methodDetails } } as typeof c
+      }
+
+      test.each([
+        { name: 'kept when the client signs on the Zone chain', getClient: () => l1, kept: true },
+        {
+          name: 'skipped when the client signs on another chain',
+          getClient: () => mainnet,
+          kept: false,
+        },
+        { name: 'skipped on the default chain', getClient: undefined, kept: false },
+        {
+          name: 'skipped when only an asynchronous client knows the chain',
+          getClient: async () => l1,
+          kept: false,
+        },
+      ])('is $name', async ({ getClient, kept }) => {
+        const method = tempo_client.charge({
+          ...(getClient ? { getClient } : {}),
+          zone: { client: zoneClient(1_424_310_003) },
+        })
+        const c = await chainlessChallenge()
+        expect(method.canHandleChallenge!({ challenge: c })).toBe(kept)
+      })
+
+      test('fetch pays a later offer when the Zone settles on another chain', async () => {
+        const zoneOffer = { ...(await chainlessChallenge()), id: 'zone-offer' }
+        const transferOffer = { ...(await challenge({ supportedModes: ['push'] })), id: 'transfer' }
+        const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+          new Request(input, init).headers.has('Authorization')
+            ? new Response('OK')
+            : new Response(null, {
+                headers: {
+                  'WWW-Authenticate': [zoneOffer, transferOffer]
+                    .map(Challenge.serialize)
+                    .join(', '),
+                },
+                status: 402,
+              }),
+        )
+        const mppx = Mppx_client.create({
+          fetch: upstream as never,
+          methods: [
+            tempo_client.charge({
+              getClient: () => mainnet,
+              zone: { client: zoneClient(1_424_310_003) },
+            }),
+          ],
+          polyfill: false,
+        })
+        const selected: string[] = []
+        // Pay with a stand-in credential, so the test reads which offer was chosen without paying.
+        mppx.onChallengeReceived(({ challenge }) => {
+          selected.push(challenge.id)
+          return Credential.serialize({
+            challenge,
+            payload: { hash: `0x${'00'.repeat(32)}`, type: 'hash' },
+          })
+        })
+        const response = await mppx.fetch('https://api.example.com/resource')
+        expect(response.status).toBe(200)
+        expect(selected).toEqual(['transfer'])
+      })
     })
   })
 

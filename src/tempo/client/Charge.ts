@@ -128,11 +128,14 @@ export function charge(parameters: charge.Parameters = {}) {
     if (canPayByTransfer(request, explicitMode)) return true
     // Only an unpayable transfer parses the amount: a zero amount is paid with a signed proof.
     if (BigInt(request.amount) === 0n) return true
-    // The chain the client would sign on, when it is known before a client resolves it.
+    // The chain the client signs on, as `createCredential` resolves it.
     const chainId =
       request.methodDetails?.chainId ??
       parameters.expectedChainId ??
-      (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined)
+      (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined) ??
+      defaultChainId(parameters.getClient)
+    // A Zone settles on one parent chain, so it pays only when that chain is known here.
+    if (chainId === undefined) return false
     const zoneId = zonePath(parameters, request, chainId, explicitMode)
     if (zoneId === undefined) return false
     // A Zone pays by resuming an outstanding withdrawal or by one that settles before expiry.
@@ -693,6 +696,27 @@ function canPayByTransfer(request: ChargeRequest, explicitMode: Methods.ChargeMo
   if (explicitMode)
     return supportedModes.includes(explicitMode) && !(serverMemo && explicitMode === 'push')
   return !serverMemo || supportedModes.includes('pull')
+}
+
+/**
+ * The chain `createCredential` signs on when neither the challenge nor the client pins one: the
+ * default RPC's first chain, or the chain of the client `getClient` returns. `undefined` when
+ * only an asynchronous `getClient` could tell, or it fails.
+ */
+function defaultChainId(getClient: charge.Parameters['getClient']): number | undefined {
+  if (!getClient) return Number(Object.keys(defaults.rpcUrl)[0])
+  try {
+    const client = getClient({ chainId: undefined })
+    if (typeof (client as Partial<PromiseLike<unknown>>).then === 'function') {
+      // Only `createCredential` waits for the client, and reports its failure.
+      Promise.resolve(client).catch(() => {})
+      return undefined
+    }
+    // A client without a chain signs on the Tempo chain its serializers default to.
+    return (client as viem_Client).chain?.id ?? tempo_chain.id
+  } catch {
+    return undefined
+  }
 }
 
 /**
