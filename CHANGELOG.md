@@ -1,5 +1,26 @@
 # mppx
 
+## 0.22.3
+
+### Patch Changes
+
+- 955c4c1: Tempo charge hash verification now hashes the challenge binding once per verification instead of once per matched memo.
+
+## 0.22.2
+
+### Patch Changes
+
+- 1708661: Aligned Tempo charge push payments (hash credentials) with the spec. The server now rejects them when the signed challenge sets `methodDetails.memo`, requires the attribution memo on the primary transfer rather than on any transfer, and skips other challenges' transfers in a batched transaction instead of rejecting it. Split transfers prefer one carrying this challenge's attribution memo and never count another challenge's. A transfer counted without this challenge's attribution memo, such as a plain split, is accepted only when the transaction pays no other challenge. The client pays a challenge with a server memo in pull mode and refuses an explicit push for it.
+
+## 0.22.1
+
+### Patch Changes
+
+- d4a8c29: Added `headers` declarations to every identity extension's verifier, payment check and prover, so a proxy and the client's redirect stripping find each protocol's headers from the extension itself.
+- d20d140: Fixed macOS account storage passing the private key in `security` process arguments. The CLI now sends the keychain command on stdin through `security -i`.
+- e3a3dad: Stripped `Forwarded`, `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Via` from proxied requests, as `X-Forwarded-*` already is.
+- 364fe92: Added `headers` to identity verifiers and payment checks: a proxy strips the headers declared by the identity protocols its routes use.
+
 ## 0.22.0
 
 ### Minor Changes
