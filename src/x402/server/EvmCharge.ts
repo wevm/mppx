@@ -21,6 +21,7 @@ import * as x402_Facilitator from './Facilitator.js'
 
 const pendingX402Credential = Symbol('mppx.evm.pendingX402Credential')
 const x402Credential = Symbol('mppx.evm.x402Credential')
+const x402PaymentPayload = Symbol('mppx.evm.x402PaymentPayload')
 const mppxExtensionKey = 'mppx'
 const mppxRouteBindingSchema = {
   additionalProperties: false,
@@ -36,6 +37,12 @@ const mppxRouteBindingSchema = {
 }
 
 export type Options = {
+  /**
+   * x402 extensions to declare in every `PAYMENT-REQUIRED`, such as a Bazaar discovery
+   * declaration (`bazaar`). Clients echo them in the payment payload, which reaches the
+   * facilitator. They can't override the `mppx` route binding or `sign-in-with-x`.
+   */
+  extensions?: x402_Types.Extensions | undefined
   /**
    * Extra fields added to every x402 payment requirement's `extra`, for facilitators that read
    * their own keys there. They can't override `assetTransferMethod`, `name` or `version`.
@@ -88,6 +95,7 @@ export type RouteBindingMode = 'required' | 'resource'
 
 export type ResolvedOptions = {
   authorization: Types.AuthorizationConfig
+  extensions?: x402_Types.Extensions | undefined
   extra?: Record<string, unknown> | undefined
   facilitator?: x402_Types.Facilitator | undefined
   maxTimeoutSeconds: number
@@ -117,6 +125,7 @@ export function resolveOptions(parameters: {
 }): ResolvedOptions {
   return {
     authorization: parameters.authorization,
+    ...(parameters.options?.extensions ? { extensions: parameters.options.extensions } : {}),
     ...(parameters.options?.extra
       ? {
           // Normalize to the JSON the challenge carries, so credentials echoing it match exactly.
@@ -259,6 +268,7 @@ export function createPath(config: ResolvedOptions): Path {
             chainId: request.methodDetails.chainId,
           }),
         }),
+        paymentPayload,
       )
     },
 
@@ -275,6 +285,7 @@ export function createPath(config: ResolvedOptions): Path {
           error:
             options.error?.message ?? `${x402_Types.paymentSignatureHeader} header is required`,
           extensions: {
+            ...config.extensions,
             ...routeExtensions(options.challenge, options.input),
             ...(config.siwx
               ? {
@@ -359,11 +370,16 @@ export async function verifyWithFacilitator(
 
 function facilitatorPayment(
   parameters: ResolvedOptions,
-  { payload, request }: Parameters<SettleWithFacilitator>[0],
+  { credential, payload, request }: Parameters<SettleWithFacilitator>[0],
 ) {
   const paymentRequirements = toPaymentRequirements(request, parameters)
+  // Facilitators read the client's `extensions` and `resource` (Bazaar catalogs resources
+  // from them), so forward them as `@x402/core` servers do.
+  const { extensions, resource } =
+    (credential as { [x402PaymentPayload]?: x402_Types.PaymentPayload })[x402PaymentPayload] ?? {}
   const paymentPayload: x402_Types.PaymentPayload = {
     accepted: paymentRequirements,
+    ...(extensions ? { extensions } : {}),
     payload: {
       authorization: {
         from: payload.from,
@@ -375,6 +391,7 @@ function facilitatorPayment(
       },
       signature: payload.signature,
     },
+    ...(resource ? { resource } : {}),
     x402Version: 2,
   }
   return { paymentPayload, paymentRequirements }
@@ -531,10 +548,15 @@ function markPendingCredential<const credential extends Credential.Credential>(
 
 function markCredential<const credential extends Credential.Credential>(
   credential: credential,
+  paymentPayload: x402_Types.PaymentPayload,
 ): credential {
   Object.defineProperty(credential, x402Credential, {
     enumerable: true,
     value: true,
+  })
+  Object.defineProperty(credential, x402PaymentPayload, {
+    enumerable: true,
+    value: paymentPayload,
   })
   return credential
 }

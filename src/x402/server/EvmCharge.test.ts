@@ -754,3 +754,98 @@ describe('x402 evm charge rejections without a Challenge', () => {
     expect(reached).toEqual([])
   })
 })
+
+describe('x402 evm charge extensions', () => {
+  const url = 'https://example.com/paid-scoped'
+  const bazaar = {
+    info: { input: { method: 'GET', type: 'http' }, output: { type: 'json' } },
+    schema: { type: 'object' },
+  }
+
+  /** A facilitator that records the payment payloads it was asked to verify and settle. */
+  function createRecordingFacilitator() {
+    const payloads: { verify: PaymentPayload[]; settle: PaymentPayload[] } = {
+      settle: [],
+      verify: [],
+    }
+    return {
+      payloads,
+      facilitator: {
+        async verify(payload: PaymentPayload) {
+          payloads.verify.push(payload)
+          return { isValid: true }
+        },
+        async settle(payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) {
+          payloads.settle.push(payload)
+          return { network: requirements.network, success: true, transaction }
+        },
+      },
+    }
+  }
+
+  test('x402.extensions are declared beside the route binding and reach the facilitator', async () => {
+    const { facilitator, payloads } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          // A declared `mppx` extension can't replace the route binding.
+          x402: { extensions: { bazaar, mppx: bazaar }, facilitator },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25', scope: 'GET /paid-scoped' })
+
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    expect(challenge.extensions?.bazaar).toEqual(bazaar)
+    expect(challenge.extensions?.mppx?.info).toMatchObject({ method: 'GET' })
+
+    const extensions = routeBoundExtensions(challenge.extensions!)
+    const result = await route(
+      request(
+        url,
+        await routeBoundCredential({
+          accepted: challenge.accepts[0]!,
+          extensions,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    for (const payload of [payloads.verify[0], payloads.settle[0]]) {
+      expect(payload?.extensions).toEqual(extensions)
+      expect(payload?.resource).toEqual({ url })
+    }
+  })
+
+  test("the facilitator gets a third-party client's echoed extensions and resource", async () => {
+    const { facilitator, payloads } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+
+    const challenged = await route(request('https://example.com/paid'))
+    if (challenged.status !== 402) throw new Error()
+    const accepted = readChallenge(challenged.challenge).accepts[0]!
+    const resource = { description: 'A paid route.', url: 'https://example.com/paid' }
+    const result = await route(
+      request(
+        'https://example.com/paid',
+        await thirdPartyCredential({ accepted, extensions: { bazaar }, resource }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    for (const payload of [payloads.verify[0], payloads.settle[0]]) {
+      expect(payload?.extensions).toEqual({ bazaar })
+      expect(payload?.resource).toEqual(resource)
+    }
+  })
+})
