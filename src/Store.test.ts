@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 
 import { PGlite } from '@electric-sql/pglite'
-import { describe, expect, test, vi } from 'vp/test'
+import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as Store from './Store.js'
 
@@ -743,6 +743,75 @@ describe.each([
     expect(await store.get('k')).toBe('value')
     expect(await Store.tryClaim(store, 'n', Date.now() + 60_000)).toBe(true)
     expect(await Store.tryClaim(store, 'n', Date.now() + 60_000)).toBe(false)
+  })
+})
+
+describe('memory', () => {
+  /** A memory store and the entry count of the largest `Map` it holds. */
+  function memory() {
+    const maps: Map<unknown, unknown>[] = []
+    vi.stubGlobal(
+      'Map',
+      class extends Map<unknown, unknown> {
+        constructor(entries?: Iterable<readonly [unknown, unknown]> | null) {
+          super(entries)
+          maps.push(this)
+        }
+      },
+    )
+    try {
+      const store = Store.memory()
+      return { size: () => Math.max(0, ...maps.map((map) => map.size)), store }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+
+  /** Freezes `Date.now()` until the test ends and returns a function that moves it forward. */
+  function clock() {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    return (ms: number) => (now += ms)
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test('drops an expired claim when its key is read', async () => {
+    const advance = clock()
+    const { size, store } = memory()
+    expect(await Store.tryClaim(store, 'k', Date.now() + 1_000, 'owner')).toBe(true)
+    advance(1_000)
+    expect(await store.get('k')).toBeNull()
+    expect(size()).toBe(0)
+    expect(await Store.tryClaim(store, 'k', Date.now() + 1_000)).toBe(true)
+  })
+
+  test('sweeps expired claims as later writes land', async () => {
+    const advance = clock()
+    const { size, store } = memory()
+    for (let index = 0; index < 100; index++)
+      expect(await Store.tryClaim(store, `old:${index}`, Date.now() + 1_000)).toBe(true)
+    advance(1_000)
+    for (let index = 0; index < 100; index++)
+      expect(await Store.tryClaim(store, `new:${index}`, Date.now() + 60_000)).toBe(true)
+    expect(size()).toBe(100)
+    for (let index = 0; index < 100; index++)
+      expect(await Store.tryClaim(store, `new:${index}`, Date.now() + 60_000)).toBe(false)
+  })
+
+  test('keeps values that are not claims through the sweep', async () => {
+    const advance = clock()
+    const { store } = memory()
+    await store.put('value', { expires: Date.now() + 1_000 })
+    expect(await Store.tryClaim(store, 'replaced', Date.now() + 1_000)).toBe(true)
+    await store.put('replaced', 'value')
+    advance(1_000)
+    for (let index = 0; index < 20; index++)
+      await Store.tryClaim(store, `new:${index}`, Date.now() + 60_000)
+    expect(await store.get('value')).toEqual({ expires: expect.any(Number) })
+    expect(await store.get('replaced')).toBe('value')
   })
 })
 

@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 
 import * as Credential from '../Credential.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import * as Mppx from '../server/Mppx.js'
 import * as Store from '../Store.js'
 import * as Proxy from './Proxy.js'
@@ -497,6 +498,40 @@ describe('replay review fixes (cyclops)', () => {
     await (await proxy.fetch(paidRequest())).text()
     expect(onPayment).toHaveBeenCalledTimes(2)
   })
+
+  test.each([
+    { replay: true, recoverable: false },
+    { replay: false, recoverable: true },
+  ])(
+    'leaves payment recovery to its own replay (replay: $replay)',
+    async ({ replay, recoverable }) => {
+      const seen: boolean[] = []
+      const paid = createPaidHandler(() => {})
+      const proxy = Proxy.create({
+        fetch: async () => Response.json({ ok: true }),
+        ...(replay ? { replay: { authority: 'test', store: Store.memory() } } : {}),
+        services: [
+          Service.from('api', {
+            baseUrl: 'https://upstream.example',
+            routes: {
+              'GET /item': async (request) => {
+                seen.push(PaymentReplay.applies(request, { meta: { _mpp_nonce: 'nonce' } }))
+                return paid(request)
+              },
+            },
+          }),
+        ],
+      })
+
+      const response = await proxy.fetch(
+        new Request('https://proxy.example/api/item', {
+          headers: { Authorization: 'Payment credential-1' },
+        }),
+      )
+      expect(response.status).toBe(200)
+      expect(seen).toEqual([recoverable])
+    },
+  )
 })
 
 describe('replay retry headers', () => {

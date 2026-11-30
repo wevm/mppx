@@ -6,6 +6,7 @@ import * as IdentityClient from '../identity/Client.js'
 import * as IdentityHeaders from '../identity/Headers.js'
 import type * as Identity from '../identity/Types.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
+import { exactText } from '../internal/exactText.js'
 import type * as Method from '../Method.js'
 import type * as z from '../zod.js'
 import * as Fetch from './internal/Fetch.js'
@@ -844,8 +845,10 @@ async function replayBody(
   if (
     request.headers.has('mcp-method') ||
     (accept.includes('application/json') && accept.includes('text/event-stream'))
-  )
-    return request.clone().text()
+  ) {
+    const body = await request.clone().arrayBuffer()
+    return exactText(body) ?? body
+  }
   return request.clone().arrayBuffer()
 }
 
