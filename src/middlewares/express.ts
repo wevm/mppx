@@ -82,6 +82,20 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
       res.status(421).send('Misdirected Request')
       return
     }
+    // The core reads the body from `req.body`: without a body parser it would see none and bind
+    // nothing, so a route with `digest` fails instead of accepting any body.
+    if (
+      (options as { digest?: boolean | undefined }).digest &&
+      req.body === undefined &&
+      (Number(req.get('content-length')) > 0 || req.get('transfer-encoding') !== undefined)
+    ) {
+      next(
+        new TypeError(
+          'A route with `digest` needs the request body: parse it before this handler (for example with express.raw()).',
+        ),
+      )
+      return
+    }
     let rawRequest: Request
     try {
       rawRequest = ExpressAdapter.toRequest(req, protocol)

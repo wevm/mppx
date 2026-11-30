@@ -11,7 +11,9 @@ import * as IdentityRequirements from '../identity/internal/Requirements.js'
 import * as IdentityServer from '../identity/Server.js'
 import type * as Identity from '../identity/Types.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
+import * as BodyDigest_internal from '../internal/bodyDigest.js'
 import * as ChallengeMeta from '../internal/challengeMeta.js'
+import { constantTimeEqual } from '../internal/constantTimeEqual.js'
 import * as CredentialExpiry from '../internal/CredentialExpiry.js'
 import * as Env from '../internal/env.js'
 import * as Html from '../internal/html/config.js'
@@ -1397,7 +1399,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         )
       }
 
-      const bodyDigest = digest ? await computeBodyDigest(input) : undefined
+      // More than one Payment credential gets a 400 without a Challenge, so its body is not hashed.
+      const bodyDigest =
+        digest && !(credentialError instanceof Errors.MultipleCredentialsError)
+          ? await computeBodyDigest(input)
+          : undefined
       const routeChallenge = await resolveRouteChallenge({
         capturedRequest,
         challengeNonce,
@@ -1683,11 +1689,15 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       }
 
       // A body digest bound into the Challenge must match this request's body, and a route that
-      // binds the body accepts no Credential without one.
+      // binds the body accepts no Credential without one. A route that already hashed the body
+      // compares against that digest rather than hashing it again.
+      const submittedDigest = credential.challenge.digest
       if (
-        credential.challenge.digest !== undefined
-          ? !(await matchesBodyDigest(input, credential.challenge.digest))
-          : challenge.digest !== undefined
+        submittedDigest === undefined
+          ? bodyDigest !== undefined
+          : bodyDigest !== undefined
+            ? !constantTimeEqual(bodyDigest, BodyDigest_internal.normalize(submittedDigest))
+            : !(await matchesBodyDigest(input, submittedDigest))
       ) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -2348,13 +2358,26 @@ async function matchesBodyDigest(input: unknown, digest: string): Promise<boolea
   }
 }
 
+/** Body digests by request, so composed offers hash one request's body once. */
+const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
+
 /**
  * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
  * the body stays available to the route.
  */
 async function computeBodyDigest(input: unknown): Promise<string | undefined> {
   if (!(input instanceof globalThis.Request) || input.body === null) return undefined
-  return BodyDigest.compute(new Uint8Array(await input.clone().arrayBuffer()))
+  let digest = bodyDigests.get(input)
+  if (!digest) {
+    if (input.bodyUsed)
+      throw new TypeError('A route with `digest` needs a request body that has not been read.')
+    digest = input
+      .clone()
+      .arrayBuffer()
+      .then((body) => BodyDigest.compute(new Uint8Array(body)))
+    bodyDigests.set(input, digest)
+  }
+  return digest
 }
 
 function normalizeExpires(expires: z.DatetimeInput | undefined): string | undefined {
@@ -2854,6 +2877,8 @@ type ConfiguredHandler<transport extends Transport.AnyTransport = Transport.Http
     scope?: string | undefined
     _canonicalRequest: Record<string, unknown>
     _stableBinding?: Method.StableBindingFn<Method.Method> | undefined
+    /** Whether the route binds its Challenges to the request body. */
+    digest?: boolean | undefined
     /** Whether the route requires identity (request-stage verifiers or a payment check). */
     _identity?: boolean | undefined
     /** Headers the route's identity protocols send, which a proxy strips. */
@@ -3166,6 +3191,10 @@ function composeHandlers(
         const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
           try {
             if (internal.name !== credMethod || internal.intent !== credIntent) return false
+            // A Credential without a digest answers an offer that binds no body, so an offer that
+            // binds this request's body is left to a twin without a digest.
+            if (internal.digest && credential.challenge.digest === undefined && input.body !== null)
+              return false
             const mismatch = internal._stableBinding
               ? getConfiguredStableBindingMismatch(
                   getStableBinding(internal._canonicalRequest, internal._stableBinding),
@@ -3793,9 +3822,14 @@ export function toNodeListener(
   return async (req, res) => {
     let result: MethodFn.Response<any>
     try {
-      const request = Request.fromNodeListener(req, res, options)
-      await Request.waitForBody(request)
-      result = await handler(request)
+      const incoming = Request.fromNodeListener(req, res, options)
+      // Reads the body before the handler, to enforce its size limit, and hands the handler a
+      // readable copy (a route with `digest` hashes it).
+      const body = incoming.body
+        ? await new globalThis.Response(incoming.body).arrayBuffer().catch(() => undefined)
+        : undefined
+      await Request.waitForBody(incoming)
+      result = await handler(body ? new globalThis.Request(incoming, { body }) : incoming)
     } catch (error) {
       if (
         !(error instanceof Request.RequestBodyTooLargeError) &&

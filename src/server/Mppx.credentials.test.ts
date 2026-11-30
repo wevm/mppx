@@ -1,6 +1,7 @@
 import { BodyDigest, Challenge, Constants, Credential, Errors, Method, z } from 'mppx'
 import { Mppx } from 'mppx/server'
 import { expect, test, vi } from 'vp/test'
+import * as Http from '~test/Http.js'
 
 const secretKey = 'test-secret-key-test-secret-key-32'
 const realm = 'example.test'
@@ -266,6 +267,103 @@ test('a route without digest issues no digest', async () => {
     }),
   )
   expect(result.status).toBe(200)
+})
+
+test('a route with digest reads the body once for a paid request', async () => {
+  const { mppx, verify } = setup()
+  const handler = mppx.charge({ ...options, digest: true })
+  const body = JSON.stringify({ prompt: 'hello' })
+  const issued = await handler(new Request(url, { body, method: 'POST' }))
+  if (issued.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(issued.challenge)
+
+  const clone = vi.spyOn(Request.prototype, 'clone')
+  try {
+    const result = await handler(
+      new Request(url, {
+        body,
+        headers: { Authorization: authorization(challenge) },
+        method: 'POST',
+      }),
+    )
+    expect(result.status).toBe(200)
+    expect(clone).toHaveBeenCalledTimes(1)
+  } finally {
+    clone.mockRestore()
+  }
+  expect(verify).toHaveBeenCalledTimes(1)
+})
+
+test('a route with digest does not read the body of a request with more than one credential', async () => {
+  const { mppx, verify } = setup()
+  const handler = mppx.charge({ ...options, digest: true })
+  const challenge = await mppx.challenge.mock.charge(options)
+  const clone = vi.spyOn(Request.prototype, 'clone')
+  try {
+    const result = await handler(
+      new Request(url, {
+        body: '{"prompt":"hello"}',
+        headers: { Authorization: `${authorization(challenge)}, ${authorization(challenge)}` },
+        method: 'POST',
+      }),
+    )
+    if (result.status !== 402) throw new Error('expected a rejection')
+    expect(result.challenge.status).toBe(400)
+    expect(clone).not.toHaveBeenCalled()
+  } finally {
+    clone.mockRestore()
+  }
+  expect(verify).not.toHaveBeenCalled()
+})
+
+test('a composed credential without a digest reaches the offer that binds no body', async () => {
+  const { mppx, verify } = setup()
+  const handler = mppx.compose(
+    ['mock/charge', { ...options, digest: true }],
+    ['mock/charge', options],
+  )
+  const challenge = await mppx.challenge.mock.charge(options)
+  const result = await handler(
+    new Request(url, {
+      body: '{"prompt":"hello"}',
+      headers: { Authorization: authorization(challenge) },
+      method: 'POST',
+    }),
+  )
+  expect(result.status).toBe(200)
+  expect(verify).toHaveBeenCalledTimes(1)
+})
+
+test('Mppx.toNodeListener binds a route with digest to the request body', async () => {
+  const { mppx, verify } = setup()
+  const listener = Mppx.toNodeListener(mppx.charge({ ...options, digest: true }))
+  const server = await Http.createServer(async (req, res) => {
+    const result = await listener(req, res)
+    if (result.status === 402) return
+    res.end('OK')
+  })
+  try {
+    const body = JSON.stringify({ prompt: 'hello' })
+    const issued = await fetch(server.url, { body, method: 'POST' })
+    expect(issued.status).toBe(402)
+    const challenge = Challenge.fromResponse(issued)
+    expect(challenge.digest).toBe(BodyDigest.compute(body))
+
+    const send = (payload: string) =>
+      fetch(server.url, {
+        body: payload,
+        headers: { Authorization: authorization(challenge) },
+        method: 'POST',
+      })
+    expect((await send(JSON.stringify({ prompt: 'other' }))).status).toBe(402)
+    expect(verify).not.toHaveBeenCalled()
+    const paid = await send(body)
+    expect(paid.status).toBe(200)
+    expect(await paid.text()).toBe('OK')
+    expect(verify).toHaveBeenCalledTimes(1)
+  } finally {
+    server.close()
+  }
 })
 
 test('a replayed credential gets 402 invalid-challenge with a fresh challenge', async () => {
