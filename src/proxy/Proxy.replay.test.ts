@@ -515,7 +515,7 @@ describe('replay review fixes (cyclops)', () => {
             baseUrl: 'https://upstream.example',
             routes: {
               'GET /item': async (request) => {
-                seen.push(PaymentReplay.applies(request, {}))
+                seen.push(PaymentReplay.applies(request, { meta: { _mpp_nonce: 'nonce' } }))
                 return paid(request)
               },
             },

@@ -1,6 +1,7 @@
 import type * as Credential from '../Credential.js'
 import type * as Method from '../Method.js'
 import type * as Receipt from '../Receipt.js'
+import * as ChallengeMeta from './challengeMeta.js'
 
 /**
  * Returns the original Receipt when `credential` already settled a payment for the same request,
@@ -31,10 +32,20 @@ export function skip(request: Request): Request {
 /**
  * Whether the payment of a request may be recovered by sending its Credential again: only for an
  * HTTP `GET` or `HEAD`, or a request whose Challenge binds its body digest, so the Credential sent
- * again can only repeat the request it paid for.
+ * again can only repeat the request it paid for. The Challenge must also carry a per-issuance
+ * nonce: without one, every requester of the route gets the same Challenge, and a copy of the
+ * Credential could be presented by someone other than the payer.
  */
-export function applies(input: unknown, challenge: { digest?: string | undefined }): boolean {
+export function applies(
+  input: unknown,
+  challenge: {
+    digest?: string | undefined
+    meta?: Record<string, string> | undefined
+    opaque?: string | undefined
+  },
+): boolean {
   if (!(input instanceof globalThis.Request) || skipped.has(input)) return false
+  if (!ChallengeMeta.hasNonce(challenge)) return false
   return input.method === 'GET' || input.method === 'HEAD' || challenge.digest !== undefined
 }
 

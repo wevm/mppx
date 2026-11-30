@@ -73,6 +73,8 @@ function causedBy(error: unknown, expected: unknown): boolean {
 async function setup(parameters: {
   /** With a body, the Challenge binds its digest. */
   body?: string | undefined
+  /** Whether each Challenge carries a per-issuance nonce (default). */
+  challengeNonce?: boolean | undefined
   confirmationTimeoutMs?: number | undefined
   /** Whether the transfer carries this challenge's attribution memo (default) or a memo that binds nothing. */
   bound?: boolean | undefined
@@ -90,6 +92,7 @@ async function setup(parameters: {
   const {
     body,
     bound = true,
+    challengeNonce,
     confirmationTimeoutMs = 200,
     error = gateway,
     identity,
@@ -192,6 +195,7 @@ async function setup(parameters: {
   })
   const secretKey = 'test-secret-key-test-secret-key-32'
   const server = Mppx.create({
+    ...(challengeNonce === undefined ? {} : { challengeNonce }),
     realm: 'api.example.com',
     secretKey,
     methods: [
@@ -941,6 +945,142 @@ describe('a credential sent again after its payment settled', () => {
       toFake: ['Date'],
     })
     await expectExpiredResponse(await pay())
+  })
+
+  test('recovers it when the challenge expires while the credential is verified', async () => {
+    let expireDuringCheck = false
+    const { challenge, pay, sends } = await setup({
+      identity: {
+        requires: [],
+        verify: () => {
+          // The handler's own expiry check has passed; the method's check runs after this.
+          if (expireDuringCheck) vi.setSystemTime(Date.parse(challenge.expires!) + 1_000)
+          return { status: 'valid', value: true }
+        },
+      },
+      sponsored: false,
+    })
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const receipt = (await pay()).headers.get('Payment-Receipt')
+    expireDuringCheck = true
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
+    expect(sends()).toBe(1)
+  })
+
+  test('does not recover nor record it when challenges carry no nonce', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { pay, routeHandled, sends } = await setup({
+      challengeNonce: false,
+      sponsored: false,
+      store,
+    })
+    expect((await pay()).status).toBe(200)
+    // Every requester of the route gets this same Challenge, so a copy of the credential is
+    // not taken for the payer's own retry.
+    await expectReplayedResponse(await pay())
+    expect(settledKeys(put)).toEqual([])
+    expect(routeHandled).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+  })
+
+  test('keeps the record of each challenge one transaction paid', async () => {
+    const merchant = '0x2222222222222222222222222222222222222222'
+    const payer = '0x5555555555555555555555555555555555555555'
+    const currency = '0x20c0000000000000000000000000000000000001'
+    const hash = `0x${'cd'.repeat(32)}` as const
+    let memos: `0x${string}`[] = []
+    const client = createClient({
+      chain: tempoModerato,
+      transport: custom({
+        async request({ method }) {
+          if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+          if (method !== 'eth_getTransactionReceipt') throw new Error(`unexpected ${method}`)
+          return {
+            blockHash: hash,
+            blockNumber: '0x10',
+            contractAddress: null,
+            cumulativeGasUsed: '0x1',
+            effectiveGasPrice: '0x1',
+            from: payer,
+            gasUsed: '0x1',
+            logs: memos.map((memo, index) => ({
+              address: currency,
+              blockHash: hash,
+              blockNumber: '0x10',
+              data: encodeAbiParameters([{ type: 'uint256' }], [1_000_000n]),
+              logIndex: `0x${index.toString(16)}`,
+              removed: false,
+              topics: encodeEventTopics({
+                abi: Abis.tip20,
+                eventName: 'TransferWithMemo',
+                args: { from: payer, to: merchant, memo },
+              }),
+              transactionHash: hash,
+              transactionIndex: '0x0',
+            })),
+            logsBloom: `0x${'00'.repeat(256)}`,
+            status: '0x1',
+            to: currency,
+            transactionHash: hash,
+            transactionIndex: '0x0',
+            type: '0x76',
+          }
+        },
+      }),
+    })
+    const server = Mppx.create({
+      realm: 'api.example.com',
+      secretKey: 'test-secret-key-test-secret-key-32',
+      methods: [
+        tempo.charge({
+          account: merchant,
+          currency,
+          getClient: () => client,
+          store: Store.memory(),
+          testnet: true,
+        }),
+      ],
+    })
+    const route = server.charge({ amount: '1', decimals: 6 })
+    const issue = async () => {
+      const result = await route(new Request('https://example.com'))
+      if (result.status !== 402) throw new Error('Expected challenge')
+      return Challenge.fromResponse(result.challenge)
+    }
+    const pay = async (challenge: Challenge.Challenge) => {
+      const result = await route(
+        new Request('https://example.com', {
+          headers: {
+            Authorization: Credential.serialize(
+              Credential.from({ challenge, payload: { hash, type: 'hash' } }),
+            ),
+          },
+        }),
+      )
+      return result.status === 402 ? result.challenge : result.withReceipt(new Response('ok'))
+    }
+
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const first = await issue()
+    vi.setSystemTime(Date.now() + 2 * 60_000)
+    const second = await issue()
+    // One transaction pays both challenges.
+    memos = [first, second].map((challenge) =>
+      Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm }),
+    )
+    vi.setSystemTime(Date.parse(first.expires!) - 1_000)
+    const receipt = (await pay(first)).headers.get('Payment-Receipt')
+    expect(receipt).toBeTruthy()
+    // After the first challenge expired, the same transaction pays the second.
+    vi.setSystemTime(Date.parse(first.expires!) + 1_000)
+    expect((await pay(second)).status).toBe(200)
+    // The first credential's retry still recovers its own receipt.
+    const retry = await pay(first)
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(receipt)
   })
 
   test('answers a duplicate of a payment still settling with the replay error at once', async () => {

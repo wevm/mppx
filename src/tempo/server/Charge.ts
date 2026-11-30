@@ -2018,12 +2018,20 @@ type SettledMarker = {
   type: 'mppx:settled'
 }
 
-/** Store key of the payment a Credential settled: one per payload and source. */
+/**
+ * Store key of the payment a Credential settled: one per Challenge, payload and source, so one
+ * transaction paying several Challenges keeps a record for each.
+ */
 function getSettledStoreKey(credential: {
+  challenge: { id: string }
   payload: unknown
   source?: string | undefined
 }): `mppx:charge:${string}` {
-  const id = Json.stringify([credential.payload, credential.source ?? null])
+  const id = Json.stringify([
+    credential.challenge.id,
+    credential.payload,
+    credential.source ?? null,
+  ])
   return `mppx:charge:settled:${Hash.sha256(Hex.fromString(id))}`
 }
 

@@ -1835,8 +1835,12 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         } as never)
       } catch (e) {
         // A duplicate of a Credential whose payment already settled for this request gets that
-        // payment's Receipt once instead of the replay error.
-        if (recoverable && e instanceof Errors.CredentialReplayedError) {
+        // payment's Receipt once instead of the replay error, or the expiry error when its
+        // Challenge expired while it was being verified.
+        if (
+          recoverable &&
+          (e instanceof Errors.CredentialReplayedError || e instanceof Errors.PaymentExpiredError)
+        ) {
           const settled = await PaymentReplay.recover(method, {
             capturedRequest,
             credential,
