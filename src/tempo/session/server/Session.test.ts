@@ -2818,26 +2818,24 @@ describe('precompile server session unit guardrails', () => {
       }).session({ amount: '1', decimals: 0, unitType: 'request' })
     }
 
-    test.each([undefined, false, true])(
-      'SSE request-priced POST charges before the handler (chargeOnAcceptance=%s)',
-      async (chargeOnAcceptance) => {
+    test.each(
+      [undefined, false, true].flatMap((chargeOnAcceptance) =>
+        [1n, 5n].map((amount) => ({ chargeOnAcceptance, amount })),
+      ),
+    )(
+      'SSE request-priced POST rejects replay with $amount voucher (chargeOnAcceptance=$chargeOnAcceptance)',
+      async ({ chargeOnAcceptance, amount }) => {
         const rawStore = Store.memory()
         const store = channelStore(rawStore)
-        const openPayload = await createOpenPayload({ initialAmount: 1n })
+        const openPayload = await createOpenPayload({ initialAmount: 0n })
         const voucher = await ClientOps.createVoucherPayload(
           createSigningClient(),
           payer,
           openPayload.descriptor,
-          Types.uint96(1n),
+          Types.uint96(amount),
           chainId,
         )
         await persistPrecompileChannel(store, openPayload, {
-          highestVoucherAmount: 1n,
-          highestVoucher: {
-            channelId: openPayload.channelId,
-            cumulativeAmount: 1n,
-            signature: voucher.signature,
-          },
           spent: 0n,
           units: 0,
         })
