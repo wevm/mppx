@@ -190,6 +190,34 @@ describe('content-digest', () => {
     expect(await verifier().verify(signed)).toEqual({ reason, status: 'invalid' })
   })
 
+  test('refuses a used nonce without reading the body', async () => {
+    const { prover, verifier } = await setup({ components: ['content-digest'] })
+    const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())
+    const verify = verifier()
+    expect((await verify.verify(signed.clone())).status).toBe('valid')
+    let read = false
+    const replay = new Request(signed.url, {
+      body: new ReadableStream(
+        {
+          pull(controller) {
+            read = true
+            controller.enqueue(new TextEncoder().encode('swapped'))
+            controller.close()
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      duplex: 'half',
+      headers: signed.headers,
+      method: 'POST',
+    } as RequestInit)
+    expect(await verify.verify(replay)).toEqual({
+      reason: 'The signature nonce has already been used.',
+      status: 'invalid',
+    })
+    expect(read).toBe(false)
+  })
+
   test('rejects a request whose body was already read', async () => {
     const { prover, verifier } = await setup({ components: ['content-digest'] })
     const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())

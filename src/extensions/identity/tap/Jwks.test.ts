@@ -213,6 +213,45 @@ describe('accepts a key', () => {
   })
 })
 
+describe('fails a fetch', () => {
+  test('whose body is larger than 64 KiB', async () => {
+    const keys = await generate({ name: 'Ed25519' })
+    const set = { keys: [await jwkOf(keys)], padding: 'x'.repeat(64 * 1_024) }
+    const stream = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(set)))
+            controller.close()
+          },
+        }),
+      )
+    for (const response of [Response.json(set), stream()]) {
+      const resolve = Tap.Jwks.resolver({ fetch: server(response), url })
+      await expect(
+        resolve({ algorithm: 'ed25519', keyId: 'agent', request: new Request(url) }),
+      ).rejects.toThrow('JWKS response is larger than 65536 bytes.')
+    }
+  })
+
+  test('whose set holds more than 64 keys', async () => {
+    const keys = await generate({ name: 'Ed25519' })
+    const jwk = await jwkOf(keys)
+    const others = Array.from({ length: 64 }, (_, i) => ({ ...jwk, kid: `other-${i}` }))
+    const resolve = Tap.Jwks.resolver({ fetch: server({ keys: [...others, jwk] }), url })
+    await expect(
+      resolve({ algorithm: 'ed25519', keyId: 'agent', request: new Request(url) }),
+    ).rejects.toThrow('JWKS response has more than 64 keys.')
+    const resolve64 = Tap.Jwks.resolver({
+      fetch: server({ keys: [...others.slice(1), jwk] }),
+      url,
+    })
+    expect(
+      await resolve64({ algorithm: 'ed25519', keyId: 'agent', request: new Request(url) }),
+    ).toBeDefined()
+  })
+})
+
 test('answers a key that does not import with undefined', async () => {
   const resolve = Tap.Jwks.resolver({
     fetch: server({ keys: [{ crv: 'Ed25519', kid: 'agent', kty: 'OKP', x: 'not-a-key' }] }),

@@ -267,6 +267,15 @@ export async function verify(
         status: 'invalid',
         reason: 'The signature must cover the whole Content-Digest field.',
       }
+    // A nonce already used is refused before the body is buffered and hashed.
+    try {
+      if (
+        await isNonceClaimed(options.nonceStore, options.nonceNamespace, options.nonceScope, input)
+      )
+        return { status: 'invalid', reason: 'The signature nonce has already been used.' }
+    } catch {
+      return { status: 'unverified', reason: 'Replay protection is unavailable.' }
+    }
     const reason = await checkContentDigest(request)
     if (reason) return { status: 'invalid', reason }
   }
@@ -306,11 +315,43 @@ async function claimNonce(
   input: SignatureInput,
   expires: number,
 ): Promise<boolean> {
+  for (const key of nonceKeys(namespace, scope, input))
+    if (!(await Store.tryClaim(store, key, expires))) return false
+  return true
+}
+
+/** The store keys a nonce claims, in the order they are claimed. */
+function nonceKeys(
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+): string[] {
   const perKey = `${namespace}:${input.keyId}:${input.nonce}`
-  if (scope !== 'namespace') return Store.tryClaim(store, perKey, expires)
-  const shared = `${namespace}:${encodeURIComponent(input.nonce)}`
-  if (!(await Store.tryClaim(store, shared, expires))) return false
-  return Store.tryClaim(store, perKey, expires)
+  if (scope !== 'namespace') return [perKey]
+  return [`${namespace}:${encodeURIComponent(input.nonce)}`, perKey]
+}
+
+/**
+ * Whether a nonce is already claimed, read without claiming it. Only an early exit: the claim in
+ * {@link claimNonce} still decides. A store whose claims `get` cannot read reports `false`.
+ */
+async function isNonceClaimed(
+  store: Store.AtomicStore,
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+): Promise<boolean> {
+  for (const key of nonceKeys(namespace, scope, input)) {
+    const current = (await store.get(key)) as { expires?: unknown; type?: unknown } | null
+    if (current === null) continue
+    // Mirrors Store.tryClaim: an expired replay marker is free; any other value is taken.
+    const expired =
+      current?.type === 'mppx:replay' &&
+      typeof current.expires === 'number' &&
+      current.expires <= Date.now()
+    if (!expired) return true
+  }
+  return false
 }
 
 function parse(

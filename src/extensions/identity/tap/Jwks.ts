@@ -37,6 +37,52 @@ const keyTypes = {
   }
 >
 
+/** Largest key set body read, in bytes. */
+const maxBytes = 64 * 1_024
+
+/** Most keys a key set may hold. */
+const maxKeys = 64
+
+/** The JWK members the resolver reads; the rest of each key is dropped. */
+const members = ['alg', 'crv', 'e', 'key_ops', 'kty', 'n', 'use', 'x', 'y'] as const
+
+function pick(jwk: Record<string, unknown>): Record<string, unknown> {
+  const picked: Record<string, unknown> = {}
+  for (const member of members) if (jwk[member] !== undefined) picked[member] = jwk[member]
+  return picked
+}
+
+/** Reads a response body as UTF-8 text, failing once it passes `limit` bytes. */
+async function readText(response: Response, limit: number): Promise<string> {
+  const tooLarge = () => new Error(`JWKS response is larger than ${limit} bytes.`)
+  const length = Number(response.headers.get('content-length'))
+  if (length > limit) {
+    void response.body?.cancel().catch(() => {})
+    throw tooLarge()
+  }
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      void reader.cancel().catch(() => {})
+      throw tooLarge()
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
+}
+
 /**
  * Creates a TAP key resolver that reads an agent provider's JSON Web Key Set (RFC 7517).
  *
@@ -45,7 +91,8 @@ const keyTypes = {
  * `alg`, `use` or `key_ops` it declares allows that algorithm and verification. An unknown key
  * ID refetches the set at most once every `refreshInterval` seconds, so requests cannot trigger a
  * fetch each. While the URL is unreachable, the last set fetched keeps verifying for up to
- * `maxStale` seconds after it was fetched; after that, verification fails closed.
+ * `maxStale` seconds after it was fetched; after that, verification fails closed. A set larger
+ * than 64 KiB or with more than 64 keys is a failed fetch.
  *
  * @example
  * ```ts
@@ -89,10 +136,14 @@ export function resolver(options: resolver.Options): KeyResolver {
         redirect: 'manual',
       }),
     )
-    if (!response.ok) throw new Error(`JWKS request failed with ${response.status}.`)
-    const body = (await response.json()) as { keys?: unknown } | null
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {})
+      throw new Error(`JWKS request failed with ${response.status}.`)
+    }
+    const body = JSON.parse(await readText(response, maxBytes)) as { keys?: unknown } | null
     // A body without a key list is a failed fetch, so it never replaces the last good set.
     if (!body || !Array.isArray(body.keys)) throw new Error('JWKS response has no keys list.')
+    if (body.keys.length > maxKeys) throw new Error(`JWKS response has more than ${maxKeys} keys.`)
     const keys = new Map<string, Record<string, unknown>>()
     for (const jwk of body.keys) {
       if (!jwk || typeof jwk !== 'object') continue
@@ -100,7 +151,7 @@ export function resolver(options: resolver.Options): KeyResolver {
       // A repeated kid is ambiguous, so neither key is trusted.
       if (typeof kid !== 'string') continue
       if (keys.has(kid)) keys.set(kid, {})
-      else keys.set(kid, jwk as Record<string, unknown>)
+      else keys.set(kid, pick(jwk as Record<string, unknown>))
     }
     good = { fetchedAt: startedAt, keys }
     return keys
@@ -138,14 +189,14 @@ export function resolver(options: resolver.Options): KeyResolver {
     if (key_ops !== undefined && !(Array.isArray(key_ops) && key_ops.includes('verify')))
       return undefined
     // Only the public members are imported, so a published private key is never used.
-    const members =
+    const publicMembers =
       kty === 'RSA'
         ? ['kty', 'n', 'e']
         : kty === 'EC'
           ? ['kty', 'crv', 'x', 'y']
           : ['kty', 'crv', 'x']
     const publicJwk = Object.fromEntries(
-      members.map((member) => [member, jwk[member]]),
+      publicMembers.map((member) => [member, jwk[member]]),
     ) as JsonWebKey
     try {
       return await crypto.subtle.importKey('jwk', publicJwk, type.importAs, true, ['verify'])
