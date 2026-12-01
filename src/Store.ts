@@ -16,7 +16,15 @@
  */
 import { Json } from 'ox'
 
-import { type Expiring, isExpiring, unwrap } from './internal/expiring.js'
+import {
+  escape,
+  type Expiring,
+  isExpiring,
+  never,
+  type OwnExpiryOptions,
+  ownExpiry,
+  unwrap,
+} from './internal/expiring.js'
 import type { MaybePromise } from './internal/types.js'
 
 export type StoreItemMap = Record<string, unknown>
@@ -81,7 +89,8 @@ export type ReplayMarker = {
  *   `psetex` when it has one, so the backend reclaims the value. {@link sql} writes the
  *   expiry to its `expires` column, so you can sweep expired rows with
  *   `DELETE FROM mppx_store WHERE expires <= <now in ms>`. {@link durableObject} keeps an expired
- *   value until the key is written again.
+ *   value until the key is written again. They store a value of that record's own shape
+ *   inside a record that never expires, so it reads back as written.
  */
 export type PutOptions = {
   /** Milliseconds until the value expires: a positive, finite number. Without it, the value never expires. */
@@ -216,10 +225,19 @@ function isReplayMarker(value: unknown): value is ReplayMarker {
   )
 }
 
-/** The value to store: an {@link Expiring} record when it expires at `expires`, else the value itself. */
-function wrap(value: unknown, expires: number | undefined): unknown {
-  if (expires === undefined) return value
-  return { expires, type: 'mppx:expiring', value } satisfies Expiring
+/**
+ * The value to store for a put with `options`, and when it expires (`undefined` for never): an
+ * {@link Expiring} record around it when it expires, unless the writer keeps its own expiry (see
+ * {@link ownExpiry}); otherwise the value, escaped when it has that record's shape.
+ */
+function toStored(
+  value: unknown,
+  options: PutOptions | undefined,
+): { expires: number | undefined; stored: unknown } {
+  const expires = expiresAt(options)
+  if (expires === undefined || (options as Partial<OwnExpiryOptions>)[ownExpiry] === true)
+    return { expires, stored: escape(value) }
+  return { expires, stored: { expires, type: 'mppx:expiring', value } satisfies Expiring }
 }
 
 /** When a value put with `options` expires, in Unix milliseconds, or `undefined` for never. */
@@ -522,7 +540,7 @@ function wrapJsonUpdate(
         const parsed = current == null ? null : (unwrap(Json.parse(current)) as never)
         const change = fn(parsed)
         if (change.op !== 'set') return change
-        return { ...change, value: Json.stringify(change.value) }
+        return { ...change, value: Json.stringify(escape(change.value)) }
       })
     },
   } satisfies AtomicActions
@@ -543,10 +561,10 @@ export function cloudflare(kv: cloudflare.Parameters, options?: cloudflare.Optio
         return unwrap(Json.parse(raw as string))
       },
       async put(key: string, value: unknown, options?: PutOptions) {
-        const expires = expiresAt(options)
-        if (expires === undefined) return kv.put(key, Json.stringify(value))
+        const { expires, stored } = toStored(value, options)
+        if (expires === undefined) return kv.put(key, Json.stringify(stored))
         // KV's own expiry is in whole seconds and at least 60: the record's expiry is exact.
-        await kv.put(key, Json.stringify(wrap(value, expires)), {
+        await kv.put(key, Json.stringify(stored), {
           expirationTtl: Math.max(60, Math.ceil(options!.ttlMs! / 1000)),
         })
       },
@@ -763,7 +781,7 @@ export function durableObject(
         return unwrap(native ? raw : Json.parse(raw as string))
       },
       async put(key: string, value: unknown, options?: PutOptions) {
-        const stored = wrap(value, expiresAt(options))
+        const { stored } = toStored(value, options)
         if (native) assertComparable(stored)
         await remote.put(key, native ? stored : Json.stringify(stored))
       },
@@ -781,10 +799,11 @@ export function durableObject(
             : (raw) => unwrap(Json.parse(raw as string)),
           encode: native
             ? (value) => {
-                assertComparable(value)
-                return value
+                const stored = escape(value)
+                assertComparable(stored)
+                return stored
               }
-            : (value) => Json.stringify(value),
+            : (value) => Json.stringify(escape(value)),
           fn,
           key,
           label: 'Durable Object store',
@@ -1434,7 +1453,8 @@ export function sql(driver: sql.Driver, options?: sql.Options): AtomicStore {
   /** The `expires` column for a serialized value: the expiry of a replay marker or an expiring value, else null. */
   const expiresOf = (raw: string) => {
     const value = Json.parse(raw)
-    return isReplayMarker(value) || isExpiring(value) ? value.expires : null
+    if (isReplayMarker(value)) return value.expires
+    return isExpiring(value) && value.expires !== never ? value.expires : null
   }
 
   /** Writes `value` (or deletes, for `null`) only if the key still holds `expected`. */
@@ -1467,10 +1487,11 @@ export function sql(driver: sql.Driver, options?: sql.Options): AtomicStore {
         return unwrap(Json.parse(raw))
       },
       async put(key: string, value: unknown, options?: PutOptions) {
-        const raw = Json.stringify(wrap(value, expiresAt(options)))
+        const { expires, stored } = toStored(value, options)
+        const raw = Json.stringify(stored)
         await query(
           `INSERT INTO ${table} (key, value, expires) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires = excluded.expires`,
-          [key, raw, expiresOf(raw)],
+          [key, raw, expires ?? expiresOf(raw)],
         )
       },
       async delete(key: string) {
@@ -1479,6 +1500,7 @@ export function sql(driver: sql.Driver, options?: sql.Options): AtomicStore {
       update<result>(key: string, fn: (current: unknown | null) => Change<unknown, result>) {
         return compareAndSwap({
           decode: (raw) => unwrap(Json.parse(raw)),
+          encode: (value) => Json.stringify(escape(value)),
           fn,
           key,
           label: 'SQL store',
@@ -1767,8 +1789,8 @@ export function redis(client: redis.Parameters, options?: redis.Options): Store 
         return unwrap(Json.parse(raw))
       },
       async put(key: string, value: unknown, options?: PutOptions) {
-        const expires = expiresAt(options)
-        const raw = Json.stringify(wrap(value, expires))
+        const { expires, stored } = toStored(value, options)
+        const raw = Json.stringify(stored)
         // One command sets the value and its expiry, so a concurrent write never takes on this
         // expiry; a plain `SET` clears any expiry an earlier write left.
         if (expires !== undefined && client.psetex)
@@ -1821,9 +1843,9 @@ export function upstash(redis: upstash.Parameters, options?: upstash.Options): S
         return unwrap(await redis.get(key)) as any
       },
       async put(key: string, value: unknown, options?: PutOptions) {
-        const expires = expiresAt(options)
-        if (expires === undefined) await redis.set(key, value)
-        else await redis.set(key, wrap(value, expires), { px: Math.ceil(options!.ttlMs!) })
+        const { expires, stored } = toStored(value, options)
+        if (expires === undefined) await redis.set(key, stored)
+        else await redis.set(key, stored, { px: Math.ceil(options!.ttlMs!) })
       },
       async delete(key: string) {
         await redis.del(key)
@@ -1831,7 +1853,10 @@ export function upstash(redis: upstash.Parameters, options?: upstash.Options): S
       ...(redis.update
         ? {
             update: ((key: string, fn: (current: unknown) => Change<unknown, unknown>) =>
-              redis.update!(key, (current) => fn(unwrap(current)))) as Update,
+              redis.update!(key, (current) => {
+                const change = fn(unwrap(current))
+                return change.op === 'set' ? { ...change, value: escape(change.value) } : change
+              })) as Update,
           }
         : {}),
     },
