@@ -1,4 +1,4 @@
-import { Elysia, type AfterHandler, type BodyHandler, type OptionalHandler } from 'elysia'
+import { Elysia, type AfterHandler, type OptionalHandler } from 'elysia'
 import { mapResponse as mapElysiaResponse } from 'elysia/adapter/web-standard/handler'
 
 import { generate, type GenerateConfig, type RouteConfig } from '../discovery/OpenApi.js'
@@ -11,7 +11,6 @@ export * from '../server/Methods.js'
 type ElysiaHook = OptionalHandler & {
   afterHandle: AfterHandler
   beforeHandle: OptionalHandler
-  parse?: BodyHandler
 }
 
 type PaymentResult = {
@@ -53,10 +52,11 @@ export namespace Mppx {
  *
  * Returns a 402 challenge if no valid credential is provided.
  *
- * mppx sees the raw request: its URL with the query and, on a route with `digest` or
- * `identity`, its unparsed body, even when the route reads `body`. Register the hooks with
- * `.guard()`: with only `beforeHandle`, Elysia may parse the body first, and a route that needs
- * the body then fails.
+ * Elysia parses the request body before `beforeHandle` runs, so mppx can no longer read it. On a
+ * route with `digest`, or an `identity` verifier that covers the body (`Content-Digest`), set
+ * the route's `parse: 'none'` and read the body from `request` in the handler (for example
+ * `await request.text()`). Elysia's dynamic mode (`aot: false`) parses the body regardless, and
+ * a `digest` route whose body Elysia parsed answers with a 500.
  *
  * @example
  * ```ts
@@ -78,34 +78,11 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
   options: intent extends (options: infer options) => any ? options : never,
 ): ElysiaHook {
   const pending = new WeakMap<Request, PendingPayment>()
-  /** The other half of a request `parse` split, by the half Elysia's context holds. */
-  const twins = new WeakMap<Request, Request>()
-  // Only routes that read the body get a parse hook: it makes Elysia parse every body.
-  const needsBody =
-    (options as { digest?: unknown }).digest === true ||
-    (options as { identity?: unknown }).identity !== undefined
-
-  // Elysia's parser consumes the body before `beforeHandle`. Split the request first and hand
-  // Elysia one copy: the AOT compiler parses the context's request and the dynamic handler the
-  // original, so whichever copy is unread afterwards holds the raw body.
-  const parse: BodyHandler = (context) => {
-    try {
-      const copy = context.request.clone()
-      twins.set(copy, context.request)
-      context.request = copy
-    } catch {
-      // A body another parse hook already read cannot be split.
-    }
-  }
 
   const runBeforeHandle = async (
-    context: Parameters<OptionalHandler>[0],
+    { request, route, set }: Parameters<OptionalHandler>[0],
     legacyRegistration: boolean,
   ) => {
-    const { route, set } = context
-    const twin = twins.get(context.request)
-    if (twin && isUnread(twin) && !isUnread(context.request)) context.request = twin
-    const { request } = context
     const scopedRequest =
       options.scope === undefined && Scope.read(options.meta) === undefined
         ? Scope.attach(
@@ -159,16 +136,7 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     return wrapped
   }
 
-  return Object.assign(legacyBeforeHandle, {
-    afterHandle,
-    beforeHandle,
-    ...(needsBody ? { parse } : {}),
-  })
-}
-
-/** Whether a request's body can still be read. */
-function isUnread(request: Request): boolean {
-  return !request.bodyUsed && !request.body?.locked
+  return Object.assign(legacyBeforeHandle, { afterHandle, beforeHandle })
 }
 
 function isAsyncIterableResponse(

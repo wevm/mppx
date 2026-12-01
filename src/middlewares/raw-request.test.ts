@@ -156,52 +156,37 @@ test('express: a parsed JSON body without raw bytes is serialized again', async 
   expect(Challenge.fromResponse(issued).digest).toBe(BodyDigest.compute('{"prompt":"hello"}'))
 })
 
+test("elysia: a guarded route with parse: 'none' verifies the raw body and query", async () => {
+  const { method, verify } = methods()
+  const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
+  const app = new Elysia().guard(mppx.charge({ ...routeOptions, identity: [verifier] }), (app) =>
+    app.post('/paid', async ({ request }) => JSON.parse(await request.text()), { parse: 'none' }),
+  )
+  await expectSignedFlow('http://localhost', verify, (input, init) =>
+    app.handle(new Request(input, init)),
+  )
+})
+
 test.each([true, false])(
-  'elysia (aot: %s): a route that reads body still verifies the raw body and query',
+  'elysia (aot: %s): a digest route that reads body is refused without a Challenge',
   async (aot) => {
     const { method, verify } = methods()
     const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
-    const app = new Elysia({ aot }).guard(
-      mppx.charge({ ...routeOptions, identity: [verifier] }),
-      (app) => app.post('/paid', ({ body }) => body as Record<string, unknown>),
+    const app = new Elysia({ aot }).guard(mppx.charge(routeOptions), (app) =>
+      app.post('/paid', ({ body }) => body as Record<string, unknown>),
     )
-    await expectSignedFlow(
-      'http://localhost',
-      verify,
-      (input, init) => app.handle(new Request(input, init)),
-      // Elysia's dynamic mode drops the body of a response that afterHandle replaces.
-      aot,
+    const response = await app.handle(
+      new Request(`http://localhost${path}`, {
+        body,
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      }),
     )
+    expect(response.status).toBe(500)
+    expect(response.headers.has('WWW-Authenticate')).toBe(false)
+    expect(verify).not.toHaveBeenCalled()
   },
 )
-
-test('elysia: a guarded route can still read the raw request itself', async () => {
-  const { method } = methods()
-  const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
-  const app = new Elysia().guard(mppx.charge(routeOptions), (app) =>
-    app.post('/paid', async ({ request }) => request.text()),
-  )
-  const issued = await app.handle(
-    new Request(`http://localhost${path}`, {
-      body,
-      headers: { 'content-type': 'application/json' },
-      method: 'POST',
-    }),
-  )
-  const challenge = Challenge.fromResponse(issued)
-  const paid = await app.handle(
-    new Request(`http://localhost${path}`, {
-      body,
-      headers: {
-        Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
-        'content-type': 'application/json',
-      },
-      method: 'POST',
-    }),
-  )
-  expect(paid.status).toBe(200)
-  expect(await paid.text()).toBe(body)
-})
 
 test('Mppx.toNodeListener: the handler gets the raw body and query', async () => {
   const { method, verify } = methods()
