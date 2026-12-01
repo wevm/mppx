@@ -75,6 +75,8 @@ jobs:
       group: ${{ github.workflow }}-${{ github.ref }}-publish
       cancel-in-progress: false
     needs: verify
+    # npm's trusted publisher for mppx accepts only jobs in this environment.
+    environment: npm
     permissions:
       contents: write
       id-token: write
@@ -118,6 +120,8 @@ jobs:
     name: Snapshot
     if: github.repository == 'wevm/mppx'
     needs: verify
+    # npm's trusted publisher for mppx accepts only jobs in this environment.
+    environment: npm
     permissions:
       contents: read
       id-token: write
