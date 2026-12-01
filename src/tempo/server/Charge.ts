@@ -35,6 +35,7 @@ import {
 import * as Expires from '../../Expires.js'
 import * as ChallengeMeta from '../../internal/challengeMeta.js'
 import * as CredentialExpiry from '../../internal/CredentialExpiry.js'
+import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
 import * as PaymentReplay from '../../internal/PaymentReplay.js'
 import type { LooseOmit, NoExtraKeys } from '../../internal/types.js'
@@ -2045,8 +2046,9 @@ async function isOwnBroadcast(
 /**
  * The Receipt of a settled payment, kept through its challenge's expiry plus the longest grace
  * any server grants, so that the same Credential sent again for the same request recovers it once.
- * It is deleted when that replay uses it or when it is read after it expired; a store with no
- * expiry of its own keeps one that is never read again.
+ * It is written with that expiry as its `ttlMs`, so the store reclaims it where it can, but in its
+ * own shape (see {@link Expiring.ownExpiry}), and is deleted when that replay uses it or when it
+ * is read after it expired.
  */
 type SettledMarker = {
   challengeId: string
@@ -2110,7 +2112,13 @@ async function saveSettled(
     request: getRequestDigest(capturedRequest),
     type: 'mppx:settled',
   }
-  await store.put(getSettledStoreKey(credential), value).catch(() => {})
+  const ttlMs = value.expires - Date.now()
+  // Past its expiry the record could never be used.
+  if (!(ttlMs > 0)) return
+  // The record keeps its own expiry, which every reader checks: the store sets only its backend's
+  // expiry and stores the record as is, so servers that predate `ttlMs` still read it.
+  const options: Expiring.OwnExpiryOptions = { [Expiring.ownExpiry]: true, ttlMs }
+  await store.put(getSettledStoreKey(credential), value, options).catch(() => {})
 }
 
 /**

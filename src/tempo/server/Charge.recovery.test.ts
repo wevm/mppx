@@ -952,6 +952,38 @@ describe('a credential sent again after its payment settled', () => {
     expect(await store.get(key)).toBeNull()
   })
 
+  test('writes the record to expire with its recovery window', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { pay } = await setup({ sponsored: false, store })
+    const before = Date.now()
+    expect((await pay()).status).toBe(200)
+    const after = Date.now()
+    const [key, value, options] = put.mock.calls.find(([key]) =>
+      String(key).startsWith('mppx:charge:settled:'),
+    )!
+    const { expires } = value as { expires: number }
+    expect(options!.ttlMs).toBeGreaterThanOrEqual(expires - after)
+    expect(options!.ttlMs).toBeLessThanOrEqual(expires - before)
+    // The store drops it at its expiry, without a later replay reading it.
+    vi.useFakeTimers({ now: expires, toFake: ['Date'] })
+    expect(await store.get(key)).toBeNull()
+  })
+
+  test('stores the record as is, so servers that read it before ttlMs still recover it', async () => {
+    const database = new DatabaseSync(':memory:')
+    const store = Store.sqlite(database)
+    const { pay } = await setup({ sponsored: false, store })
+    expect((await pay()).status).toBe(200)
+    const rows = database
+      .prepare("SELECT value, expires FROM mppx_store WHERE key LIKE 'mppx:charge:settled:%'")
+      .all() as { expires: number; value: string }[]
+    expect(rows).toHaveLength(1)
+    const record = JSON.parse(rows[0]!.value) as { expires: number; type: string }
+    expect(record.type).toBe('mppx:settled')
+    expect(rows[0]!.expires).toBeGreaterThanOrEqual(record.expires)
+  })
+
   test('does not recover it after the grace window', async () => {
     const { challenge, pay } = await setup({ sponsored: false })
     expect((await pay()).status).toBe(200)

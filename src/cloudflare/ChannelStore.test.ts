@@ -372,9 +372,26 @@ describe('ChannelStore', () => {
         await store.alarm()
       },
       write: (state: State) => store.storePut(channelId, state, 'native'),
+      /** Writes a raw stored record, as the store's client sends it. */
+      writeRecord: (record: unknown) => store.storePut(channelId, record, 'native'),
     }
   }
 
+  test('onWrite sees the value put with ttlMs, not its expiring record', async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] })
+    const channels = object()
+    const expires = Date.now() + 60_000
+    await channels.writeRecord({
+      expires,
+      type: 'mppx:expiring',
+      value: channel({ voucher: 2_000n }),
+    })
+    // A threshold's worth (10% of the deposit) is due at once, and the alarm reads through the record.
+    expect(channels.alarmIn()).toBeLessThanOrEqual(0)
+    await channels.fire()
+    expect(channels.sent).toEqual([{ channelId }])
+    vi.useRealTimers()
+  })
   test('retains scheduling and watchdog recovery for an oversized opening voucher', async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000 })
     const channels = object()

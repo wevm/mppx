@@ -1,6 +1,7 @@
 import { Json } from 'ox'
 import type { Hex } from 'viem'
 
+import { unwrap } from '../internal/expiring.js'
 import * as Store from '../Store.js'
 import {
   pendingCloseClockSkewSeconds,
@@ -109,8 +110,9 @@ export class ChannelStore extends Store.DurableObjectStore {
     let pending = (await this.storage.get(settlementKey)) as Pending | undefined
     if (!pending) return
     const raw = await this.storage.get(pending.key)
-    // The store writes JSON text, or native values with `encoding: 'native'`.
-    const state = typeof raw === 'string' ? Json.parse(raw) : (raw ?? null)
+    // The store writes JSON text, or native values with `encoding: 'native'`, and a value put
+    // with `ttlMs` as an expiring record around it.
+    const state = unwrap(typeof raw === 'string' ? Json.parse(raw) : (raw ?? null))
     const settlement = resolveSettlement(this.settlement())
     const due = isChannelState(state) ? settlementDue(state, settlement) : undefined
     if (!due) {
