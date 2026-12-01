@@ -9,6 +9,7 @@ import {
 import type { BareItem, Dictionary, InnerList, Item } from 'structured-headers'
 
 import type { MaybePromise } from '../../../internal/types.js'
+import * as RequestLine from '../../../server/internal/requestLine.js'
 import * as Store from '../../../Store.js'
 import { Algorithms, Headers as SignatureHeaders } from '../Constants.js'
 import type { KeyResolver, SignatureAlgorithm, SigningContext, SigningKey } from '../Types.js'
@@ -21,8 +22,26 @@ export const Constants = {
   components: {
     /** The target host and non-default port. */
     authority: '@authority',
-    /** The request URL path without its query string. */
+    /**
+     * The case-sensitive HTTP request method. Verified as received where a Node adapter
+     * (`Mppx.toNodeListener`, Express) passes it on; elsewhere as Fetch reports it, which
+     * uppercases the standard methods (`get` becomes `GET`).
+     */
+    method: '@method',
+    /**
+     * The request target's path without its query string. Verified as received where a Node
+     * adapter passes it on; elsewhere from the WHATWG-parsed request URL.
+     */
     path: '@path',
+    /**
+     * The query string, including the leading `?`, or `?` when absent. Verified as received where
+     * a Node adapter (`Mppx.toNodeListener`, Express) passes it on. Elsewhere it is read from the
+     * WHATWG-parsed request URL, which percent-encodes characters such as `'` (`?q='` becomes
+     * `?q=%27`) and keeps other escapes as sent.
+     */
+    query: '@query',
+    /** The lowercased request URL scheme without its trailing colon. */
+    scheme: '@scheme',
     /** The lowercased `Signature-Agent` request header. */
     signatureAgent: 'signature-agent',
     /** The signature's canonicalized covered-components and parameters. */
@@ -132,6 +151,10 @@ export async function sign(
     parameters,
     tag: options.tag,
   }
+  for (const component of input.components) {
+    const reason = unsupportedParameters(component)
+    if (reason) throw new Error(reason)
+  }
   if (!hasValidComponents(input.components))
     throw new Error('Covered components must be unique and must not include "@signature-params".')
   // Check the existing signatures first, so a request this refuses never reaches a remote signer.
@@ -148,6 +171,8 @@ export async function sign(
   inputs.set(input.label, toInnerList(input))
   // Serializing validates the label and parameters before the signer is called.
   const signatureInput = serializeDictionary(inputs)
+  // The components of the request this returns, as Fetch will send it: a request line a Node
+  // adapter received for the input is not what goes out.
   const bytes = encode(signatureBase(request, input))
   const signature = (await signer.sign(bytes)).buffer
   signatures.set(input.label, [signature, new Map()])
@@ -234,7 +259,7 @@ export async function verify(
       webCryptoAlgorithm(input.algorithm),
       key,
       toArrayBuffer(signature),
-      toArrayBuffer(encode(signatureBase(request, input))),
+      toArrayBuffer(encode(signatureBase(request, input, RequestLine.get(request)))),
     )
   } catch {
     valid = false
@@ -391,23 +416,60 @@ function webCryptoAlgorithm(
   return algorithmDescriptors[algorithm].webCryptoAlgorithm
 }
 
-function signatureBase(request: Request, input: SignatureInput): string {
+/**
+ * Builds the signature base. `line` is the request line a Node adapter received, read for
+ * `@method`, `@path` and `@query` in place of the Fetch-normalized values; only verification
+ * passes it.
+ */
+function signatureBase(
+  request: Request,
+  input: SignatureInput,
+  line?: ReturnType<typeof RequestLine.get>,
+): string {
   const lines = input.components.map(
-    (component) => `${serializeComponent(component)}: ${componentValue(request, component)}`,
+    (component) => `${serializeComponent(component)}: ${componentValue(request, component, line)}`,
   )
   lines.push(`"${Constants.components.signatureParams}": ${serializeInput(input)}`)
   return lines.join('\n')
 }
 
-function componentValue(request: Request, component: Component): string {
+/**
+ * Why a component's parameters are unsupported, if they are: derived components take none, and
+ * a field takes only `key`. {@link componentValue} refuses the same components when it reads them.
+ */
+function unsupportedParameters({ id, parameters }: Component): string | undefined {
+  if (!parameters?.size) return undefined
+  if (id.startsWith('@')) return `Unsupported parameters for "${id}".`
+  if (parameters.size !== 1 || typeof parameters.get('key') !== 'string')
+    return `Unsupported parameters for signed HTTP header "${id}".`
+  return undefined
+}
+
+function componentValue(
+  request: Request,
+  component: Component,
+  line: ReturnType<typeof RequestLine.get>,
+): string {
   const url = new URL(request.url)
+  if (component.id === Constants.components.method) {
+    if (component.parameters?.size) throw new Error('Unsupported parameters for "@method".')
+    return line?.method ?? request.method
+  }
   if (component.id === Constants.components.authority) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@authority".')
     return url.host
   }
   if (component.id === Constants.components.path) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@path".')
-    return url.pathname
+    return line?.path ?? url.pathname
+  }
+  if (component.id === Constants.components.query) {
+    if (component.parameters?.size) throw new Error('Unsupported parameters for "@query".')
+    return line?.query ?? (url.search || '?')
+  }
+  if (component.id === Constants.components.scheme) {
+    if (component.parameters?.size) throw new Error('Unsupported parameters for "@scheme".')
+    return url.protocol.slice(0, -1)
   }
   if (component.parameters?.size)
     return componentDictionaryValue(request, component.id, component.parameters)

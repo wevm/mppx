@@ -4,6 +4,7 @@ import { finished } from 'node:stream/promises'
 
 import type { Request as ExpressRequest, Response as ExpressResponse } from 'express'
 
+import * as RequestLine from '../../server/internal/requestLine.js'
 import * as NodeListener from '../../server/NodeListener.js'
 import * as NodeRequest from './node.js'
 
@@ -48,12 +49,14 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
     throw new InvalidRequestTargetError('Unsupported request target protocol')
   url.pathname = target.pathname
   url.search = target.search
-  return NodeRequest.toRequest({
+  const converted = NodeRequest.toRequest({
     body: rawBody(request) ?? request.body,
     headers: request.headers,
     method: request.method,
     url: url.href,
   })
+  // Signatures over the method and target cover them as received, before Fetch normalized them.
+  return RequestLine.attach(converted, { method: request.method, target: request.originalUrl })
 }
 
 /**

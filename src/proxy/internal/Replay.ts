@@ -1,6 +1,7 @@
 import { Base64, Bytes, Hash } from 'ox'
 
 import * as Credential from '../../Credential.js'
+import * as RequestLine from '../../server/internal/requestLine.js'
 import type * as Store from '../../Store.js'
 
 /** Options for replaying paid proxy deliveries. */
@@ -155,7 +156,7 @@ export function withBody(
 ): Request {
   const method = request.method.toUpperCase()
   const hasBody = method !== 'GET' && method !== 'HEAD'
-  return new globalThis.Request(request.url, {
+  const replayed = new globalThis.Request(request.url, {
     // An empty body stays absent, as on the original request: payment
     // transports tell management requests apart by a missing body.
     body: hasBody && body.byteLength > 0 ? (body as BodyInit) : null,
@@ -164,6 +165,8 @@ export function withBody(
     redirect: request.redirect,
     signal: signal ?? request.signal,
   })
+  // The same request line as received, for signatures over the method and target.
+  return RequestLine.copy(request, replayed)
 }
 
 /** What a request with a known credential should do. */
