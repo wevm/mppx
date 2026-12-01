@@ -22,7 +22,15 @@ export async function sendResponse(response: ExpressResponse, fetchResponse: Res
 
 export class InvalidRequestTargetError extends Error {}
 
-/** Converts an Express parsed request into the Fetch request consumed by mppx core. */
+/**
+ * Converts an Express parsed request into the Fetch request consumed by mppx core.
+ *
+ * The URL keeps the original request target (`req.originalUrl`), query included. The body is
+ * the request's raw bytes when the app keeps them: `req.rawBody` (set from a body parser's
+ * `verify` callback) or a `Buffer` or string body (`express.raw()`, `express.text()`).
+ * Otherwise a parsed JSON or form body is serialized again, which need not match the bytes the
+ * client sent.
+ */
 export function toRequest(request: ExpressRequest, protocol = request.protocol): Request {
   const url = new URL(`${protocol}://${request.get('host')}`)
   let target: URL
@@ -41,11 +49,20 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
   url.pathname = target.pathname
   url.search = target.search
   return NodeRequest.toRequest({
-    body: request.body,
+    body: rawBody(request) ?? request.body,
     headers: request.headers,
     method: request.method,
     url: url.href,
   })
+}
+
+/**
+ * Returns the raw body bytes a body parser kept on `req.rawBody`, as the
+ * `verify: (req, _res, buf) => { req.rawBody = buf }` pattern stores them.
+ */
+export function rawBody(request: ExpressRequest): Uint8Array | string | undefined {
+  const value = (request as ExpressRequest & { rawBody?: unknown }).rawBody
+  return typeof value === 'string' || value instanceof Uint8Array ? value : undefined
 }
 
 /**

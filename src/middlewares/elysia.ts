@@ -52,6 +52,12 @@ export namespace Mppx {
  *
  * Returns a 402 challenge if no valid credential is provided.
  *
+ * Elysia parses the request body before `beforeHandle` runs, so mppx can no longer read it. On a
+ * route with `digest`, or an `identity` verifier that covers the body (`Content-Digest`), set
+ * the route's `parse: 'none'` and read the body from `request` in the handler (for example
+ * `await request.text()`). Elysia's dynamic mode (`aot: false`) parses the body regardless, and
+ * a `digest` route whose body Elysia parsed answers with a 500.
+ *
  * @example
  * ```ts
  * import { Elysia } from 'elysia'
