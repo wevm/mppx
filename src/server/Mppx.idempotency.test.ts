@@ -1,8 +1,12 @@
 import { Hono } from 'hono'
 import { Challenge, Credential, Errors, Method, z } from 'mppx'
+import { evm as clientEvm, Mppx as ClientMppx } from 'mppx/client'
 import { payment } from 'mppx/hono'
-import { Mppx, Store } from 'mppx/server'
+import { evm, Mppx, Store, Transport } from 'mppx/server'
+import { Types } from 'mppx/x402'
+import { privateKeyToAccount } from 'viem/accounts'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
+import * as Http from '~test/Http.js'
 
 const secretKey = 'test-secret-key-test-secret-key-32'
 const realm = 'example.test'
@@ -12,7 +16,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function setup(idempotency: Partial<Mppx.IdempotencyOptions> | false = {}) {
+function setup(
+  idempotency: Partial<Mppx.IdempotencyOptions> | false = {},
+  parameters: { transport?: Transport.Http | undefined } = {},
+) {
   const verify = vi.fn(async () => ({
     method: 'mock',
     status: 'success' as const,
@@ -31,7 +38,12 @@ function setup(idempotency: Partial<Mppx.IdempotencyOptions> | false = {}) {
     { verify },
   )
   const store = Store.memory()
-  const mppx = Mppx.create({ methods: [method], realm, secretKey })
+  const mppx = Mppx.create({
+    methods: [method],
+    realm,
+    secretKey,
+    ...(parameters.transport ? { transport: parameters.transport } : {}),
+  })
   const handler = mppx.charge({
     ...options,
     ...(idempotency ? { idempotency: { store, ...idempotency } } : {}),
@@ -53,14 +65,15 @@ function request(
     challenge?: Challenge.Challenge | undefined
     key?: string | undefined
     token?: string | undefined
+    url?: string | undefined
   } = {},
 ) {
-  const { body, challenge, key, token = 'valid' } = parameters
+  const { body, challenge, key, token = 'valid', url = 'https://example.test/orders' } = parameters
   const headers = new Headers()
   if (challenge)
     headers.set('Authorization', Credential.serialize({ challenge, payload: { token } }))
   if (key) headers.set('Idempotency-Key', key)
-  return new Request('https://example.test/orders', {
+  return new Request(url, {
     body: body ?? null,
     headers,
     method: body === undefined ? 'GET' : 'POST',
@@ -129,14 +142,25 @@ describe('idempotency', () => {
     expect(runs()).toBe(1)
   })
 
-  test('rejects the key with another Credential with 422, without settling it', async () => {
+  test("scopes the key to the Credential, so another payer's key is neither blocked nor answered", async () => {
     const { mppx, serve, verify } = setup()
     const first = await mppx.challenge.mock.charge(options)
     const second = await mppx.challenge.mock.charge(options)
     await (await serve(request({ challenge: first, key: 'order-1' }))).text()
     const other = await serve(request({ challenge: second, key: 'order-1' }))
-    expect(other.status).toBe(422)
-    expect(verify).toHaveBeenCalledTimes(1)
+    expect(other.status).toBe(200)
+    expect(await other.json()).toEqual({ run: 2 })
+    expect(verify).toHaveBeenCalledTimes(2)
+  })
+
+  test("scopes the key to the route's URL", async () => {
+    const { mppx, serve } = setup()
+    const challenge = await mppx.challenge.mock.charge(options)
+    await (await serve(request({ challenge, key: 'order-1' }))).text()
+    const other = await serve(
+      request({ challenge, key: 'order-1', url: 'https://example.test/other' }),
+    )
+    expect(await other.json()).toEqual({ run: 2 })
   })
 
   test('answers a duplicate that arrives while the first is in progress with 409', async () => {
@@ -185,14 +209,211 @@ describe('idempotency', () => {
     expect(runs()).toBe(1)
   })
 
-  test('stores an empty response', async () => {
-    const { mppx, serve } = setup()
+  test('stores an empty response before returning it', async () => {
+    const { mppx, serve, store } = setup()
+    // A store whose writes land later, as a remote one does.
+    const put = store.put
+    store.put = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return put(...args)
+    }
     const challenge = await mppx.challenge.mock.charge(options)
-    await serve(request({ challenge, key: 'order-1' }), () => new Response(null, { status: 204 }))
-    await vi.waitFor(async () => {
-      const duplicate = await serve(request({ challenge, key: 'order-1' }))
-      expect(duplicate.status).toBe(204)
+    const first = await serve(
+      request({ challenge, key: 'order-1' }),
+      () => new Response(null, { status: 204 }),
+    )
+    expect(first.status).toBe(204)
+    const duplicate = await serve(request({ challenge, key: 'order-1' }))
+    expect(duplicate.status).toBe(204)
+    expect(duplicate.headers.get('Payment-Receipt')).toBe(first.headers.get('Payment-Receipt'))
+  })
+
+  test('writes a pending hold with a store expiry, so the store reclaims it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { handler, mppx, store } = setup({ ttl: 1_000 })
+    const put = vi.spyOn(store, 'put')
+    const challenge = await mppx.challenge.mock.charge(options)
+    // The handler never delivers a response, so the hold is never recorded.
+    expect((await handler(request({ challenge, key: 'order-1' }))).status).toBe(200)
+    expect(put).toHaveBeenCalledTimes(1)
+    const [key, value, putOptions] = put.mock.calls[0]!
+    expect(value).toMatchObject({ status: 'pending', type: 'mppx:idempotency' })
+    expect(putOptions?.ttlMs).toBeGreaterThan(0)
+    expect(putOptions?.ttlMs).toBeLessThanOrEqual(1_000)
+    expect(await store.get(key)).not.toBeNull()
+    vi.setSystemTime(Date.now() + 1_001)
+    expect(await store.get(key)).toBeNull()
+  })
+
+  test('answers a request body larger than maxRequestBodySize with 413 before settling', async () => {
+    const { mppx, serve, verify } = setup({ maxRequestBodySize: 4 })
+    const challenge = await mppx.challenge.mock.charge(options)
+    const declared = await serve(request({ body: '12345', challenge, key: 'order-1' }))
+    expect(declared.status).toBe(413)
+    expect(await declared.json()).toMatchObject({ status: 413, title: 'Request too large' })
+
+    // A streamed body declares no length, so the limit applies as it is read.
+    const streamed = new Request('https://example.test/orders', {
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('123'))
+          controller.enqueue(new TextEncoder().encode('45'))
+          controller.close()
+        },
+      }),
+      duplex: 'half',
+      headers: {
+        Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
+        'Idempotency-Key': 'order-1',
+      },
+      method: 'POST',
+    } as RequestInit)
+    expect((await serve(streamed)).status).toBe(413)
+    expect(verify).not.toHaveBeenCalled()
+
+    const small = await serve(request({ body: '1234', challenge, key: 'order-1' }))
+    expect(small.status).toBe(200)
+  })
+
+  test('does not read the body of a request whose Credential payload is invalid', async () => {
+    const { mppx, serve, verify } = setup()
+    const challenge = await mppx.challenge.mock.charge(options)
+    let pulled = false
+    const response = await serve(
+      new Request('https://example.test/orders', {
+        body: new ReadableStream(
+          {
+            pull(controller) {
+              pulled = true
+              controller.close()
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        duplex: 'half',
+        headers: {
+          Authorization: Credential.serialize({ challenge, payload: { other: 1 } }),
+          'Idempotency-Key': 'order-1',
+        },
+        method: 'POST',
+      } as RequestInit),
+    )
+    expect(response.status).toBe(402)
+    expect(pulled).toBe(false)
+    expect(verify).not.toHaveBeenCalled()
+  })
+
+  test('records the response of a transport that wraps receipts asynchronously', async () => {
+    const http = Transport.http()
+    const transport = {
+      ...http,
+      async respondReceipt(parameters: Parameters<typeof http.respondReceipt>[0]) {
+        return http.respondReceipt(parameters)
+      },
+    } as unknown as Transport.Http
+    const { mppx, runs, serve, verify } = setup({}, { transport })
+    const challenge = await mppx.challenge.mock.charge(options)
+    const first = await serve(request({ challenge, key: 'order-1' }))
+    expect(await first.json()).toEqual({ run: 1 })
+    const duplicate = await serve(request({ challenge, key: 'order-1' }))
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({ run: 1 })
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(runs()).toBe(1)
+  })
+
+  test('answers a duplicate behind toNodeListener with 409, not the headers-only placeholder', async () => {
+    const { mppx, verify } = setup(false)
+    const listener = Mppx.toNodeListener(
+      mppx.charge({ ...options, idempotency: { store: Store.memory() } }),
+    )
+    let runs = 0
+    const server = await Http.createServer(async (req, res) => {
+      const result = await listener(req, res)
+      if (result.status === 402) return
+      runs++
+      res.statusCode = 201
+      res.end('created')
     })
+    try {
+      const challenge = Challenge.fromResponse(await fetch(server.url))
+      const headers = {
+        Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
+        'Idempotency-Key': 'order-1',
+      }
+      const first = await fetch(server.url, { headers })
+      expect(first.status).toBe(201)
+      expect(await first.text()).toBe('created')
+      const duplicate = await fetch(server.url, { headers })
+      expect(duplicate.status).toBe(409)
+      expect(await duplicate.json()).toMatchObject({ title: 'Response not stored' })
+      expect(verify).toHaveBeenCalledTimes(1)
+      expect(runs).toBe(1)
+    } finally {
+      server.close()
+    }
+  })
+
+  test('answers a retried x402 Credential with the stored response', async () => {
+    const settlements: unknown[] = []
+    const method = evm.charge({
+      currency: evm.assets.base.USDC,
+      recipient: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+      x402: {
+        facilitator: {
+          verify: async () => ({ isValid: true }),
+          async settle(paymentPayload) {
+            settlements.push(paymentPayload)
+            return { success: true, transaction: `0x${'1'.repeat(64)}`, network: 'eip155:8453' }
+          },
+        },
+      },
+    })
+    const server = Mppx.create({ methods: [method], realm, secretKey })
+    const route = server.charge({ amount: '0.25', idempotency: { store: Store.memory() } })
+    const url = 'https://example.test/paid'
+    const offer = await route(new Request(url))
+    if (offer.status !== 402) throw new Error('expected a Challenge')
+    const client = ClientMppx.create({
+      methods: [
+        clientEvm.charge({
+          account: privateKeyToAccount(
+            '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          ),
+          currencies: [clientEvm.assets.base.USDC],
+          networks: [8453],
+        }),
+      ],
+      polyfill: false,
+    })
+    const prepared = await client.preparePayment(
+      new Response(null, {
+        headers: {
+          [Types.paymentRequiredHeader]: offer.challenge.headers.get(Types.paymentRequiredHeader)!,
+        },
+        status: 402,
+      }),
+    )
+    const signature = await prepared.createCredential()
+    let runs = 0
+    const send = async () => {
+      const result = await route(
+        new Request(url, {
+          headers: { 'Idempotency-Key': 'order-1', [Types.paymentSignatureHeader]: signature },
+        }),
+      )
+      if (result.status === 402) return result.challenge
+      runs++
+      return result.withReceipt(Response.json({ run: runs }))
+    }
+    const first = await send()
+    expect(first.status).toBe(200)
+    expect(await first.json()).toEqual({ run: 1 })
+    const duplicate = await send()
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({ run: 1 })
+    expect(settlements).toHaveLength(1)
+    expect(runs).toBe(1)
   })
 
   test('frees the key after ttl', async () => {
@@ -239,6 +460,9 @@ describe('idempotency', () => {
     expect(() => mppx.charge({ ...options, idempotency: { maxBodySize: -1, store } })).toThrow(
       RangeError,
     )
+    expect(() =>
+      mppx.charge({ ...options, idempotency: { maxRequestBodySize: -1, store } }),
+    ).toThrow(RangeError)
     expect(() =>
       mppx.charge({ ...options, idempotency: { store: {} as Store.AtomicStore } }),
     ).toThrow(TypeError)

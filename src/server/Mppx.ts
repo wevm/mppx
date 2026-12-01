@@ -1554,8 +1554,18 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           idempotent,
           managementResponse,
         } = options
-        const kept = <response>(response: response) =>
-          idempotent ? Idempotency.record(idempotent, response) : response
+        // Records what the transport delivers for `source`, after an asynchronous transport
+        // (such as SSE) resolves it. A response marked headers-only stays unstored once wrapped.
+        const kept = <output>(output: output, source: unknown): output => {
+          if (!idempotent) return output
+          const stored = !Idempotency.isHeadersOnly(source)
+          const keep = (response: unknown) => Idempotency.record(idempotent, response, { stored })
+          return (
+            typeof (output as { then?: unknown } | null)?.then === 'function'
+              ? (output as PromiseLike<unknown>).then(keep)
+              : keep(output)
+          ) as output
+        }
 
         const result = {
           status: 200,
@@ -1572,6 +1582,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
                   receipt: receiptData,
                   response: managementResponse as never,
                 }),
+                managementResponse,
               ) as response
             }
             if (!response) throw new MissingReceiptResponseError()
@@ -1584,6 +1595,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
                 receipt: receiptData,
                 response: response as never,
               }),
+              response,
             ) as response
           },
         } as const
@@ -1768,15 +1780,24 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // On a route that honors Idempotency-Key, a duplicate of a paid request gets the stored
       // response (or a 409 or 422) on the non-200 branch, so neither the payment nor the handler
       // runs again.
-      const idempotent =
-        idempotency && input instanceof globalThis.Request && input.headers.has(Idempotency.header)
-          ? Idempotency.from(idempotency, {
-              bodyDigest: bodyDigest ?? (await computeBodyDigest(input)),
+      // A Credential whose payload the method rejects is turned away below without reading the
+      // body, so only a well-formed one has its body read to fingerprint the request.
+      const keyed =
+        idempotency &&
+        input instanceof globalThis.Request &&
+        input.headers.has(Idempotency.header) &&
+        method.schema.credential.payload.safeParse(credential.payload).success
+          ? await Idempotency.from(idempotency, {
+              bodyDigest,
               capturedRequest,
+              challengeFromTransport,
               credential,
               input,
             })
           : undefined
+      if (keyed instanceof globalThis.Response)
+        return { challenge: keyed, status: 402 } as MethodFn.Response
+      const idempotent = keyed
       if (idempotent) {
         const duplicate = await Idempotency.find(idempotent)
         if (duplicate) return { challenge: duplicate, status: 402 } as MethodFn.Response

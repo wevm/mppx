@@ -9,11 +9,15 @@ import type * as Store from '../../Store.js'
  * Options for a route that honors `Idempotency-Key` on paid requests.
  *
  * A paid request that carries an `Idempotency-Key` header claims the key before its payment
- * settles. A duplicate (the same key, Credential and request) then gets the stored response instead
- * of settling again or running the route's handler, on the non-200 result branch (send
+ * settles. A key belongs to the Credential that sent it, on the route's method and URL. A
+ * duplicate (the same key, Credential and request) then gets the stored response instead of
+ * settling again or running the route's handler, on the non-200 result branch (send
  * `result.challenge` as is). A duplicate that arrives while the first request is still running
- * gets `409`, and the same key with another Credential or request gets `422`, as in the
+ * gets `409`, and the same key and Credential with another request body gets `422`, as in the
  * [Idempotency-Key HTTP header draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/).
+ *
+ * On such a route, `withReceipt` of a response without a body returns a `Promise` that resolves
+ * once its record is written, so await it.
  */
 export type Options = {
   /**
@@ -22,8 +26,14 @@ export type Options = {
    */
   maxBodySize?: number | undefined
   /**
-   * Atomic store shared by every server instance that may receive a retry. Keys are global to the
-   * store: give it a `keyPrefix` to keep servers apart.
+   * Largest request body, in bytes, that a request with an `Idempotency-Key` may carry. Its body
+   * is read to tell duplicates apart, and a larger one gets `413` before its payment is checked.
+   * A route with `digest` reuses its body digest instead. @default 1_048_576
+   */
+  maxRequestBodySize?: number | undefined
+  /**
+   * Atomic store shared by every server instance that may receive a retry. Give it a `keyPrefix`
+   * to keep servers apart.
    */
   store: Store.AtomicStore
   /**
@@ -37,15 +47,16 @@ export type Options = {
 /** {@link Options} with defaults applied. */
 export type Resolved = {
   maxBodySize: number
+  maxRequestBodySize: number
   store: Store.AtomicStore
   ttl: number
 }
 
 /** A paid request's hold on its `Idempotency-Key`. */
 export type Claim = Resolved & {
-  /** Digest of the Credential and the request it pays for. */
+  /** Digest of the request the Credential pays for. */
   fingerprint: Hex.Hex
-  /** Store key of the `Idempotency-Key`. */
+  /** Store key of the `Idempotency-Key`, scoped to the route and the Credential. */
   key: string
   /** Identifies this request's pending record, so it releases only its own. */
   owner: string
@@ -76,7 +87,7 @@ export const header = 'Idempotency-Key'
 const keyPrefix = 'mppx:idempotency:'
 
 /** Responses whose body their caller sends itself, so they cannot be stored (`Mppx.toNodeListener`). */
-const unseen = new WeakSet<Response>()
+const unseen = new WeakSet<object>()
 
 /** Marks `response` as one whose body is sent elsewhere, so {@link record} does not store it. */
 export function headersOnly(response: Response): Response {
@@ -84,50 +95,74 @@ export function headersOnly(response: Response): Response {
   return response
 }
 
+/** Whether `value` was marked with {@link headersOnly}. */
+export function isHeadersOnly(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && unseen.has(value)
+}
+
 /** Applies defaults to `options` and checks them. */
 export function resolve(options: Options): Resolved {
-  const { maxBodySize = 1_048_576, store, ttl = 900_000 } = options
+  const { maxBodySize = 1_048_576, maxRequestBodySize = 1_048_576, store, ttl = 900_000 } = options
   if (!store || typeof store.update !== 'function')
     throw new TypeError('idempotency.store must be an atomic store (with `update`).')
   if (!Number.isSafeInteger(ttl) || ttl <= 0)
     throw new RangeError('idempotency.ttl must be a positive integer number of milliseconds.')
   if (!Number.isSafeInteger(maxBodySize) || maxBodySize < 0)
     throw new RangeError('idempotency.maxBodySize must be a non-negative integer number of bytes.')
-  return { maxBodySize, store, ttl }
+  if (!Number.isSafeInteger(maxRequestBodySize) || maxRequestBodySize < 0)
+    throw new RangeError(
+      'idempotency.maxRequestBodySize must be a non-negative integer number of bytes.',
+    )
+  return { maxBodySize, maxRequestBodySize, store, ttl }
 }
 
 /**
- * The claim a paid request makes on its `Idempotency-Key`, or `undefined` when it carries none.
- * Its fingerprint covers the Credential and the request's method, URL and body digest.
+ * The claim a paid request makes on its `Idempotency-Key`, `undefined` when it carries none, or a
+ * `413` response when its body is larger than `maxRequestBodySize`.
+ *
+ * The key is scoped to the route's method and URL and to the Credential, so one Credential's key
+ * never answers or blocks another's. The fingerprint covers the request body.
  */
-export function from(
+export async function from(
   options: Resolved,
   parameters: {
+    /** The body digest the route's Challenge binds, when the route has `digest`. */
     bodyDigest: string | undefined
     capturedRequest: Method.CapturedRequest
+    /**
+     * Whether the transport built the Credential's Challenge for this request (x402), whose id
+     * then changes on every retry.
+     */
+    challengeFromTransport: boolean
     credential: Credential.Credential
     input: Request
   },
-): Claim | undefined {
-  const { bodyDigest, capturedRequest, credential, input } = parameters
+): Promise<Claim | Response | undefined> {
+  const { bodyDigest, capturedRequest, challengeFromTransport, credential, input } = parameters
   const value = input.headers.get(header)?.trim()
   if (!value) return undefined
-  const fingerprint = Hash.sha256(
-    Hex.fromString(
-      Json.stringify([
-        capturedRequest.method.toUpperCase(),
-        capturedRequest.url.href,
-        bodyDigest ?? null,
-        credential.challenge.id,
-        credential.payload,
-        credential.source ?? null,
-      ]),
-    ),
-  )
+  const body = bodyDigest ?? (await digestBody(input, options.maxRequestBodySize))
+  if (body === null)
+    return problem(
+      413,
+      'Request too large',
+      'The request body is too large for a request with an Idempotency-Key.',
+    )
+  const method = capturedRequest.method.toUpperCase()
+  const url = capturedRequest.url.href
+  const scope = Json.stringify([
+    method,
+    url,
+    // An x402 Credential names no Challenge of its own, so its signed payload binds it.
+    challengeFromTransport ? null : credential.challenge.id,
+    credential.payload,
+    credential.source ?? null,
+    value,
+  ])
   return {
     ...options,
-    fingerprint,
-    key: keyPrefix + Hash.sha256(Hex.fromString(value)).slice(2),
+    fingerprint: Hash.sha256(Hex.fromString(Json.stringify([method, url, body ?? null]))),
+    key: keyPrefix + Hash.sha256(Hex.fromString(scope)).slice(2),
     owner: Hex.random(16),
     recorded: false,
   }
@@ -144,22 +179,17 @@ export async function find(claim: Claim): Promise<Response | undefined> {
  * the key, or the response for a duplicate when another request already holds it.
  */
 export async function claim(claim: Claim): Promise<Response | undefined> {
+  const pending = { ...base(claim), status: 'pending' } satisfies Record
   const current = await claim.store.update(claim.key, (value) => {
     const current = live(value)
     if (current) return { op: 'noop', result: current }
-    return {
-      op: 'set',
-      value: {
-        expires: Date.now() + claim.ttl,
-        fingerprint: claim.fingerprint,
-        owner: claim.owner,
-        status: 'pending',
-        type: 'mppx:idempotency',
-      } satisfies Record,
-      result: undefined,
-    }
+    return { op: 'set', value: pending, result: undefined }
   })
-  return current ? respond(claim, current) : undefined
+  if (current) return respond(claim, current)
+  // `update` sets no store expiry, so write the hold again with one: the store then reclaims a
+  // hold whose response is never recorded. No other request can take the live hold meanwhile.
+  await write(claim, pending)
+  return undefined
 }
 
 /** Releases this request's pending hold after its payment failed, so the key can be used again. */
@@ -178,18 +208,24 @@ export async function release(claim: Claim): Promise<void> {
 /**
  * Stores the response delivered for this request, as it is read, to answer its duplicates. The
  * record is written before the returned response's body ends, so a client that read the whole
- * response finds it on retry.
+ * response finds it on retry. A response without a body resolves once its record is written.
+ * With `stored: false`, the response is recorded as delivered and its duplicates get `409`.
  */
-export function record<response>(claim: Claim, response: response): response {
+export function record<response>(
+  claim: Claim,
+  response: response,
+  options: { stored?: boolean | undefined } = {},
+): response | Promise<response> {
   if (!(response instanceof Response) || claim.recorded) return response
   claim.recorded = true
   let kept =
-    !unseen.has(response) &&
+    options.stored !== false &&
+    !isHeadersOnly(response) &&
     !/^text\/event-stream/i.test(response.headers.get('content-type') ?? '')
-  if (!response.body) {
-    void save(claim, kept ? toRecord(claim, response, new Uint8Array()) : delivered(claim))
-    return response
-  }
+  if (!response.body)
+    return write(claim, kept ? toRecord(claim, response, new Uint8Array()) : delivered(claim)).then(
+      () => response,
+    )
   const chunks: Uint8Array[] = []
   let size = 0
   const body = response.body.pipeThrough(
@@ -204,7 +240,10 @@ export function record<response>(claim: Claim, response: response): response {
         } else chunks.push(chunk)
       },
       async flush() {
-        await save(claim, kept ? toRecord(claim, response, concat(chunks, size)) : delivered(claim))
+        await write(
+          claim,
+          kept ? toRecord(claim, response, concat(chunks, size)) : delivered(claim),
+        )
       },
     }),
   )
@@ -213,6 +252,34 @@ export function record<response>(claim: Claim, response: response): response {
     status: response.status,
     statusText: response.statusText,
   }) as response
+}
+
+/**
+ * Digest of `input`'s body, `undefined` when it has none, or `null` when it is larger than
+ * `maxSize`. Reads a clone, at most `maxSize` bytes of it, so the body stays available to the
+ * route.
+ */
+async function digestBody(input: Request, maxSize: number): Promise<Hex.Hex | null | undefined> {
+  if (input.body === null) return undefined
+  const length = Number(input.headers.get('content-length') ?? Number.NaN)
+  if (Number.isFinite(length) && length > maxSize) return null
+  if (input.bodyUsed)
+    throw new TypeError('A route with `idempotency` needs a request body that has not been read.')
+  const reader = input.clone().body!.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxSize) {
+      // A clone's cancel settles only once the route cancels its own branch too, so it is not awaited.
+      void reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  return Hash.sha256(concat(chunks, size), { as: 'Hex' })
 }
 
 /** The record `value` holds, unless it is missing, of another shape or expired. */
@@ -228,7 +295,7 @@ function respond(claim: Claim, current: Record): Response {
     return problem(
       422,
       'Idempotency-Key reused',
-      'This Idempotency-Key was already used with another Credential or request.',
+      'This Idempotency-Key was already used with another request.',
     )
   if (current.status === 'pending')
     return problem(
@@ -252,7 +319,7 @@ function respond(claim: Claim, current: Record): Response {
 }
 
 /** A Problem Details (RFC 9457) response that names no Payment Challenge. */
-function problem(status: 409 | 422, title: string, detail: string): Response {
+function problem(status: 409 | 413 | 422, title: string, detail: string): Response {
   return new Response(Json.stringify({ detail, status, title }), {
     headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/problem+json' },
     status,
@@ -286,12 +353,15 @@ function base(claim: Claim): Base {
 }
 
 /**
- * Writes the outcome. The record keeps its own expiry, which every reader checks, and the store
- * also expires it where it can. A failed write leaves the key pending until it expires, so
- * duplicates get `409` rather than running again.
+ * Writes `value` until its expiry. The record keeps its own expiry, which every reader checks,
+ * and the store also expires it, so it reclaims the key. A failed write leaves the key pending
+ * until it expires, so duplicates get `409` rather than running again.
  */
-async function save(claim: Claim, value: Record): Promise<void> {
-  const options: Expiring.OwnExpiryOptions = { [Expiring.ownExpiry]: true, ttlMs: claim.ttl }
+async function write(claim: Claim, value: Record): Promise<void> {
+  const options: Expiring.OwnExpiryOptions = {
+    [Expiring.ownExpiry]: true,
+    ttlMs: Math.max(1, value.expires - Date.now()),
+  }
   await claim.store.put(claim.key, value, options).catch(() => {})
 }
 
