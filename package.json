@@ -88,7 +88,18 @@
   "version": "0.22.3",
   "main": "./dist/index.js",
   "license": "MIT",
-  "homepage": "https://github.com/wevm/mppx#readme",
+  "description": "TypeScript SDK for the Machine Payments Protocol (MPP): HTTP 402 payments for APIs, agents and apps.",
+  "homepage": "https://mpp.dev/sdk/typescript",
+  "keywords": [
+    "mpp",
+    "machine payments protocol",
+    "http 402",
+    "payments",
+    "ai agents",
+    "stablecoins",
+    "tempo",
+    "stripe"
+  ],
   "bugs": {
     "url": "https://github.com/wevm/mppx/issues"
   },
