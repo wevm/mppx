@@ -2838,6 +2838,28 @@ function getConfiguredStableBindingMismatch(
   )
 }
 
+/**
+ * How a Credential's echoed request matches an offer when a composed route dispatches it: `exact`
+ * when the whole binding agrees, fields the offer leaves unset included, and `configured` when only
+ * the fields the offer sets agree (its `request()` hook may add the rest). An offer that is an
+ * exact match is preferred, so a twin that leaves a field unset cannot take its Credentials.
+ */
+function getDispatchBindingMatch(
+  internal: Pick<ConfiguredHandler['_internal'], '_canonicalRequest' | '_stableBinding'>,
+  request: Record<string, unknown>,
+): 'exact' | 'configured' | undefined {
+  if (internal._stableBinding) {
+    const expected = getStableBinding(internal._canonicalRequest, internal._stableBinding)
+    const actual = getStableBinding(request, internal._stableBinding)
+    if (getConfiguredStableBindingMismatch(expected, actual)) return undefined
+    return getRequestBindingMismatch(expected, actual) ? 'configured' : 'exact'
+  }
+  if (getConfiguredRequestBindingMismatch(internal._canonicalRequest, request)) return undefined
+  return getPinnedRequestBindingMismatch(internal._canonicalRequest, request)
+    ? 'configured'
+    : 'exact'
+}
+
 function getRequestBindingMismatch(
   expected: StableBinding,
   actual: StableBinding,
@@ -3329,9 +3351,9 @@ function composeHandlers(
         // Uses the schema-parsed canonical form (not raw options) so that
         // transformed fields (e.g. amount with decimals) match correctly.
         // Also checks inside methodDetails for fields moved there by transforms.
-        const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
+        const bindingMatch = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
           try {
-            if (internal.name !== credMethod || internal.intent !== credIntent) return false
+            if (internal.name !== credMethod || internal.intent !== credIntent) return undefined
             // A Credential without a digest answers an offer that binds no body, so an offer that
             // binds this request's body is left to a twin without a digest.
             if (
@@ -3339,34 +3361,38 @@ function composeHandlers(
               credential.challenge.digest === undefined &&
               input.body !== null
             )
-              return false
-            const mismatch = internal._stableBinding
-              ? getConfiguredStableBindingMismatch(
-                  getStableBinding(internal._canonicalRequest, internal._stableBinding),
-                  getStableBinding(credReq, internal._stableBinding),
-                )
-              : getConfiguredRequestBindingMismatch(internal._canonicalRequest, credReq)
+              return undefined
             // A handler without a static scope issues challenges scoped to the request's route.
             const effectiveMeta =
               internal.scope === undefined
                 ? Scope.merge({ meta: internal.meta, scope: Scope.get(input) })
                 : internal.meta
-            return !mismatch && opaqueValuesMatch(effectiveMeta, credential.challenge.meta)
+            if (!opaqueValuesMatch(effectiveMeta, credential.challenge.meta)) return undefined
+            return getDispatchBindingMatch(internal, credReq)
           } catch {
-            return false
+            return undefined
           }
         }
+        const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          bindingMatch(internal) !== undefined
+        const exact = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          bindingMatch(internal) === 'exact'
         const candidates = handlers.filter((handler) => getConfiguredOffers(handler).some(matches))
+        const prefer = (
+          predicate: (internal: ReturnType<typeof getConfiguredOffers>[number]) => boolean,
+        ) => candidates.find((handler) => getConfiguredOffers(handler).some(predicate))
 
-        // Offers with the same terms are indistinguishable, so a handler whose matching offer has
-        // a payment check (all share the same one) is preferred and an unchecked twin cannot skip
-        // it, including one inside a nested composer.
+        // An offer whose whole binding matches the echoed Challenge is preferred over one that
+        // only leaves the differing fields unset, so an offer without (for example) metadata
+        // cannot take a Credential issued for a twin with metadata. Offers with the same terms
+        // are indistinguishable, so a handler whose matching offer has a payment check (all share
+        // the same one) is preferred and an unchecked twin cannot skip it, including one inside a
+        // nested composer. compose() refuses a checked and an unchecked offer whose configured
+        // terms match, so preferring an exact match never skips a payment check.
         const match =
-          candidates.find((handler) =>
-            getConfiguredOffers(handler).some(
-              (internal) => matches(internal) && internal._paymentCheck !== undefined,
-            ),
-          ) ??
+          prefer((internal) => exact(internal) && internal._paymentCheck !== undefined) ??
+          prefer(exact) ??
+          prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
           candidates[0] ??
           handlers.find((handler) =>
             getConfiguredOffers(handler).some(
@@ -3689,24 +3715,30 @@ function composeMcpHandlers(
             internal.intent === credential.challenge.intent,
         ),
       )
-      const match = candidates.find((handler) =>
-        getConfiguredOffers(handler as never).some((internal) => {
-          try {
-            const mismatch = internal._stableBinding
-              ? getConfiguredStableBindingMismatch(
-                  getStableBinding(internal._canonicalRequest, internal._stableBinding),
-                  getStableBinding(credential.challenge.request, internal._stableBinding),
-                )
-              : getConfiguredRequestBindingMismatch(
-                  internal._canonicalRequest,
-                  credential.challenge.request,
-                )
-            return !mismatch && opaqueValuesMatch(internal.meta, credential.challenge.meta)
-          } catch {
-            return false
-          }
-        }),
-      )
+      const bindingMatch = (internal: ConfiguredHandler['_internal']) => {
+        try {
+          // Only a leaf with the Credential's method and intent can rank its handler.
+          if (
+            internal.name !== credential.challenge.method ||
+            internal.intent !== credential.challenge.intent
+          )
+            return undefined
+          if (!opaqueValuesMatch(internal.meta, credential.challenge.meta)) return undefined
+          return getDispatchBindingMatch(internal, credential.challenge.request)
+        } catch {
+          return undefined
+        }
+      }
+      const prefer = (level?: 'exact') =>
+        candidates.find((handler) =>
+          getConfiguredOffers(handler as never).some((internal) => {
+            const result = bindingMatch(internal)
+            return level ? result === level : result !== undefined
+          }),
+        )
+      // An offer whose whole binding matches the echoed Challenge wins over one that only leaves
+      // the differing fields unset.
+      const match = prefer('exact') ?? prefer()
       // Verification and settlement belong to exactly one handler, including failures.
       return (match ?? candidates[0] ?? handlers[0])!(input)
     }
