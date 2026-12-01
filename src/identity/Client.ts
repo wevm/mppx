@@ -6,6 +6,13 @@ import type * as Types from './Types.js'
 
 const skipPayment = Symbol.for('mppx.fetch.skipPayment')
 
+/**
+ * Per-call `RequestInit` key a {@link wrapFetch} caller may set to a function that wraps the fetch
+ * each wire send goes through, so it can bound the sends without timing provers and retry hooks.
+ * The wrapped fetch reads it synchronously when called.
+ */
+const wireFetch = Symbol.for('mppx.identity.wireFetch')
+
 /** Headers a prover's `retry` returned, as name and value pairs. */
 export type ResendHeaders = readonly (readonly [name: string, value: string])[]
 
@@ -465,18 +472,20 @@ export function wrapFetch(
   context: SendContext = {},
 ): typeof globalThis.fetch {
   return async (input, init) => {
+    const wire = (init as (RequestInit & { [wireFetch]?: unknown }) | undefined)?.[wireFetch]
+    const send: typeof globalThis.fetch = (input, options) =>
+      fetch(input, {
+        ...options,
+        ...((init as RequestInit & { [skipPayment]?: boolean })?.[skipPayment]
+          ? { [skipPayment]: true }
+          : {}),
+      })
     const request = new Request(input, init)
     // A request carrying a Payment Credential is a paid attempt for that Credential's Challenge,
     // which provers bind their proofs to; otherwise the wrapper's context applies.
     const challenge = credentialChallenge(request.headers) ?? context.challenge
     const { response } = await client.send(
-      (input, options) =>
-        fetch(input, {
-          ...options,
-          ...((init as RequestInit & { [skipPayment]?: boolean })?.[skipPayment]
-            ? { [skipPayment]: true }
-            : {}),
-        }),
+      typeof wire === 'function' ? (wire as (fetch: typeof send) => typeof send)(send) : send,
       request,
       { ...context, challenge },
     )

@@ -703,7 +703,22 @@ export async function postTopUp(
   return receiptHeader ? deserializeSessionReceipt(receiptHeader) : undefined
 }
 
-/** Posts a management credential and retries once with a refreshed TIP-1034 challenge. */
+/** How long one management wire send, or the identity work between sends, may take. */
+const managementTimeoutMs = 30_000
+
+/**
+ * Per-call `RequestInit` key an identity-wrapped fetch reads to wrap each wire send, so only the
+ * sends are timed as possibly dispatched, not retry hooks and re-proving between them.
+ */
+const wireFetch = Symbol.for('mppx.identity.wireFetch')
+
+/**
+ * Posts a management credential and retries once with a refreshed TIP-1034 challenge.
+ *
+ * Only a wire send that fails, is cancelled or times out leaves a top-up's outcome unknown.
+ * Through an identity-wrapped fetch each send is timed on its own, and identity work between
+ * sends (retry hooks, re-proving) that times out returns the last response, such as a 401.
+ */
 async function postManagementCredential(parameters: {
   challenge: TempoSessionChallenge
   context: SessionContext
@@ -718,47 +733,91 @@ async function postManagementCredential(parameters: {
     const authorization = await parameters.createSessionCredential(challenge, parameters.context)
     parameters.signal?.throwIfAborted()
     const controller = new AbortController()
+    let inFlight = 0
+    let failed = false
+    let stoppedInFlight = false
+    let timedOut = false
+    let last: ResponseInit | undefined
+    // Registered first, so it records whether a send was in flight before any race rejects.
+    const onStop = () => {
+      stoppedInFlight = inFlight > 0
+    }
+    controller.signal.addEventListener('abort', onStop, { once: true })
     const abort = () => controller.abort(parameters.signal?.reason)
     parameters.signal?.addEventListener('abort', abort, { once: true })
-    const timeout = setTimeout(
-      () =>
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(() => {
+        timedOut = true
         controller.abort(
           new DOMException(
-            'Session management request timed out; payment outcome unknown',
+            inFlight > 0
+              ? 'Session management request timed out; payment outcome unknown'
+              : 'Session management request timed out',
             'TimeoutError',
           ),
-        ),
-      30_000,
-    )
+        )
+      }, managementTimeoutMs)
+    }
     let onAbort!: () => void
     const aborted = new Promise<never>((_, reject) => {
       onAbort = () => reject(controller.signal.reason)
       controller.signal.addEventListener('abort', onAbort, { once: true })
     })
+    aborted.catch(() => {})
+    // Custom fetch implementations may ignore abort. Do not let their late response update
+    // funding state or trigger a refreshed-challenge retry, and send nothing after a stop.
+    const wire = async (send: () => Promise<Response>) => {
+      controller.signal.throwIfAborted()
+      inFlight++
+      arm()
+      try {
+        const response = await Promise.race([send(), aborted])
+        last = {
+          headers: new Headers(response.headers),
+          status: response.status,
+          statusText: response.statusText,
+        }
+        return response
+      } catch (error) {
+        failed = true
+        throw error
+      } finally {
+        inFlight--
+        arm()
+      }
+    }
+    // An identity-wrapped fetch claims the hook when called; any other fetch is one wire send.
+    let checked = false
+    let hooked = false
+    arm()
     try {
-      // Custom fetch implementations may ignore abort. Do not let their late
-      // response update funding state or trigger a refreshed-challenge retry.
-      return await Promise.race([
-        parameters.fetch(managementInput(parameters.input), {
-          method: 'POST',
-          signal: controller.signal,
-          redirect: 'manual',
-          headers: managementHeaders(
-            challenge,
-            authorization,
-            parameters.input,
-            parameters.headers,
-          ),
-        }),
-        aborted,
-      ])
+      const pending = parameters.fetch(managementInput(parameters.input), {
+        method: 'POST',
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: managementHeaders(challenge, authorization, parameters.input, parameters.headers),
+        [wireFetch]: (fetch: typeof globalThis.fetch): typeof globalThis.fetch => {
+          if (checked) return fetch
+          hooked = true
+          return (input, init) => wire(() => fetch(input, init))
+        },
+      } as RequestInit)
+      checked = true
+      pending.catch(() => {})
+      return await Promise.race([hooked ? pending : wire(() => pending), aborted])
     } catch (error) {
-      if (parameters.context.action === 'topUp') throw new UncertainFundingError(error)
+      const uncertain = failed || stoppedInFlight
+      // Timed out between sends: nothing is outstanding, so the last response stands.
+      if (!uncertain && timedOut && last) return new Response(null, last)
+      if (uncertain && parameters.context.action === 'topUp') throw new UncertainFundingError(error)
       throw error
     } finally {
       clearTimeout(timeout)
       parameters.signal?.removeEventListener('abort', abort)
       controller.signal.removeEventListener('abort', onAbort)
+      controller.signal.removeEventListener('abort', onStop)
     }
   }
   const response = await post(parameters.challenge)
