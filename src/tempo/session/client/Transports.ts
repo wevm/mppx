@@ -707,8 +707,8 @@ export async function postTopUp(
 const managementTimeoutMs = 30_000
 
 /**
- * Per-call `RequestInit` key an identity-wrapped fetch reads to wrap each wire send, so only the
- * sends are timed as possibly dispatched, not retry hooks and re-proving between them.
+ * Per-call `RequestInit` key an identity-wrapped fetch reads to run its call through, so each wire
+ * send is timed as possibly dispatched, not retry hooks and re-proving between them.
  */
 const wireFetch = Symbol.for('mppx.identity.wireFetch')
 
@@ -738,9 +738,16 @@ async function postManagementCredential(parameters: {
     let stoppedInFlight = false
     let timedOut = false
     let last: ResponseInit | undefined
+    // Identity calls that claimed the hook and are running, and the errors they rejected with
+    // while no wire send failed: only those prove no send was in flight.
+    let calls = 0
+    let hooked = false
+    let settled = false
+    const proven = new Set<unknown>()
     // Registered first, so it records whether a send was in flight before any race rejects.
+    // Outside a hooked identity call, a forwarding layer may be sending without the hook.
     const onStop = () => {
-      stoppedInFlight = inFlight > 0
+      stoppedInFlight = inFlight > 0 || (hooked && calls === 0 && !settled)
     }
     controller.signal.addEventListener('abort', onStop, { once: true })
     const abort = () => controller.abort(parameters.signal?.reason)
@@ -788,9 +795,6 @@ async function postManagementCredential(parameters: {
         arm()
       }
     }
-    // An identity-wrapped fetch claims the hook when called; any other fetch is one wire send.
-    let checked = false
-    let hooked = false
     arm()
     try {
       const pending = parameters.fetch(managementInput(parameters.input), {
@@ -798,15 +802,45 @@ async function postManagementCredential(parameters: {
         signal: controller.signal,
         redirect: 'manual',
         headers: managementHeaders(challenge, authorization, parameters.input, parameters.headers),
-        [wireFetch]: (fetch: typeof globalThis.fetch): typeof globalThis.fetch => {
-          if (checked) return fetch
+        // Every identity call that receives the hook, including resends by forwarding layers.
+        [wireFetch]: (
+          fetch: typeof globalThis.fetch,
+          call: (fetch: typeof globalThis.fetch) => Promise<Response>,
+        ) => {
           hooked = true
-          return (input, init) => wire(() => fetch(input, init))
+          calls++
+          const result = call((input, init) => wire(() => fetch(input, init)))
+          result.then(
+            () => {
+              calls--
+            },
+            (error: unknown) => {
+              calls--
+              if (!failed) proven.add(error)
+            },
+          )
+          return result
         },
       } as RequestInit)
-      checked = true
-      pending.catch(() => {})
-      return await Promise.race([hooked ? pending : wire(() => pending), aborted])
+      pending.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      // An identity-wrapped fetch claims the hook when called; any other fetch, or one that
+      // claims it later, is timed as one wire send for the whole call.
+      const direct = hooked
+      try {
+        return await Promise.race([direct ? pending : wire(() => pending), aborted])
+      } catch (error) {
+        // A rejection no hooked identity call raised may come from a send without the hook.
+        const stopped = controller.signal.aborted && error === controller.signal.reason
+        if (direct && !stopped && !proven.has(error)) failed = true
+        throw error
+      }
     } catch (error) {
       const uncertain = failed || stoppedInFlight
       // Timed out between sends: nothing is outstanding, so the last response stands.

@@ -409,9 +409,19 @@ describe('HttpManagement', () => {
       }
     })
 
+    /** How a forwarding layer passes init to its resend: as is, or with only its string keys. */
+    const resendInits = [
+      ['forwards the hook', (init: RequestInit): RequestInit => init],
+      [
+        'drops the hook',
+        (init: RequestInit): RequestInit => Object.fromEntries(Object.entries(init)),
+      ],
+    ] as const
+
     /** A top-up through an identity-wrapped fetch whose Payment credential may be resent after a 401. */
     function identityTopUp(options: {
       fetch: typeof globalThis.fetch
+      forward?: ((fetch: typeof globalThis.fetch) => typeof globalThis.fetch) | undefined
       prove?: ((request: Request) => Promise<Request>) | undefined
       retry?: (() => Promise<HeadersInit>) | undefined
     }) {
@@ -435,7 +445,9 @@ describe('HttpManagement', () => {
         channelId,
         createSessionCredential: async (challenge_) =>
           Credential.serialize({ challenge: challenge_, payload: { action: 'topUp' } }),
-        fetch: IdentityClient.wrapFetch(options.fetch, identity),
+        fetch: (options.forward ?? ((fetch) => fetch))(
+          IdentityClient.wrapFetch(options.fetch, identity),
+        ),
         input: 'https://example.test/resource',
         onUncertainFunding,
       })
@@ -521,6 +533,71 @@ describe('HttpManagement', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    test.each(resendInits)(
+      'marks a top-up uncertain when a layer that %s resends through the identity fetch and the resend fails',
+      async (_, resendInit) => {
+        const fetch = vi.fn(async () => {
+          if (fetch.mock.calls.length > 2) throw new TypeError('network error')
+          return new Response(null, { status: 401 })
+        })
+        const { entry, onUncertainFunding, pending } = identityTopUp({
+          fetch,
+          // Resends once when the identity fetch returns a 401.
+          forward: (identity) => async (input, init) => {
+            const response = await identity(input, init)
+            if (response.status !== 401) return response
+            return identity(input, resendInit({ ...init }))
+          },
+        })
+        await expect(pending).rejects.toThrow('network error')
+        expect(fetch).toHaveBeenCalledTimes(3)
+        expect(entry.uncertainTopUp).toBe(true)
+        expect(onUncertainFunding).toHaveBeenCalledWith(entry)
+      },
+    )
+
+    test.each(resendInits)(
+      'marks a top-up uncertain when a layer that %s resends through the identity fetch and the resend times out',
+      async (_, resendInit) => {
+        vi.useFakeTimers()
+        try {
+          const fetch = vi.fn(async () =>
+            fetch.mock.calls.length > 2
+              ? new Promise<Response>(() => {})
+              : new Response(null, { status: 401 }),
+          )
+          const { entry, onUncertainFunding, pending } = identityTopUp({
+            fetch,
+            forward: (identity) => async (input, init) => {
+              const response = await identity(input, init)
+              if (response.status !== 401) return response
+              return identity(input, resendInit({ ...init }))
+            },
+          })
+          const rejected = expect(pending).rejects.toThrow('timed out')
+          await vi.advanceTimersByTimeAsync(30_000)
+          await rejected
+          expect(fetch).toHaveBeenCalledTimes(3)
+          expect(entry.uncertainTopUp).toBe(true)
+          expect(onUncertainFunding).toHaveBeenCalledWith(entry)
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    test('keeps a top-up definite when an identity prover fails before any send', async () => {
+      const fetch = vi.fn(async () => new Response(null, { status: 204 }))
+      const { entry, onUncertainFunding, pending } = identityTopUp({
+        fetch,
+        prove: () => Promise.reject(new Error('prover failed')),
+      })
+      await expect(pending).rejects.toThrow('prover failed')
+      expect(fetch).not.toHaveBeenCalled()
+      expect(entry.uncertainTopUp).toBeUndefined()
+      expect(onUncertainFunding).not.toHaveBeenCalled()
     })
 
     test('retryHttpPaymentRequired signs the server-required cumulative voucher', async () => {
