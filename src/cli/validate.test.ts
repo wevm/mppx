@@ -60,6 +60,15 @@ vi.doMock('viem/actions', async () => {
   }
 })
 
+// Picking a payer's fee token reads balances and the fee AMM, which would add calls to the
+// balance mock and reach the public Tempo RPC; the localnet suites cover the real choice.
+vi.doMock('../tempo/internal/fee-token.js', async () => {
+  const actual = await vi.importActual<typeof import('../tempo/internal/fee-token.js')>(
+    '../tempo/internal/fee-token.js',
+  )
+  return { ...actual, resolvePayerFeeToken: vi.fn(async () => undefined) }
+})
+
 vi.doMock('./utils.js', async () => {
   const actual = await vi.importActual<typeof import('./utils.js')>('./utils.js')
   return {
