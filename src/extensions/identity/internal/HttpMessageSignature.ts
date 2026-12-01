@@ -21,11 +21,18 @@ export const Constants = {
   components: {
     /** The target host and non-default port. */
     authority: '@authority',
-    /** The case-sensitive HTTP request method. */
+    /**
+     * The case-sensitive HTTP request method, as Fetch reports it: Fetch uppercases the standard
+     * methods (`get` becomes `GET`), so a signer signs those uppercased.
+     */
     method: '@method',
     /** The request URL path without its query string. */
     path: '@path',
-    /** The query string, including the leading `?`, or `?` when absent. */
+    /**
+     * The query string, including the leading `?`, or `?` when absent. It is read from the
+     * WHATWG-parsed request URL, which percent-encodes characters such as `'` (`?q='` becomes
+     * `?q=%27`) and keeps other escapes as sent: a signer signs that normalized form.
+     */
     query: '@query',
     /** The lowercased request URL scheme without its trailing colon. */
     scheme: '@scheme',
@@ -137,6 +144,10 @@ export async function sign(
     nonce: context.nonce,
     parameters,
     tag: options.tag,
+  }
+  for (const component of input.components) {
+    const reason = unsupportedParameters(component)
+    if (reason) throw new Error(reason)
   }
   if (!hasValidComponents(input.components))
     throw new Error('Covered components must be unique and must not include "@signature-params".')
@@ -403,6 +414,18 @@ function signatureBase(request: Request, input: SignatureInput): string {
   )
   lines.push(`"${Constants.components.signatureParams}": ${serializeInput(input)}`)
   return lines.join('\n')
+}
+
+/**
+ * Why a component's parameters are unsupported, if they are: derived components take none, and
+ * a field takes only `key`. {@link componentValue} refuses the same components when it reads them.
+ */
+function unsupportedParameters({ id, parameters }: Component): string | undefined {
+  if (!parameters?.size) return undefined
+  if (id.startsWith('@')) return `Unsupported parameters for "${id}".`
+  if (parameters.size !== 1 || typeof parameters.get('key') !== 'string')
+    return `Unsupported parameters for signed HTTP header "${id}".`
+  return undefined
 }
 
 function componentValue(request: Request, component: Component): string {
