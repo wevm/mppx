@@ -96,6 +96,29 @@ test.each([
   expect(await verifier(keys).verify(request)).toMatchObject({ status: 'valid' })
 })
 
+test('signs a request with a received request line as Fetch sends it', async () => {
+  const keys = await keyPair()
+  const prover = Tap.Client.prover({
+    intent: Tap.Constants.intents.browse,
+    key: keys,
+    keyId: 'agent',
+    scope: '*',
+  })
+  // A request a Node adapter built: its URL is Fetch's spelling of the target it received.
+  const received = RequestLine.attach(
+    new Request(`https://merchant.example/a%7Bb%7D${normalizedQuery}`),
+    { method: 'GET', target: "/a{b}?q='a'&b=%2f" },
+  )
+  const signed = await prover.prove(received, {
+    created: Math.floor(Date.now() / 1_000),
+    nonce: crypto.randomUUID(),
+  })
+  // The returned request carries no received line, so it verifies over the path it sends.
+  expect(RequestLine.get(signed)).toBeUndefined()
+  expect(new URL(signed.url).pathname).toBe('/a%7Bb%7D')
+  expect(await verifier(keys).verify(signed)).toMatchObject({ status: 'valid' })
+})
+
 const servers: Http.TestServer[] = []
 afterEach(() => {
   for (const server of servers.splice(0)) server.close()

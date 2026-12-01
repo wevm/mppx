@@ -176,6 +176,8 @@ export async function sign(
   inputs.set(input.label, toInnerList(input))
   // Serializing validates the label and parameters before the signer is called.
   const signatureInput = serializeDictionary(inputs)
+  // The components of the request this returns, as Fetch will send it: a request line a Node
+  // adapter received for the input is not what goes out.
   const bytes = encode(signatureBase(request, input))
   const signature = (await signer.sign(bytes)).buffer
   signatures.set(input.label, [signature, new Map()])
@@ -271,7 +273,7 @@ export async function verify(
       webCryptoAlgorithm(input.algorithm),
       key,
       toArrayBuffer(signature),
-      toArrayBuffer(encode(signatureBase(request, input))),
+      toArrayBuffer(encode(signatureBase(request, input, RequestLine.get(request)))),
     )
   } catch {
     valid = false
@@ -528,9 +530,18 @@ function webCryptoAlgorithm(
   return algorithmDescriptors[algorithm].webCryptoAlgorithm
 }
 
-function signatureBase(request: Request, input: SignatureInput): string {
+/**
+ * Builds the signature base. `line` is the request line a Node adapter received, read for
+ * `@method`, `@path` and `@query` in place of the Fetch-normalized values; only verification
+ * passes it.
+ */
+function signatureBase(
+  request: Request,
+  input: SignatureInput,
+  line?: ReturnType<typeof RequestLine.get>,
+): string {
   const lines = input.components.map(
-    (component) => `${serializeComponent(component)}: ${componentValue(request, component)}`,
+    (component) => `${serializeComponent(component)}: ${componentValue(request, component, line)}`,
   )
   lines.push(`"${Constants.components.signatureParams}": ${serializeInput(input)}`)
   return lines.join('\n')
@@ -548,10 +559,12 @@ function unsupportedParameters({ id, parameters }: Component): string | undefine
   return undefined
 }
 
-function componentValue(request: Request, component: Component): string {
+function componentValue(
+  request: Request,
+  component: Component,
+  line: ReturnType<typeof RequestLine.get>,
+): string {
   const url = new URL(request.url)
-  // A Node adapter's received request line, which Fetch has not normalized.
-  const line = RequestLine.get(request)
   if (component.id === Constants.components.method) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@method".')
     return line?.method ?? request.method
