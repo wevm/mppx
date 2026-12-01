@@ -28,10 +28,10 @@ export function allows(url: URL): boolean {
 export function allowsRequest(request: Request): boolean {
   const { headers } = request
   const url = new URL(request.url)
-  const proto =
-    forwarded(headers, 'proto') ?? first(headers.get('x-forwarded-proto')) ?? url.protocol
+  const forwarded = forwardedParameters(headers.get('forwarded'))
+  const proto = forwarded.proto ?? first(headers.get('x-forwarded-proto')) ?? url.protocol
   if (proto.toLowerCase().replace(/:$/, '') === 'https') return true
-  const host = forwarded(headers, 'host') ?? first(headers.get('x-forwarded-host'))
+  const host = forwarded.host ?? first(headers.get('x-forwarded-host'))
   return isLoopback(host === undefined ? url.hostname : hostname(host))
 }
 
@@ -65,22 +65,37 @@ function hostname(host: string): string {
   }
 }
 
-/** The first value of a comma-separated header. */
+/**
+ * The first value of a comma-separated header. Reads only up to the first comma, so the cost
+ * doesn't grow with values a client appends.
+ */
 function first(value: string | null): string | undefined {
-  return value?.split(',')[0]?.trim() || undefined
+  if (value === null) return undefined
+  const end = value.indexOf(',')
+  return (end < 0 ? value : value.slice(0, end)).trim() || undefined
 }
 
-/** A parameter of the first `Forwarded` element (RFC 7239), unquoted. */
-function forwarded(headers: Headers, name: 'host' | 'proto'): string | undefined {
-  for (const pair of headers.get('forwarded')?.split(',')[0]?.split(';') ?? []) {
+/**
+ * The `host` and `proto` parameters of the first `Forwarded` element (RFC 7239), unquoted, read
+ * in one pass over that element alone. The first of each wins.
+ */
+function forwardedParameters(value: string | null): {
+  host?: string | undefined
+  proto?: string | undefined
+} {
+  const element = first(value)
+  const parameters: { host?: string | undefined; proto?: string | undefined } = {}
+  if (element === undefined) return parameters
+  for (const pair of element.split(';')) {
     const index = pair.indexOf('=')
-    if (index < 0 || pair.slice(0, index).trim().toLowerCase() !== name) continue
-    return (
+    if (index < 0) continue
+    const name = pair.slice(0, index).trim().toLowerCase()
+    if ((name !== 'host' && name !== 'proto') || name in parameters) continue
+    parameters[name] =
       pair
         .slice(index + 1)
         .trim()
         .replace(/^"(.*)"$/, '$1') || undefined
-    )
   }
-  return undefined
+  return parameters
 }

@@ -62,8 +62,29 @@ describe('Https.allowsRequest', () => {
     ['http://127.0.0.1:3000/paid', { Forwarded: 'proto=http;host=example.com' }, false],
     ['http://127.0.0.1:3000/paid', { Forwarded: 'proto=http;host="localhost:8080"' }, true],
     ['https://example.com/paid', { 'X-Forwarded-Proto': 'http' }, false],
+    // The first of a repeated parameter wins.
+    ['http://example.com/paid', { Forwarded: 'proto=https;proto=http' }, true],
   ])('%s with %j: %s', (url, headers, allowed) => {
     expect(Https.allowsRequest(new Request(url, { headers }))).toBe(allowed)
+  })
+
+  test('reads the Forwarded header once, and parses only its first element', () => {
+    const tail = ',for=192.0.2.60'.repeat(1_000)
+    const request = new Request('http://example.com/paid', {
+      headers: {
+        Forwarded: `proto=http;host=example.com${tail}`,
+        'X-Forwarded-Proto': `http${tail}`,
+      },
+    })
+    const get = vi.spyOn(request.headers, 'get')
+    const split = vi.spyOn(String.prototype, 'split')
+    try {
+      expect(Https.allowsRequest(request)).toBe(false)
+      expect(get.mock.calls.filter(([name]) => name.toLowerCase() === 'forwarded')).toHaveLength(1)
+      expect(split.mock.contexts.some((value) => String(value).includes(tail))).toBe(false)
+    } finally {
+      split.mockRestore()
+    }
   })
 })
 

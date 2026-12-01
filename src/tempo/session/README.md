@@ -435,6 +435,8 @@ selects SSE framing and transport-owned metering.
 const wsRoute = mppx.session({ amount: '0.001', unitType: 'token' })
 
 webSocketServer.on('connection', (socket, request) => {
+  // The scheme the client connected with: TLS here, or at a TLS-terminating proxy.
+  const secure = 'encrypted' in request.socket || request.headers['x-forwarded-proto'] === 'https'
   void mppx.session.serveWebSocket({
     generate: async function* (stream) {
       for await (const token of generateTokens()) {
@@ -444,13 +446,15 @@ webSocketServer.on('connection', (socket, request) => {
     },
     route: wsRoute,
     socket,
-    url: new URL(request.url!, `ws://${request.headers.host}`),
+    url: new URL(request.url!, `${secure ? 'wss' : 'ws'}://${request.headers.host}`),
   })
 })
 ```
 
 The application still exposes `wsRoute` over HTTP for the initial challenge
-probe. The bound helper reuses the session store and automatic settlement
+probe. With `requireHttps`, the scheme of `url` decides whether in-band
+Credentials count as sent over HTTPS: a `ws:` URL to a host other than
+loopback is refused. The bound helper reuses the session store and automatic settlement
 schedule for in-band WebSocket vouchers and charges.
 
 ### Mixed server

@@ -508,9 +508,17 @@ export function create<
         redirects: preparedHttp.redirects,
       })
     }
-    // Refused before any credential is created, so nothing is signed or paid.
-    const replayUrl = new URL(preparedHttp.replayRequest.url)
-    if (requireHttps && !Https.allows(replayUrl)) throw Https.error(replayUrl)
+    // Refused before any credential is created, so nothing is signed or paid. Every hop counts:
+    // a redirect answered over plain HTTP could have been rewritten to choose the payee.
+    if (requireHttps) {
+      const insecure = [
+        ...preparedHttp.redirects.map((redirect) => redirect.from),
+        preparedHttp.replayRequest.url,
+      ]
+        .map((url) => new URL(url))
+        .find((url) => !Https.allows(url))
+      if (insecure) throw Https.error(insecure)
+    }
 
     const payment = (await preparePayment(preparedHttp.response as never, {
       ...paymentOptions,
@@ -706,7 +714,8 @@ export declare namespace create {
     polyfill?: boolean | undefined
     /**
      * Throws instead of paying when the Credential would go to a plain `http:` URL, in `fetch`
-     * and `prepareRequest`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+     * and `prepareRequest`, or when `prepareRequest` reached the Challenge through a redirect
+     * from one. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined

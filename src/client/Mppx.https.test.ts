@@ -100,6 +100,39 @@ describe('requireHttps', () => {
     expect((await mppx.fetch('https://example.test/paid')).status).toBe(200)
   })
 
+  test('prepareRequest: refuses a Challenge reached through a plain HTTP redirect', async () => {
+    const { createCredential, methods } = setup()
+    const requested: string[] = []
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const request = new Request(input)
+      requested.push(request.url)
+      if (new URL(request.url).pathname === '/start')
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://payee.test/paid' },
+        })
+      if (request.headers.has('Authorization')) return new Response('paid', { status: 200 })
+      return new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+      })
+    }) as unknown as typeof globalThis.fetch
+    const mppx = Mppx.create({ fetch, methods, polyfill: false, requireHttps: true })
+
+    await expect(mppx.prepareRequest('http://example.test/start')).rejects.toThrow(
+      'Refusing to send payment credential over plain HTTP to http://example.test: HTTPS is required.',
+    )
+    expect(requested).toEqual(['http://example.test/start', 'https://payee.test/paid'])
+    expect(createCredential).not.toHaveBeenCalled()
+
+    // A loopback hop stays allowed.
+    const prepared = await mppx.prepareRequest('http://localhost:3000/start')
+    expect(prepared.redirects).toEqual([
+      { from: 'http://localhost:3000/start', status: 302, to: 'https://payee.test/paid' },
+    ])
+    expect(prepared.payment).toBeDefined()
+  })
+
   test('Mppx.create: MPP_REQUIRE_HTTPS=1 turns it on', async () => {
     vi.stubEnv('MPP_REQUIRE_HTTPS', '1')
     const { fetch, methods } = setup()

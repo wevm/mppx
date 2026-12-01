@@ -395,6 +395,10 @@ export declare namespace serve {
     settleScheduled?: SettleChargedSessionChannel | undefined
     socket: Socket
     store: ChannelStore.ChannelStore | import('../../../Store.js').Store
+    /** URL the client connected to; synthetic requests go to it, as `https:` for `wss:` and
+     *  `http:` for `ws:`. With `requireHttps`, its scheme alone decides whether the socket
+     *  counts as HTTPS, since synthetic requests carry no forwarding headers: pass `wss:` when
+     *  the client connected over TLS, to this server or to a TLS-terminating proxy. */
     url: string | URL
   }
 }
