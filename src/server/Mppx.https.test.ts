@@ -128,7 +128,7 @@ describe('requireHttps', () => {
     const channelId = `0x${'11'.repeat(32)}` as const
 
     /** Sends one in-band authorization frame over a socket served at `url` and returns its answer. */
-    async function authorize(url: string) {
+    async function authorize(url: string, secure?: boolean) {
       const socketMethod = Method.toServer(
         Method.from({
           name: 'socket',
@@ -182,6 +182,7 @@ describe('requireHttps', () => {
             },
           }
         },
+        ...(secure !== undefined && { secure }),
         socket,
         store: Store.memory(),
         url,
@@ -201,6 +202,18 @@ describe('requireHttps', () => {
         expect((await authorize(url))?.mpp).toBe('payment-receipt')
       },
     )
+
+    test('accepts in-band Credentials on a ws: URL the server declares secure', async () => {
+      // A TLS-terminating proxy in front of a server that sees only ws:.
+      expect((await authorize('ws://example.test/stream', true))?.mpp).toBe('payment-receipt')
+    })
+
+    test('refuses in-band Credentials on a wss: URL the server declares not secure', async () => {
+      expect(await authorize('wss://example.test/stream', false)).toMatchObject({
+        mpp: 'payment-error',
+        status: 400,
+      })
+    })
 
     test('refuses in-band Credentials on a plain ws: URL', async () => {
       const message = await authorize('ws://example.test/stream')
