@@ -18,6 +18,7 @@ import * as CredentialExpiry from '../internal/CredentialExpiry.js'
 import * as Env from '../internal/env.js'
 import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
+import * as Https from '../internal/https.js'
 import * as PaymentReplay from '../internal/PaymentReplay.js'
 import type { DeepReadonly, MaybePromise } from '../internal/types.js'
 import { warnOnce } from '../internal/warnOnce.js'
@@ -565,6 +566,7 @@ export function create<
     challengeNonce = true,
     requiresAuth,
     realm = Env.get('realm'),
+    requireHttps = Https.required(),
     selectOffers,
     secretKey = Env.get('secretKey'),
     transport = Transport.http({ requiresAuth }) as transport,
@@ -638,6 +640,7 @@ export function create<
       preflight: mi.preflight as never,
       rebuildChallengeOnFailure: mi.rebuildChallengeOnFailure,
       request: mi.request as never,
+      requireHttps,
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
       secretKey,
@@ -1125,6 +1128,13 @@ export declare namespace create {
     challengeNonce?: boolean | undefined
     /** Array of configured methods. @example [tempo()] */
     methods: methods
+    /**
+     * Refuses to issue Challenges to HTTP requests that didn't arrive over HTTPS, answering 400
+     * instead. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed, and a
+     * TLS-terminating proxy's `Forwarded` or `X-Forwarded-Proto` header counts as HTTPS.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Uses `Payment-Authorization` for Payment credentials so `Authorization` remains available for application authentication. */
     requiresAuth?: transport extends Transport.Http ? boolean | undefined : never
     /** Server realm (e.g., hostname). Resolution order: explicit value > env vars (`MPP_REALM`, `FLY_APP_NAME`, `VERCEL_URL`, etc.) > request URL hostname > `"MPP Payment"`. */
@@ -1159,6 +1169,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     preflight,
     realm,
     rebuildChallengeOnFailure,
+    requireHttps,
     respond,
     secretKey,
     broadcast,
@@ -1222,6 +1233,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
       _paymentCheck: paymentCheck,
+      _requireHttps: requireHttps,
       _stableBinding: stableBinding as never,
       _transport: transport,
     } as unknown as ConfiguredHandler['_internal']
@@ -1231,6 +1243,9 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       input: Transport.InputOf,
       context?: unknown,
     ): Promise<MethodFn.Response> => {
+      // Challenges and Credentials don't cross plain HTTP when HTTPS is required.
+      if (requireHttps && input instanceof globalThis.Request && !Https.allowsRequest(input))
+        return { challenge: Https.refusal(), status: 402 } as MethodFn.Response
       // `compose` passes one identity context to every offer it calls, so each verifier runs
       // at most once per request; a route called directly creates its own.
       const identityContext = IdentityServer.contextOf(context)
@@ -2034,6 +2049,7 @@ declare namespace createMethodFn {
     realm: string | undefined
     rebuildChallengeOnFailure?: boolean | undefined
     request?: Method.RequestFn<method>
+    requireHttps?: boolean | undefined
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>
     secretKey: string
@@ -3009,6 +3025,8 @@ type ConfiguredHandler<transport extends Transport.AnyTransport = Transport.Http
     _identityHeaders?: Identity.ProtocolHeaders | undefined
     /** The route's payment check, compared across composed offers. */
     _paymentCheck?: Identity.PaymentCheck | undefined
+    /** Whether the route refuses requests that didn't arrive over HTTPS. */
+    _requireHttps?: boolean | undefined
     _transport: Transport.AnyTransport
   }
 }
@@ -3250,6 +3268,9 @@ function composeHandlers(
     )
 
   const offerSelector = selectOffers
+  const requireHttps = handlers.some((handler) =>
+    getConfiguredOffers(handler as ConfiguredHandler).some((offer) => offer._requireHttps),
+  )
   const offerEntries = handlers.map((handler) => {
     const internal = (handler as ConfiguredHandler)._internal
     const offer =
@@ -3266,6 +3287,9 @@ function composeHandlers(
     const identityContext = IdentityServer.contextOf(context)
     const call = (handler: (typeof handlers)[number]) =>
       (handler as InternalHandler)(input, identityContext)
+    // Refused before any offer runs, so no offer's Challenge is merged into the answer.
+    if (requireHttps && !Https.allowsRequest(input))
+      return { challenge: Https.refusal(), status: 402 } as MethodFn.Response<Transport.Http>
     // Serve service worker for html-enabled compose
     if (new URL(input.url).searchParams.has(Html.params.serviceWorker)) {
       const hasHtml = handlers.some((h) => (h as ConfiguredHandler)._internal?.html)

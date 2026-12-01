@@ -8,6 +8,7 @@ import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import { exactText } from '../../internal/exactText.js'
+import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
@@ -331,6 +332,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     methods,
     onChallenge,
     orderChallenges,
+    requireHttps = Https.required(),
     transport = Transport.http(),
     trustedTempoProofRealms,
   } = config
@@ -502,6 +504,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           initialRequest.input,
           fetchInit as RequestInit,
         )
+        // Refused before any credential is created, so nothing is signed or paid.
+        if (requireHttps && !Https.allows(resolveRequestUrl(paymentInput)))
+          throw Https.error(resolveRequestUrl(paymentInput))
         ProofRealm.assert(
           selectedChallenge,
           () => resolveRequestUrl(paymentInput),
@@ -883,6 +888,12 @@ export declare namespace from {
       | undefined
     /** Filters and sorts supported challenges before credential creation. */
     orderChallenges?: AcceptPayment.OrderChallenges<methods> | undefined
+    /**
+     * Throws instead of paying when the Credential would go to a plain `http:` URL. Loopback hosts
+     * (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Transport to use for challenge extraction and credential attachment. */
     transport?: Transport.AnyTransport | undefined
     /**

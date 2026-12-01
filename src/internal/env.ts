@@ -9,6 +9,7 @@ const variables = {
     'VERCEL_URL',
     'WEBSITE_HOSTNAME',
   ],
+  requireHttps: ['MPP_REQUIRE_HTTPS'],
   secretKey: ['MPP_SECRET_KEY'],
 } as const satisfies Record<string, readonly string[]>
 

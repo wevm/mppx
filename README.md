@@ -82,6 +82,10 @@ Mppx.create({
 const res = await fetch('https://mpp.dev/api/ping/paid')
 ```
 
+### HTTPS
+
+The specification requires TLS for Payment flows. Set `MPP_REQUIRE_HTTPS=1` (or pass `requireHttps: true` to `Mppx.create`) to enforce it: servers answer plain HTTP requests with `400` instead of a Challenge, and clients throw instead of sending a Credential to an `http:` URL. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed, and servers behind a TLS-terminating proxy read its `Forwarded` or `X-Forwarded-Proto` header. Plain HTTP is allowed by default.
+
 ## Examples
 
 | Example                                                | Description                                          |

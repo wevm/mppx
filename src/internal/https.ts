@@ -1,0 +1,86 @@
+import * as Errors from '../Errors.js'
+import * as Env from './env.js'
+
+/**
+ * Whether the `MPP_REQUIRE_HTTPS` environment variable (`1` or `true`) turns on HTTPS
+ * enforcement: servers then refuse to issue Payment Challenges over plain HTTP, and clients refuse
+ * to send Payment Credentials over it. Off when unset, and in runtimes without environment
+ * variables (browsers).
+ */
+export function required(): boolean {
+  const value = Env.get('requireHttps')?.trim().toLowerCase()
+  return value === '1' || value === 'true'
+}
+
+/**
+ * Whether a URL may carry Payment Credentials when HTTPS is required: any URL but plain `http:`
+ * to a host other than loopback (`localhost`, `127.0.0.0/8`, `::1`).
+ */
+export function allows(url: URL): boolean {
+  return url.protocol !== 'http:' || isLoopback(url.hostname)
+}
+
+/**
+ * Whether a server request arrived over HTTPS or on loopback. A TLS-terminating proxy's
+ * `Forwarded` (`proto`, `host`) or `X-Forwarded-Proto` and `X-Forwarded-Host` headers take
+ * precedence over the request URL: they describe the request as the first proxy received it.
+ */
+export function allowsRequest(request: Request): boolean {
+  const { headers } = request
+  const url = new URL(request.url)
+  const proto =
+    forwarded(headers, 'proto') ?? first(headers.get('x-forwarded-proto')) ?? url.protocol
+  if (proto.toLowerCase().replace(/:$/, '') === 'https') return true
+  const host = forwarded(headers, 'host') ?? first(headers.get('x-forwarded-host'))
+  return isLoopback(host === undefined ? url.hostname : hostname(host))
+}
+
+/** The 400 a server answers instead of a Challenge to a request that did not use HTTPS. */
+export function refusal(): Response {
+  const error = new Errors.BadRequestError({ reason: 'Payment requires HTTPS' })
+  return new Response(JSON.stringify(error.toProblemDetails()), {
+    status: error.status,
+    headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/problem+json' },
+  })
+}
+
+/** The error a client throws instead of sending a Payment Credential to a plain HTTP URL. */
+export function error(url: URL): Error {
+  return new Error(
+    `Refusing to send payment credential over plain HTTP to ${url.origin}: HTTPS is required.`,
+  )
+}
+
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
+}
+
+/** The hostname of a `host[:port]` header value. */
+function hostname(host: string): string {
+  try {
+    return new URL(`http://${host}`).hostname
+  } catch {
+    return host
+  }
+}
+
+/** The first value of a comma-separated header. */
+function first(value: string | null): string | undefined {
+  return value?.split(',')[0]?.trim() || undefined
+}
+
+/** A parameter of the first `Forwarded` element (RFC 7239), unquoted. */
+function forwarded(headers: Headers, name: 'host' | 'proto'): string | undefined {
+  for (const pair of headers.get('forwarded')?.split(',')[0]?.split(';') ?? []) {
+    const index = pair.indexOf('=')
+    if (index < 0 || pair.slice(0, index).trim().toLowerCase() !== name) continue
+    return (
+      pair
+        .slice(index + 1)
+        .trim()
+        .replace(/^"(.*)"$/, '$1') || undefined
+    )
+  }
+  return undefined
+}

@@ -7,6 +7,7 @@ import * as IdentityHeaders from '../identity/Headers.js'
 import type * as Identity from '../identity/Types.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
 import { exactText } from '../internal/exactText.js'
+import * as Https from '../internal/https.js'
 import type * as Method from '../Method.js'
 import type * as z from '../zod.js'
 import * as Fetch from './internal/Fetch.js'
@@ -221,6 +222,7 @@ export function create<
     acceptPaymentPolicy = polyfill && typeof globalThis.location !== 'undefined'
       ? 'same-origin'
       : 'always',
+    requireHttps = Https.required(),
     transport = Transport.http() as transport,
     trustedTempoProofRealms,
   } = config
@@ -253,6 +255,7 @@ export function create<
     ...(resolvedOnChallenge && { onChallenge: resolvedOnChallenge }),
     ...(orderChallenges && { orderChallenges }),
     methods,
+    requireHttps,
     transport,
     ...(trustedTempoProofRealms && { trustedTempoProofRealms }),
   } satisfies Fetch.from.Config<FlattenMethods<methods>>
@@ -505,6 +508,9 @@ export function create<
         redirects: preparedHttp.redirects,
       })
     }
+    // Refused before any credential is created, so nothing is signed or paid.
+    const replayUrl = new URL(preparedHttp.replayRequest.url)
+    if (requireHttps && !Https.allows(replayUrl)) throw Https.error(replayUrl)
 
     const payment = (await preparePayment(preparedHttp.response as never, {
       ...paymentOptions,
@@ -698,6 +704,12 @@ export declare namespace create {
     methods: methods
     /** Whether to polyfill `globalThis.fetch` with the payment-aware wrapper. @default true */
     polyfill?: boolean | undefined
+    /**
+     * Throws instead of paying when the Credential would go to a plain `http:` URL, in `fetch`
+     * and `prepareRequest`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Transport to use (defaults to HTTP). */
     transport?: transport | undefined
     /**
