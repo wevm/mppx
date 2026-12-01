@@ -140,6 +140,7 @@ type BootstrapPreflightParameters = {
   realm: string
   resolveChannelId?: ResolveSessionChannelId | undefined
   secretKey: string
+  secretKeys: readonly string[]
   store: ChannelStore.ChannelStore
 }
 
@@ -259,10 +260,10 @@ async function verifyBootstrapCredential(parameters: {
   charge: BootstrapCharge
   credential: Credential.Credential
   rawRequest: BootstrapChargeRequest
-  secretKey: string
+  secretKeys: readonly string[]
 }) {
-  const { challenge, charge, credential, rawRequest, secretKey } = parameters
-  if (!Challenge.verify(credential.challenge, { secretKey }))
+  const { challenge, charge, credential, rawRequest, secretKeys } = parameters
+  if (!Challenge.verify(credential.challenge, { secretKey: secretKeys }))
     throw new Errors.InvalidChallengeError({
       id: credential.challenge.id,
       reason: 'challenge was not issued by this server',
@@ -300,7 +301,7 @@ async function handleBootstrapPreflight(
       charge: parameters.charge,
       credential: parameters.credential,
       rawRequest: request,
-      secretKey: parameters.secretKey,
+      secretKeys: parameters.secretKeys,
     })
   } catch (error) {
     return respondBootstrapChallenge(
@@ -649,7 +650,16 @@ export function session<const parameters extends session.Parameters>(
     transport: deriveTransport<parameters>(transport),
 
     preflight: parameters.bootstrap
-      ? async ({ capturedRequest, credential, expires, input, options, realm, secretKey }) => {
+      ? async ({
+          capturedRequest,
+          credential,
+          expires,
+          input,
+          options,
+          realm,
+          secretKey,
+          secretKeys,
+        }) => {
           if (input.method !== 'HEAD') return undefined
           return handleBootstrapPreflight({
             capturedRequest,
@@ -666,6 +676,7 @@ export function session<const parameters extends session.Parameters>(
             realm,
             resolveChannelId: parameters.resolveChannelId,
             secretKey,
+            secretKeys,
             store,
           })
         }
