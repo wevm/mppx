@@ -504,9 +504,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           initialRequest.input,
           fetchInit as RequestInit,
         )
-        // A copy of a caller's URL object: a change the caller makes to it while the Credential
-        // is created does not reach the paid retry, which goes to the URL checked here.
-        const paymentInput = retryInput instanceof URL ? new URL(retryInput.href) : retryInput
+        // With HTTPS required, a copy of a caller's URL object: a change the caller makes to it
+        // while the Credential is created does not reach the paid retry, which goes to the URL
+        // checked here. Otherwise the caller's input passes through as given.
+        const paymentInput =
+          requireHttps && retryInput instanceof URL ? new URL(retryInput.href) : retryInput
         // Refused before any credential is created, so nothing is signed or paid.
         if (requireHttps) assertHttps(paymentInput)
         ProofRealm.assert(
