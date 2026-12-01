@@ -1,3 +1,4 @@
+import { Challenge, Method, z } from 'mppx'
 import { describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 
@@ -264,6 +265,62 @@ describe('replay review fixes', () => {
 
     expect(retry.status).toBe(200)
     expect(onPayment).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  test('answers several Payment credentials with 400, not the stored delivery', async () => {
+    const verify = vi.fn(async () => ({
+      method: 'mock',
+      reference: 'ref',
+      status: 'success' as const,
+      timestamp: new Date().toISOString(),
+    }))
+    const method = Method.toServer(
+      Method.from({
+        name: 'mock',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      { verify },
+    )
+    const mppx = Mppx.create({
+      methods: [method],
+      realm: 'proxy.example',
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const fetch = vi.fn(async () => Response.json({ ok: true })) as typeof globalThis.fetch
+    const proxy = Proxy.create({
+      fetch,
+      replay: { authority: 'test', store: Store.memory() },
+      services: [
+        Service.from('api', {
+          baseUrl: 'https://upstream.example',
+          routes: { 'POST /generate': mppx.charge({ amount: '1' }) },
+        }),
+      ],
+    })
+    const request = (headers: Record<string, string> = {}) =>
+      new Request('https://proxy.example/api/generate', { body: '{}', headers, method: 'POST' })
+    const challenge = Challenge.fromResponse(await proxy.fetch(request()))
+    const credential = (token: string) => Credential.serialize({ challenge, payload: { token } })
+
+    expect((await proxy.fetch(request({ Authorization: credential('a') }))).status).toBe(200)
+    await new Promise((r) => setTimeout(r, 0))
+    for (const headers of [
+      { Authorization: `${credential('a')}, ${credential('b')}` },
+      { Authorization: credential('a'), 'Payment-Authorization': credential('b') },
+    ]) {
+      const response = await proxy.fetch(request(headers))
+      expect(response.status).toBe(400)
+      expect(response.headers.has('WWW-Authenticate')).toBe(false)
+      expect(((await response.json()) as { type: string }).type).toBe(
+        'https://paymentauth.org/problems/bad-request',
+      )
+    }
+    expect(verify).toHaveBeenCalledTimes(1)
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
