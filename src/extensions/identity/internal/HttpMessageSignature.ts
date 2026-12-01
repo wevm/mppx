@@ -142,6 +142,10 @@ export async function sign(
     parameters,
     tag: options.tag,
   }
+  for (const component of input.components) {
+    const reason = unsupportedParameters(component)
+    if (reason) throw new Error(reason)
+  }
   if (!hasValidComponents(input.components))
     throw new Error('Covered components must be unique and must not include "@signature-params".')
   // Check the existing signatures first, so a request this refuses never reaches a remote signer.
@@ -474,6 +478,18 @@ function signatureBase(request: Request, input: SignatureInput): string {
   return lines.join('\n')
 }
 
+/**
+ * Why a component's parameters are unsupported, if they are: derived components take none, and
+ * a field takes only `key`. {@link componentValue} refuses the same components when it reads them.
+ */
+function unsupportedParameters({ id, parameters }: Component): string | undefined {
+  if (!parameters?.size) return undefined
+  if (id.startsWith('@')) return `Unsupported parameters for "${id}".`
+  if (parameters.size !== 1 || typeof parameters.get('key') !== 'string')
+    return `Unsupported parameters for signed HTTP header "${id}".`
+  return undefined
+}
+
 function componentValue(request: Request, component: Component): string {
   const url = new URL(request.url)
   if (component.id === Constants.components.method) {
@@ -548,21 +564,28 @@ export function coversWholeField(components: readonly Component[], id: string): 
   return components.some((component) => component.id === id && !component.parameters?.size)
 }
 
-/** RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`. */
+/**
+ * RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`.
+ *
+ * This runs before any key lookup, so it compares components by identifier and their one
+ * supported `key` parameter rather than serializing parameters. Components with any other
+ * parameters are refused here, as the signature base refuses them later.
+ */
 function hasValidComponents(components: readonly Component[]): boolean {
-  const ids = new Set<string>()
-  const repeated = new Set<string>()
-  for (const { id } of components) {
+  const seen = new Set<string>()
+  for (const { id, parameters } of components) {
     if (id === Constants.components.signatureParams) return false
-    if (ids.has(id)) repeated.add(id)
-    ids.add(id)
+    let identifier = id
+    if (parameters?.size) {
+      const key = parameters.get('key')
+      if (parameters.size !== 1 || typeof key !== 'string') return false
+      // Identifiers and keys are printable ASCII, so a newline separates them unambiguously.
+      identifier = `${id}\n${key}`
+    }
+    if (seen.has(identifier)) return false
+    seen.add(identifier)
   }
-  if (!repeated.size) return true
-  // Only components that share an identifier can collide once their parameters are serialized.
-  const identifiers = components
-    .filter((component) => repeated.has(component.id))
-    .map(serializeComponent)
-  return new Set(identifiers).size === identifiers.length
+  return true
 }
 
 function serializeComponent(component: Component): string {

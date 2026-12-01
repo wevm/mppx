@@ -1,0 +1,203 @@
+import { createHash } from 'node:crypto'
+
+import { Elysia } from 'elysia'
+import express from 'express'
+import { BodyDigest, Challenge, Credential, Method, z } from 'mppx'
+import { Mppx as Mppx_elysia } from 'mppx/elysia'
+import { Mppx as Mppx_express } from 'mppx/express'
+import type * as Identity from 'mppx/identity'
+import { Mppx } from 'mppx/server'
+import { afterEach, expect, test, vi } from 'vp/test'
+import * as Http from '~test/Http.js'
+
+const secretKey = 'test-secret-key-test-secret-key-32'
+const realm = 'example.test'
+const routeOptions = { amount: '1', currency: 'USD', digest: true } as const
+const path = '/paid?b=2&a=%20one'
+// Whitespace a JSON parser drops, so a re-serialized body no longer matches.
+const body = '{ "prompt" : "hello" }'
+const signatureHeader = 'x-test-signature'
+
+/** Signs the request target (path and query) and the raw body, as a body-covering signature does. */
+function sign(target: string, payload: string) {
+  return createHash('sha256').update(`${target}\n${payload}`).digest('hex')
+}
+
+/** A request-stage identity verifier that checks the signature over the target and raw body. */
+const verifier: Identity.Verifier = {
+  async verify(request) {
+    const url = new URL(request.url)
+    const payload = await request.clone().text()
+    return request.headers.get(signatureHeader) === sign(`${url.pathname}${url.search}`, payload)
+      ? { status: 'valid', value: true }
+      : { status: 'invalid', reason: 'Signature does not cover this request.' }
+  },
+}
+
+function methods() {
+  const verify = vi.fn(async () => ({
+    method: 'mock',
+    reference: 'paid',
+    status: 'success' as const,
+    timestamp: new Date().toISOString(),
+  }))
+  const method = Method.toServer(
+    Method.from({
+      name: 'mock',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string() }),
+      },
+    }),
+    { verify: verify as never },
+  )
+  return { method, verify }
+}
+
+/** Runs the signed 402 then paid flow against a server and checks every step. */
+async function expectSignedFlow(
+  origin: string,
+  verify: ReturnType<typeof vi.fn>,
+  handle: (input: string, init: RequestInit) => Promise<Response> = fetch,
+  checkBody = true,
+) {
+  const signature = sign(path, body)
+  const send = (headers: Record<string, string> = {}, target = path) =>
+    handle(`${origin}${target}`, {
+      body,
+      headers: { 'content-type': 'application/json', [signatureHeader]: signature, ...headers },
+      method: 'POST',
+    })
+
+  // The signature covers the original query: a different target does not verify.
+  expect((await send({}, '/paid?a=%20one&b=2')).status).toBe(401)
+
+  const issued = await send()
+  expect(issued.status).toBe(402)
+  const challenge = Challenge.fromResponse(issued)
+  expect(challenge.digest).toBe(BodyDigest.compute(body))
+
+  const authorization = Credential.serialize({ challenge, payload: { token: 'valid' } })
+  const paid = await send({ Authorization: authorization })
+  expect(paid.status).toBe(200)
+  expect(paid.headers.has('Payment-Receipt')).toBe(true)
+  if (checkBody) expect(await paid.json()).toEqual({ prompt: 'hello' })
+  expect(verify).toHaveBeenCalledTimes(1)
+}
+
+const servers: Http.TestServer[] = []
+afterEach(() => {
+  for (const server of servers.splice(0)) server.close()
+})
+
+function listen(app: express.Express) {
+  return new Promise<Http.TestServer>((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as { port: number }
+      const wrapped = Http.wrapServer(server, { port, url: `http://127.0.0.1:${port}` })
+      servers.push(wrapped)
+      resolve(wrapped)
+    })
+  })
+}
+
+test('express: a body parser verify callback keeps the raw body for signatures and digests', async () => {
+  const { method, verify } = methods()
+  const mppx = Mppx_express.create({ methods: [method], realm, secretKey })
+  const app = express()
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        ;(req as { rawBody?: Buffer }).rawBody = buf
+      },
+    }),
+  )
+  app.post('/paid', mppx.charge({ ...routeOptions, identity: [verifier] }), (req, res) => {
+    res.json(req.body)
+  })
+  const server = await listen(app)
+  await expectSignedFlow(server.url, verify)
+})
+
+test('express: express.raw() bodies reach mppx as sent', async () => {
+  const { method, verify } = methods()
+  const mppx = Mppx_express.create({ methods: [method], realm, secretKey })
+  const app = express()
+  const router = express.Router()
+  router.post(
+    '/paid',
+    express.raw({ type: '*/*' }),
+    mppx.charge({ ...routeOptions, identity: [verifier] }),
+    (req, res) => {
+      res.json(JSON.parse((req.body as Buffer).toString()))
+    },
+  )
+  app.use(router)
+  const server = await listen(app)
+  await expectSignedFlow(server.url, verify)
+})
+
+test('express: a parsed JSON body without raw bytes is serialized again', async () => {
+  const { method } = methods()
+  const mppx = Mppx_express.create({ methods: [method], realm, secretKey })
+  const app = express()
+  app.use(express.json())
+  app.post('/paid', mppx.charge(routeOptions), (req, res) => {
+    res.json(req.body)
+  })
+  const server = await listen(app)
+  const issued = await fetch(`${server.url}${path}`, {
+    body,
+    headers: { 'content-type': 'application/json' },
+    method: 'POST',
+  })
+  expect(issued.status).toBe(402)
+  expect(Challenge.fromResponse(issued).digest).toBe(BodyDigest.compute('{"prompt":"hello"}'))
+})
+
+test("elysia: a guarded route with parse: 'none' verifies the raw body and query", async () => {
+  const { method, verify } = methods()
+  const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
+  const app = new Elysia().guard(mppx.charge({ ...routeOptions, identity: [verifier] }), (app) =>
+    app.post('/paid', async ({ request }) => JSON.parse(await request.text()), { parse: 'none' }),
+  )
+  await expectSignedFlow('http://localhost', verify, (input, init) =>
+    app.handle(new Request(input, init)),
+  )
+})
+
+test.each([true, false])(
+  'elysia (aot: %s): a digest route that reads body is refused without a Challenge',
+  async (aot) => {
+    const { method, verify } = methods()
+    const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
+    const app = new Elysia({ aot }).guard(mppx.charge(routeOptions), (app) =>
+      app.post('/paid', ({ body }) => body as Record<string, unknown>),
+    )
+    const response = await app.handle(
+      new Request(`http://localhost${path}`, {
+        body,
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      }),
+    )
+    expect(response.status).toBe(500)
+    expect(response.headers.has('WWW-Authenticate')).toBe(false)
+    expect(verify).not.toHaveBeenCalled()
+  },
+)
+
+test('Mppx.toNodeListener: the handler gets the raw body and query', async () => {
+  const { method, verify } = methods()
+  const mppx = Mppx.create({ methods: [method], realm, secretKey })
+  const listener = Mppx.toNodeListener(mppx.charge({ ...routeOptions, identity: [verifier] }))
+  const server = await Http.createServer(async (req, res) => {
+    const result = await listener(req, res)
+    if (result.status === 402) return
+    res.setHeader('content-type', 'application/json')
+    res.end(body)
+  })
+  servers.push(server)
+  await expectSignedFlow(server.url.replace(/\/$/, ''), verify)
+})

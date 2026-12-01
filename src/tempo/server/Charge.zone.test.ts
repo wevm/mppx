@@ -440,7 +440,7 @@ describe('tempo.charge zone credentials', () => {
   test.each([-1, Number.NaN, Zone.redemptionGraceMs + 1])(
     'rejects zoneCredentialGraceMs %s',
     (zoneCredentialGraceMs) => {
-      expect(() => setup({ zoneCredentialGraceMs })).toThrow('zoneCredentialGraceMs')
+      expect(() => setup({ zoneCredentialGraceMs })).toThrow('`credentialGraceMs` must be')
     },
   )
 
@@ -460,10 +460,10 @@ describe('tempo.charge zone credentials', () => {
     const { challenge: c } = await challenge({
       expires: new Date(Date.now() - 1_000).toISOString(),
     })
-    const hash = Credential.serialize(
-      Credential.from({ challenge: c, payload: { hash: settlementHash, type: 'hash' } }),
+    const transaction = Credential.serialize(
+      Credential.from({ challenge: c, payload: { signature: '0x76', type: 'transaction' } }),
     )
-    const error = await server.verifyCredential(hash).catch((e) => e)
+    const error = await server.verifyCredential(transaction).catch((e) => e)
     expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
