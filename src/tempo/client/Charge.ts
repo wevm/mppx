@@ -400,9 +400,13 @@ export function charge(parameters: charge.Parameters = {}) {
         if (mode === 'push' && account.type !== 'local') return undefined
         // Without one the chain pays fees in the payment currency, which may not pay fees. A failed
         // lookup leaves the choice to the chain, as before.
-        return resolvePayerFeeToken({ account: account.address, chainId, client, currency }).catch(
-          () => undefined,
-        )
+        return resolvePayerFeeToken({
+          account: account.address,
+          amount: BigInt(amount),
+          chainId,
+          client,
+          currency,
+        }).catch(() => undefined)
       })()
 
       const validBefore = (() => {
