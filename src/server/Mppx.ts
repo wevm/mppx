@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 
+import { Json } from 'ox'
+
 import * as BodyDigest from '../BodyDigest.js'
 import * as Challenge from '../Challenge.js'
 import * as Constants from '../Constants.js'
@@ -1199,6 +1201,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     const paymentCheck = identityRoute.payment
     const identityRequirements = paymentCheck?.requires ?? []
     const hasIdentity = identityRoute.request.length > 0 || paymentCheck !== undefined
+    const identityHeaders = IdentityServer.headersOf([...identityRoute.request, paymentCheck])
+    const identityReadsAuthorization =
+      identityRoute.request.some((verifier) => verifier.authorization) ||
+      paymentCheck?.authorization === true
     // A verifier that reads Authorization would lose its credential to the Payment Credential.
     if (
       (identityRoute.request.some((verifier) => verifier.authorization) ||
@@ -1243,7 +1249,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
       _digest: digest === true,
       _identity: hasIdentity,
-      _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
+      _identityHeaders: identityHeaders,
       _paymentCheck: paymentCheck,
       _stableBinding: stableBinding as never,
       _transport: transport,
@@ -1779,29 +1785,12 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
 
       // On a route that honors Idempotency-Key, a duplicate of a paid request gets the stored
       // response (or a 409 or 422) on the non-200 branch, so neither the payment nor the handler
-      // runs again.
-      // A Credential whose payload the method rejects is turned away below without reading the
-      // body, so only a well-formed one has its body read to fingerprint the request.
+      // runs again. It is looked up once the Credential parsed and the identity checks passed, so
+      // a request they reject never reads the body or gets a stored response.
       const keyed =
-        idempotency &&
+        idempotency !== undefined &&
         input instanceof globalThis.Request &&
-        input.headers.has(Idempotency.header) &&
-        method.schema.credential.payload.safeParse(credential.payload).success
-          ? await Idempotency.from(idempotency, {
-              bodyDigest,
-              capturedRequest,
-              challengeFromTransport,
-              credential,
-              input,
-            })
-          : undefined
-      if (keyed instanceof globalThis.Response)
-        return { challenge: keyed, status: 402 } as MethodFn.Response
-      const idempotent = keyed
-      if (idempotent) {
-        const duplicate = await Idempotency.find(idempotent)
-        if (duplicate) return { challenge: duplicate, status: 402 } as MethodFn.Response
-      }
+        input.headers.has(Idempotency.header)
 
       const rejectExpiry = async (error: Errors.PaymentError) => {
         await emitPaymentFailed({
@@ -1826,14 +1815,17 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // Reject credentials without expires (fail-closed) or with expired timestamp, unless this
       // same Credential already paid for this request: then it is recovered after the identity
       // check.
+      // A request with an Idempotency-Key whose Challenge expired may still get its stored
+      // response, so its expiry is decided after that lookup.
       let expired: Errors.PaymentExpiredError | undefined
       try {
         CredentialExpiry.assertFor(method, credential)
       } catch (error) {
         if (
-          !recoverable ||
           !(error instanceof Errors.PaymentExpiredError) ||
-          !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))
+          (!keyed &&
+            (!recoverable ||
+              !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))))
         )
           return rejectExpiry(error as Errors.PaymentError)
         expired = error
@@ -1892,6 +1884,37 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         // pay again. Reject without a Challenge, like a replayed Credential.
         return identityRejection(checked)
       }
+
+      const claimed = keyed
+        ? await Idempotency.from(idempotency, {
+            bodyDigest,
+            capturedRequest,
+            challengeFromTransport,
+            credential,
+            identity: hasIdentity
+              ? identityScope(input as globalThis.Request, identityState, {
+                  authorization: identityReadsAuthorization,
+                  checks: [...identityRoute.request, paymentCheck],
+                  headers: identityHeaders.request,
+                })
+              : undefined,
+            input: input as globalThis.Request,
+          })
+        : undefined
+      if (claimed instanceof globalThis.Response)
+        return { challenge: claimed, status: 402 } as MethodFn.Response
+      const idempotent = claimed
+      if (idempotent) {
+        const duplicate = await Idempotency.find(idempotent)
+        if (duplicate) return { challenge: duplicate, status: 402 } as MethodFn.Response
+      }
+      if (
+        keyed &&
+        expired &&
+        (!recoverable ||
+          !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false })))
+      )
+        return rejectExpiry(expired)
 
       // Holds the key before settling, so a concurrent duplicate gets a 409 instead of paying.
       if (idempotent) {
@@ -2535,6 +2558,36 @@ const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
  * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
  * the body stays available to the route.
  */
+/**
+ * What a route's identity checks saw on `input`: the proofs they read and the values they
+ * verified, so an Idempotency-Key answers only a request that proved the same identity. A value
+ * that cannot be serialized is left to its proof.
+ */
+function identityScope(
+  input: globalThis.Request,
+  state: IdentityServer.State,
+  options: {
+    authorization: boolean
+    checks: readonly (Identity.Verifier | Identity.PaymentCheck | undefined)[]
+    headers: readonly string[]
+  },
+): unknown {
+  const results = IdentityServer.results(state)
+  const values = options.checks.map((check) => {
+    if (!check) return null
+    try {
+      return Json.stringify(results.get(check) ?? null)
+    } catch {
+      return null
+    }
+  })
+  return [
+    options.headers.map((name) => input.headers.get(name)),
+    options.authorization ? input.headers.get('authorization') : null,
+    values,
+  ]
+}
+
 async function computeBodyDigest(input: unknown): Promise<string | undefined> {
   if (!(input instanceof globalThis.Request) || input.body === null) return undefined
   let digest = bodyDigests.get(input)

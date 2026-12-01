@@ -1,6 +1,8 @@
+import express from 'express'
 import { Hono } from 'hono'
 import { Challenge, Credential, Errors, Method, z } from 'mppx'
 import { evm as clientEvm, Mppx as ClientMppx } from 'mppx/client'
+import { payment as expressPayment } from 'mppx/express'
 import { payment } from 'mppx/hono'
 import { evm, Mppx, Store, Transport } from 'mppx/server'
 import { Types } from 'mppx/x402'
@@ -18,7 +20,10 @@ afterEach(() => {
 
 function setup(
   idempotency: Partial<Mppx.IdempotencyOptions> | false = {},
-  parameters: { transport?: Transport.Http | undefined } = {},
+  parameters: {
+    route?: Record<string, unknown> | undefined
+    transport?: Transport.Http | undefined
+  } = {},
 ) {
   const verify = vi.fn(async () => ({
     method: 'mock',
@@ -46,6 +51,7 @@ function setup(
   })
   const handler = mppx.charge({
     ...options,
+    ...(parameters.route as {}),
     ...(idempotency ? { idempotency: { store, ...idempotency } } : {}),
   })
   let runs = 0
@@ -63,13 +69,14 @@ function request(
   parameters: {
     body?: string | undefined
     challenge?: Challenge.Challenge | undefined
+    headers?: Record<string, string> | undefined
     key?: string | undefined
     token?: string | undefined
     url?: string | undefined
   } = {},
 ) {
   const { body, challenge, key, token = 'valid', url = 'https://example.test/orders' } = parameters
-  const headers = new Headers()
+  const headers = new Headers(parameters.headers)
   if (challenge)
     headers.set('Authorization', Credential.serialize({ challenge, payload: { token } }))
   if (key) headers.set('Idempotency-Key', key)
@@ -451,6 +458,255 @@ describe('idempotency', () => {
     expect(duplicate.headers.get('Payment-Receipt')).toBe(first.headers.get('Payment-Receipt'))
     expect(verify).toHaveBeenCalledTimes(1)
     expect(runs).toBe(1)
+  })
+
+  test('runs the identity payment check before answering a duplicate', async () => {
+    let allowed = true
+    const { mppx, runs, serve, verify } = setup(
+      {},
+      {
+        route: {
+          identity: {
+            payment: {
+              requires: [{ type: 'kyc' }],
+              verify: () =>
+                allowed
+                  ? { status: 'valid', value: 'alice' }
+                  : { reason: 'Identity revoked', status: 'forbidden' },
+            },
+          },
+        },
+      },
+    )
+    const challenge = await mppx.challenge.mock.charge(options)
+    await (await serve(request({ challenge, key: 'order-1' }))).text()
+    allowed = false
+    const duplicate = await serve(request({ challenge, key: 'order-1' }))
+    expect(duplicate.status).toBe(403)
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(runs()).toBe(1)
+  })
+
+  test('answers a duplicate with an expired Challenge only after the identity payment check', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let allowed = true
+    const { mppx, serve } = setup(
+      {},
+      {
+        route: {
+          identity: {
+            payment: {
+              requires: [{ type: 'kyc' }],
+              verify: () =>
+                allowed
+                  ? { status: 'valid', value: 'alice' }
+                  : { reason: 'Identity revoked', status: 'forbidden' },
+            },
+          },
+        },
+      },
+    )
+    const challenge = await mppx.challenge.mock.charge(options)
+    await (await serve(request({ challenge, key: 'order-1' }))).text()
+    vi.setSystemTime(Date.now() + 6 * 60_000)
+    expect(await (await serve(request({ challenge, key: 'order-1' }))).json()).toEqual({ run: 1 })
+    allowed = false
+    expect((await serve(request({ challenge, key: 'order-1' }))).status).toBe(403)
+  })
+
+  test('scopes the key to the identity the request proved', async () => {
+    const { mppx, serve } = setup(
+      {},
+      {
+        route: {
+          identity: [
+            {
+              headers: { request: ['X-User'] },
+              verify: (input: Request) => ({ status: 'valid', value: input.headers.get('X-User') }),
+            },
+          ],
+        },
+      },
+    )
+    const challenge = await mppx.challenge.mock.charge(options)
+    const send = (user: string) =>
+      serve(request({ challenge, headers: { 'X-User': user }, key: 'order-1' }))
+    await (await send('alice')).text()
+    expect(await (await send('alice')).json()).toEqual({ run: 1 })
+    expect(await (await send('bob')).json()).toEqual({ run: 2 })
+  })
+
+  test('leaves a newer claim alone when an expired request finishes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { mppx, serve } = setup({ ttl: 1_000 })
+    const challenge = await mppx.challenge.mock.charge(options)
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const slow = await serve(
+      request({ challenge, key: 'order-1' }),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              controller = c
+            },
+          }),
+        ),
+    )
+    vi.setSystemTime(Date.now() + 1_001)
+    expect(await (await serve(request({ challenge, key: 'order-1' }))).json()).toEqual({ run: 2 })
+    controller.enqueue(new TextEncoder().encode('{"run":1}'))
+    controller.close()
+    expect(await slow.text()).toBe('{"run":1}')
+    expect(await (await serve(request({ challenge, key: 'order-1' }))).json()).toEqual({ run: 2 })
+  })
+
+  test('stores the bytes it delivered when a chunk buffer is reused after it is read', async () => {
+    const { mppx, serve } = setup()
+    const challenge = await mppx.challenge.mock.charge(options)
+    const buffer = new TextEncoder().encode('{"run":1}')
+    const first = await serve(
+      request({ challenge, key: 'order-1' }),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(buffer)
+              c.close()
+            },
+          }),
+        ),
+    )
+    const reader = first.body!.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      // The reader reuses the chunk it was sent, as a pooled writer does.
+      value.fill(0x20)
+    }
+    buffer.fill(0x20)
+    expect(await (await serve(request({ challenge, key: 'order-1' }))).text()).toBe('{"run":1}')
+  })
+
+  test('stores the record before the last byte of a fixed-length response', async () => {
+    const { mppx, serve, store } = setup()
+    const put = store.put
+    store.put = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return put(...args)
+    }
+    const challenge = await mppx.challenge.mock.charge(options)
+    const first = await serve(
+      request({ challenge, key: 'order-1' }),
+      () => new Response('{"run":1}', { headers: { 'Content-Length': '9' } }),
+    )
+    const reader = first.body!.getReader()
+    const { value } = await reader.read()
+    expect(new TextDecoder().decode(value)).toBe('{"run":1}')
+    const duplicate = await serve(request({ challenge, key: 'order-1' }))
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({ run: 1 })
+  })
+
+  describe('behind the Express middleware', () => {
+    async function listen(app: express.Express) {
+      return new Promise<{ close: () => void; url: string }>((resolve) => {
+        const server = app.listen(0, () => {
+          const { port } = server.address() as { port: number }
+          resolve({ close: () => server.close(), url: `http://localhost:${port}/orders` })
+        })
+      })
+    }
+
+    async function paidHeaders(url: string, init: RequestInit = {}) {
+      const challenge = Challenge.fromResponse(await fetch(url, init))
+      return {
+        Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
+        'Idempotency-Key': 'order-1',
+      }
+    }
+
+    test('replays every Set-Cookie of the stored response', async () => {
+      const { mppx, verify } = setup(false)
+      const app = express()
+      let runs = 0
+      app.get(
+        '/orders',
+        expressPayment(mppx.charge, { ...options, idempotency: { store: Store.memory() } }),
+        (_req, res) => {
+          runs++
+          res.append('Set-Cookie', 'a=1')
+          res.append('Set-Cookie', 'b=2')
+          res.json({ run: runs })
+        },
+      )
+      const server = await listen(app)
+      try {
+        const headers = await paidHeaders(server.url)
+        const first = await fetch(server.url, { headers })
+        expect(first.headers.getSetCookie()).toEqual(['a=1', 'b=2'])
+        expect(await first.json()).toEqual({ run: 1 })
+        const duplicate = await fetch(server.url, { headers })
+        expect(duplicate.headers.getSetCookie()).toEqual(['a=1', 'b=2'])
+        expect(await duplicate.json()).toEqual({ run: 1 })
+        expect(verify).toHaveBeenCalledTimes(1)
+      } finally {
+        server.close()
+      }
+    })
+
+    test('stores a HEAD response', async () => {
+      const { mppx, verify } = setup(false)
+      const app = express()
+      let runs = 0
+      app.get(
+        '/orders',
+        expressPayment(mppx.charge, { ...options, idempotency: { store: Store.memory() } }),
+        (_req, res) => {
+          runs++
+          res.send('hello')
+        },
+      )
+      const server = await listen(app)
+      try {
+        const headers = await paidHeaders(server.url, { method: 'HEAD' })
+        const first = await fetch(server.url, { headers, method: 'HEAD' })
+        expect(first.status).toBe(200)
+        const duplicate = await fetch(server.url, { headers, method: 'HEAD' })
+        expect(duplicate.status).toBe(200)
+        expect(duplicate.headers.get('Payment-Receipt')).toBe(first.headers.get('Payment-Receipt'))
+        expect(verify).toHaveBeenCalledTimes(1)
+        expect(runs).toBe(1)
+      } finally {
+        server.close()
+      }
+    })
+
+    test('refuses a keyed request whose body did not reach the middleware', async () => {
+      const { mppx, verify } = setup(false)
+      const app = express()
+      const errors: unknown[] = []
+      app.post(
+        '/orders',
+        expressPayment(mppx.charge, { ...options, idempotency: { store: Store.memory() } }),
+        (_req, res) => {
+          res.json({ ok: true })
+        },
+      )
+      app.use((error: unknown, _req: express.Request, res: express.Response, _next: unknown) => {
+        errors.push(error)
+        res.status(500).end()
+      })
+      const server = await listen(app)
+      try {
+        const headers = await paidHeaders(server.url, { body: '{"item":1}', method: 'POST' })
+        const response = await fetch(server.url, { body: '{"item":1}', headers, method: 'POST' })
+        expect(response.status).toBe(500)
+        expect(String(errors[0])).toContain('needs the request body')
+        expect(verify).not.toHaveBeenCalled()
+      } finally {
+        server.close()
+      }
+    })
   })
 
   test('validates its options', () => {

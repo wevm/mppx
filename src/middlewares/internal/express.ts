@@ -4,6 +4,7 @@ import { finished } from 'node:stream/promises'
 
 import type { Request as ExpressRequest, Response as ExpressResponse } from 'express'
 
+import * as Idempotency from '../../server/internal/idempotency.js'
 import * as RequestBody from '../../server/internal/requestBody.js'
 import * as RequestLine from '../../server/internal/requestLine.js'
 import * as NodeListener from '../../server/NodeListener.js'
@@ -11,7 +12,10 @@ import * as NodeRequest from './node.js'
 
 /** Copies Fetch response headers to an Express response. */
 export function copyHeaders(response: ExpressResponse, headers: Headers): void {
-  for (const [name, value] of headers) response.setHeader(name, value)
+  for (const [name, value] of headers) if (name !== 'set-cookie') response.setHeader(name, value)
+  // Fetch lists each Set-Cookie on its own, and setting one at a time keeps only the last.
+  const cookies = headers.getSetCookie()
+  if (cookies.length) response.setHeader('set-cookie', cookies)
 }
 
 /** Sends a Fetch response through Express without changing its status, headers, or bytes. */
@@ -260,7 +264,8 @@ export function wrapResponse(
       )
       .then(async (wrapped) => {
         // Trailers describe the original body, not a replacement or transformed response.
-        preserveTrailers = hasBody && wrapped.body === stream
+        // A body an idempotent route records still passes the original bytes through.
+        preserveTrailers = hasBody && Idempotency.sourceOf(wrapped.body) === stream
         // HEAD deliberately omits an unchanged body without making delivery a failure.
         const head = response.req.method === 'HEAD' && preserveTrailers
         const bodyless = !hasBody && wrapped.body === null && wrapped.status === status

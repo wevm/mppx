@@ -4,12 +4,14 @@ import type * as Credential from '../../Credential.js'
 import * as Expiring from '../../internal/expiring.js'
 import type * as Method from '../../Method.js'
 import type * as Store from '../../Store.js'
+import * as RequestBody from './requestBody.js'
 
 /**
  * Options for a route that honors `Idempotency-Key` on paid requests.
  *
  * A paid request that carries an `Idempotency-Key` header claims the key before its payment
- * settles. A key belongs to the Credential that sent it, on the route's method and URL. A
+ * settles. A key belongs to the Credential that sent it, on the route's method and URL, and to the
+ * identity proofs the route verified. A
  * duplicate (the same key, Credential and request) then gets the stored response instead of
  * settling again or running the route's handler, on the non-200 result branch (send
  * `result.challenge` as is). A duplicate that arrives while the first request is still running
@@ -56,7 +58,9 @@ export type Resolved = {
 export type Claim = Resolved & {
   /** Digest of the request the Credential pays for. */
   fingerprint: Hex.Hex
-  /** Store key of the `Idempotency-Key`, scoped to the route and the Credential. */
+  /** Whether the request is a `HEAD`, whose response is stored without reading its body. */
+  head: boolean
+  /** Store key of the `Idempotency-Key`, scoped to the route, the Credential and its identity. */
   key: string
   /** Identifies this request's pending record, so it releases only its own. */
   owner: string
@@ -88,6 +92,9 @@ const keyPrefix = 'mppx:idempotency:'
 
 /** Responses whose body their caller sends itself, so they cannot be stored (`Mppx.toNodeListener`). */
 const unseen = new WeakSet<object>()
+
+/** Bodies {@link record} wrapped, with the body each passes through. */
+const sources = new WeakMap<ReadableStream, ReadableStream>()
 
 /** Marks `response` as one whose body is sent elsewhere, so {@link record} does not store it. */
 export function headersOnly(response: Response): Response {
@@ -135,10 +142,16 @@ export async function from(
      */
     challengeFromTransport: boolean
     credential: Credential.Credential
+    /**
+     * What the route's identity verifiers checked for this request (their proofs and verified
+     * values), so a key never answers a request that proved another identity.
+     */
+    identity: unknown
     input: Request
   },
 ): Promise<Claim | Response | undefined> {
-  const { bodyDigest, capturedRequest, challengeFromTransport, credential, input } = parameters
+  const { bodyDigest, capturedRequest, challengeFromTransport, credential, identity, input } =
+    parameters
   const value = input.headers.get(header)?.trim()
   if (!value) return undefined
   const body = bodyDigest ?? (await digestBody(input, options.maxRequestBodySize))
@@ -157,11 +170,13 @@ export async function from(
     challengeFromTransport ? null : credential.challenge.id,
     credential.payload,
     credential.source ?? null,
+    identity ?? null,
     value,
   ])
   return {
     ...options,
     fingerprint: Hash.sha256(Hex.fromString(Json.stringify([method, url, body ?? null]))),
+    head: method === 'HEAD',
     key: keyPrefix + Hash.sha256(Hex.fromString(scope)).slice(2),
     owner: Hex.random(16),
     recorded: false,
@@ -188,7 +203,7 @@ export async function claim(claim: Claim): Promise<Response | undefined> {
   if (current) return respond(claim, current)
   // `update` sets no store expiry, so write the hold again with one: the store then reclaims a
   // hold whose response is never recorded. No other request can take the live hold meanwhile.
-  await write(claim, pending)
+  await put(claim, pending)
   return undefined
 }
 
@@ -222,31 +237,43 @@ export function record<response>(
     options.stored !== false &&
     !isHeadersOnly(response) &&
     !/^text\/event-stream/i.test(response.headers.get('content-type') ?? '')
-  if (!response.body)
+  // A HEAD response's body is never sent, so it is stored without one and left as is.
+  if (!response.body || claim.head)
     return write(claim, kept ? toRecord(claim, response, new Uint8Array()) : delivered(claim)).then(
       () => response,
     )
   const chunks: Uint8Array[] = []
   let size = 0
+  // A stored response holds back its last chunk until its record is written, so a client that
+  // read the whole body (such as one that counts to Content-Length) finds the record on retry.
+  let held: Uint8Array | undefined
   const body = response.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
-        controller.enqueue(chunk)
-        if (!kept) return
+        if (held) controller.enqueue(held)
+        held = undefined
+        if (!kept) return controller.enqueue(chunk)
         size += chunk.byteLength
         if (size > claim.maxBodySize) {
           kept = false
           chunks.length = 0
-        } else chunks.push(chunk)
+          return controller.enqueue(chunk)
+        }
+        // Copies, since the route's stream may reuse a chunk's buffer once it is read, and the
+        // reader may take the one it is sent.
+        chunks.push(chunk.slice())
+        held = chunk.slice()
       },
-      async flush() {
+      async flush(controller) {
         await write(
           claim,
           kept ? toRecord(claim, response, concat(chunks, size)) : delivered(claim),
         )
+        if (held) controller.enqueue(held)
       },
     }),
   )
+  sources.set(body, response.body)
   return new Response(body, {
     headers: response.headers,
     status: response.status,
@@ -255,16 +282,32 @@ export function record<response>(
 }
 
 /**
+ * The body that `body` passes through unchanged when {@link record} wrapped it, else `body`, so an
+ * adapter can tell it still carries the route's bytes and their trailers.
+ */
+export function sourceOf(body: ReadableStream | null): ReadableStream | null {
+  return (body && sources.get(body)) ?? body
+}
+
+/**
  * Digest of `input`'s body, `undefined` when it has none, or `null` when it is larger than
  * `maxSize`. Reads a clone, at most `maxSize` bytes of it, so the body stays available to the
  * route.
  */
 async function digestBody(input: Request, maxSize: number): Promise<Hex.Hex | null | undefined> {
-  if (input.body === null) return undefined
+  if (input.body === null) {
+    // An adapter that did not receive the body cannot tell two requests' bodies apart.
+    const reason = RequestBody.unavailable(input)
+    if (reason)
+      throw new TypeError(`A route with \`idempotency\` needs the request body. ${reason}`)
+    return undefined
+  }
   const length = Number(input.headers.get('content-length') ?? Number.NaN)
   if (Number.isFinite(length) && length > maxSize) return null
   if (input.bodyUsed)
-    throw new TypeError('A route with `idempotency` needs a request body that has not been read.')
+    throw new TypeError(
+      'A route with `idempotency` needs a request body that has not been read: run it before anything that reads the body.',
+    )
   const reader = input.clone().body!.getReader()
   const chunks: Uint8Array[] = []
   let size = 0
@@ -353,11 +396,26 @@ function base(claim: Claim): Base {
 }
 
 /**
- * Writes `value` until its expiry. The record keeps its own expiry, which every reader checks,
- * and the store also expires it, so it reclaims the key. A failed write leaves the key pending
- * until it expires, so duplicates get `409` rather than running again.
+ * Writes `value` until its expiry, unless another request claimed the key after this request's
+ * hold expired. The record keeps its own expiry, which every reader checks, and the store also
+ * expires it, so it reclaims the key. A failed write leaves the key pending until it expires, so
+ * duplicates get `409` rather than running again.
  */
 async function write(claim: Claim, value: Record): Promise<void> {
+  try {
+    const owned = await claim.store.update(claim.key, (current) => {
+      const record = live(current)
+      if (record && record.owner !== claim.owner) return { op: 'noop', result: false }
+      return { op: 'set', value, result: true }
+    })
+    // `update` sets no store expiry, so write the record again with one. It is live and this
+    // request's, so no other request can take the key meanwhile.
+    if (owned) await put(claim, value)
+  } catch {}
+}
+
+/** Writes `value` with a store expiry at its own, so the store reclaims it. */
+async function put(claim: Claim, value: Record): Promise<void> {
   const options: Expiring.OwnExpiryOptions = {
     [Expiring.ownExpiry]: true,
     ttlMs: Math.max(1, value.expires - Date.now()),
