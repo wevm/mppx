@@ -933,6 +933,49 @@ describe('stripe.charge challenge binding', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  test.each([
+    { name: 'without metadata first', offers: [undefined, { plan: 'pro' }] },
+    { name: 'with metadata first', offers: [{ plan: 'pro' }, undefined] },
+  ])('settles each composed twin offer that differs only in metadata ($name)', async (cases) => {
+    const create = vi.fn(async () => ({ id: 'pi_mock_123', status: 'succeeded' }))
+    const stripeCharge = stripe.charge({
+      client: { paymentIntents: { create } },
+      networkId: 'internal',
+      paymentMethodTypes: ['card'],
+    })
+    const server = Mppx.create({ methods: [stripeCharge], realm, secretKey })
+    const handler = server.compose(
+      ...cases.offers.map(
+        (metadata) =>
+          [
+            stripeCharge,
+            { amount: '1', currency: 'usd', decimals: 2, ...(metadata && { metadata }) },
+          ] as const,
+      ),
+    )
+
+    const issued = await handler(new Request('https://example.com/resource'))
+    if (issued.status !== 402) throw new Error()
+    const challenges = Challenge.fromResponseList(issued.challenge)
+    expect(
+      challenges.map(
+        ({ request }) =>
+          (request.methodDetails as { metadata?: Record<string, string> } | undefined)?.metadata,
+      ),
+    ).toEqual(cases.offers)
+
+    for (const challenge of challenges) {
+      const credential = Credential.from({ challenge, payload: { spt: `spt_${challenge.id}` } })
+      const result = await handler(
+        new Request('https://example.com/resource', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+      expect(result.status).toBe(200)
+    }
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
   test('accepts a Credential whose Challenge metadata lists the same entries in another order', async () => {
     const { create, result } = await present({
       issue: { metadata: { order: 'order_123', plan: 'pro' }, networkId: 'internal' },

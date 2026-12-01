@@ -119,6 +119,58 @@ describe('MCP composition', () => {
     expect(payments).toEqual(['A'])
   })
 
+  test('SDK settles a twin offer that sets a binding field an earlier offer leaves unset', async () => {
+    const payments: (string | undefined)[] = []
+    const method = Method.toServer(
+      Method.from({
+        name: 'test',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({
+            amount: z.string(),
+            currency: z.string(),
+            tag: z.optional(z.string()),
+          }),
+        },
+      }),
+      {
+        stableBinding: ({ amount, currency, tag }) => ({ amount, currency, tag }),
+        async verify({ credential }) {
+          payments.push(credential.challenge.request.tag)
+          return {
+            method: 'test',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+    const server = Mppx.create({
+      methods: [method],
+      realm,
+      secretKey,
+      transport: Transport.mcpSdk(),
+    })
+    const route = server.compose(
+      [method, { amount: '1', currency: 'A' }],
+      [method, { amount: '1', currency: 'A', tag: 'pro' }],
+    )
+    const offered = await route({})
+    if (offered.status !== 402) throw new Error()
+    const data = offered.challenge.data as NonNullable<Mcp.ErrorObject['data']>
+    for (const challenge of data.challenges) {
+      const paid = await route({
+        _meta: {
+          [Mcp.credentialMetaKey]: Credential.from({ challenge, payload: { token: 'valid' } }),
+        },
+      })
+      expect(paid.status).toBe(200)
+    }
+    expect(payments).toEqual([undefined, 'pro'])
+  })
+
   test('failed verification keeps its code and does not try another offer', async () => {
     const { method, payments } = fixture()
     const server = Mppx.create({
