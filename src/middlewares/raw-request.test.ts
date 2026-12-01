@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import * as http from 'node:http'
 
 import { Elysia } from 'elysia'
 import express from 'express'
@@ -312,15 +313,132 @@ test('tap: express.raw() verifies @query and Content-Digest', async () => {
   await expectTapFlow(prover, server.url, verify)
 })
 
-test('tap: express refuses a Content-Digest over a parsed body without raw bytes', async () => {
+test.each([
+  ['a parsed body without raw bytes', [express.json()]],
+  ['no body parser', []],
+])('tap: express refuses to check a Content-Digest with %s', async (_, parsers) => {
   const { method, verify } = methods()
   const { prover, verifier } = await tap()
   const { app, mppx, server } = await tapExpress(method)
-  app.use(express.json())
-  app.post('/paid', mppx.charge({ ...routeOptions, identity: [verifier] }), (_req, res) => {
-    res.json({})
+  const errors: unknown[] = []
+  app.post(
+    '/paid',
+    ...parsers,
+    mppx.charge({ amount: '1', currency: 'USD', identity: [verifier] }),
+    (_req, res) => {
+      res.json({})
+    },
+  )
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: unknown) => {
+    errors.push(error)
+    res.status(500).end()
   })
-  expect((await tapSend(prover, server.url, fetch)).status).toBe(401)
+  const response = await tapSend(prover, server.url, fetch)
+  expect(response.status).toBe(500)
+  expect(response.headers.has('WWW-Authenticate')).toBe(false)
+  expect(String(errors[0])).toContain('A signature covering Content-Digest cannot be checked')
+  expect(verify).not.toHaveBeenCalled()
+})
+
+/** Sends a GET with a body, which Fetch cannot, TAP-signed over an empty Content-Digest. */
+async function tapGetWithBody(origin: string, prover: Identity.Prover) {
+  const signed = await prover.prove(new Request(`${origin}${path}`), {
+    created: Math.floor(Date.now() / 1_000),
+    nonce: crypto.randomUUID(),
+  })
+  const { host, hostname, port } = new URL(origin)
+  return new Promise<number>((resolve, reject) => {
+    const request = http.request(
+      {
+        headers: { ...Object.fromEntries(signed.headers), 'content-length': '7', host },
+        hostname,
+        method: 'GET',
+        path,
+        port,
+      },
+      (response) => {
+        response.resume()
+        resolve(response.statusCode!)
+      },
+    )
+    request.on('error', reject)
+    request.end('payload')
+  })
+}
+
+/** A TAP prover and verifier that sign and require `content-digest`, without `@method`. */
+async function tapDigest() {
+  const keys = await keyPair()
+  const prover = Tap.Client.prover({
+    components: ['content-digest'],
+    intent: Tap.Constants.intents.browse,
+    key: keys,
+    keyId: 'agent',
+    scope: '*',
+  })
+  const verifier = Tap.Server.verifier({
+    keyResolver: () => keys.publicKey,
+    nonceStore: Store.memory(),
+    requiredComponents: { browse: ['content-digest'] },
+  })
+  return { prover, verifier }
+}
+
+test('tap: express refuses to check a Content-Digest over a GET body it drops', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tapDigest()
+  const { app, mppx, server } = await tapExpress(method)
+  app.use(express.raw({ type: '*/*' }))
+  app.get(
+    '/paid',
+    mppx.charge({ amount: '1', currency: 'USD', identity: [verifier] }),
+    (_, res) => {
+      res.end()
+    },
+  )
+  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: unknown) => {
+    res.status(500).end()
+  })
+  expect(await tapGetWithBody(server.url, prover)).toBe(500)
+  expect(verify).not.toHaveBeenCalled()
+})
+
+test('tap: Mppx.toNodeListener refuses to check a Content-Digest over a GET body it drops', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tapDigest()
+  const mppx = Mppx.create({ methods: [method], realm, secretKey })
+  const handler = mppx.charge({ amount: '1', currency: 'USD', identity: [verifier] })
+  const toListener = (host: string) => Mppx.toNodeListener(handler, { allowedHosts: [host] })
+  let listener: ReturnType<typeof toListener> | undefined
+  const server = await Http.createServer(async (req, res) => {
+    try {
+      const result = await listener!(req, res)
+      if (result.status === 402) return
+      res.end()
+    } catch {
+      res.statusCode = 500
+      res.end()
+    }
+  })
+  servers.push(server)
+  listener = toListener(new URL(server.url).host)
+  expect(await tapGetWithBody(server.url.replace(/\/$/, ''), prover)).toBe(500)
+  expect(verify).not.toHaveBeenCalled()
+})
+
+test('tap: elysia refuses to check a Content-Digest over a body it parsed', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tap()
+  const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
+  const app = new Elysia().guard(
+    mppx.charge({ amount: '1', currency: 'USD', identity: [verifier] }),
+    (app) => app.post('/paid', ({ body }) => body as Record<string, unknown>),
+  )
+  const response = await tapSend(prover, 'http://localhost', (input, init) =>
+    app.handle(new Request(input, init)),
+  )
+  expect(response.status).toBe(500)
+  expect(response.headers.has('WWW-Authenticate')).toBe(false)
   expect(verify).not.toHaveBeenCalled()
 })
 

@@ -218,13 +218,118 @@ describe('content-digest', () => {
     expect(read).toBe(false)
   })
 
-  test('rejects a request whose body was already read', async () => {
+  test('refuses to check a request whose body was already read', async () => {
     const { prover, verifier } = await setup({ components: ['content-digest'] })
     const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())
     await signed.text()
-    expect(await verifier().verify(signed)).toMatchObject({
-      reason: 'The request body is unavailable to check its Content-Digest.',
+    await expect(verifier().verify(signed)).rejects.toThrowErrorMatchingInlineSnapshot(
+      `[TypeError: A signature covering Content-Digest cannot be checked: The request body was already read before mppx.]`,
+    )
+  })
+
+  /** A request with `headers` whose body stream records when it is read and waits for `ready`. */
+  function deferredBody(headers: Headers, body: string, ready: Promise<void> = Promise.resolve()) {
+    const state = { read: false }
+    const request = new Request(url, {
+      body: new ReadableStream(
+        {
+          async pull(controller) {
+            state.read = true
+            await ready
+            controller.enqueue(new TextEncoder().encode(body))
+            controller.close()
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      duplex: 'half',
+      headers,
+      method: 'POST',
+    } as RequestInit)
+    return { request, state }
+  }
+
+  test('refuses a copy of a signature being checked without reading its body', async () => {
+    const { prover, verifier } = await setup({ components: ['content-digest'] })
+    const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())
+    const verify = verifier()
+    let release!: () => void
+    const first = deferredBody(
+      signed.headers,
+      'body',
+      new Promise((resolve) => (release = resolve)),
+    )
+    const pending = verify.verify(first.request)
+    await vi.waitFor(() => expect(first.state.read).toBe(true))
+    const copy = deferredBody(signed.headers, 'swapped')
+    expect(await verify.verify(copy.request)).toEqual({
+      reason: 'The signature nonce has already been used.',
+      status: 'invalid',
     })
+    expect(copy.state.read).toBe(false)
+    release()
+    expect((await pending).status).toBe('valid')
+  })
+
+  test('releases the nonce of a signature whose body does not match', async () => {
+    const { prover, verifier } = await setup({ components: ['content-digest'] })
+    const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())
+    const verify = verifier()
+    const swapped = new Request(url, { body: 'swapped', headers: signed.headers, method: 'POST' })
+    expect(await verify.verify(swapped)).toMatchObject({
+      reason: 'The Content-Digest does not match the request body.',
+    })
+    expect((await verify.verify(signed.clone())).status).toBe('valid')
+    expect(await verify.verify(signed)).toMatchObject({
+      reason: 'The signature nonce has already been used.',
+    })
+  })
+
+  test.each([
+    [
+      'claims through update',
+      (store: Store.AtomicStore) => ({ ...store, tryClaim: undefined, releaseClaim: undefined }),
+    ],
+    [
+      'claims without releasing',
+      (store: Store.AtomicStore) => ({
+        ...store,
+        releaseClaim: undefined,
+        tryClaim: (key: string, expires: number) => Store.tryClaim(store, key, expires),
+      }),
+    ],
+  ])('verifies a digest-bound signature when a store that %s fails to read', async (_, wrap) => {
+    const { prover, verifier } = await setup({ components: ['content-digest'] })
+    const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())
+    const nonceStore = {
+      ...wrap(Store.memory()),
+      get: async () => {
+        throw new Error('unavailable')
+      },
+    } as Store.AtomicStore
+    const verify = verifier({ nonceStore })
+    expect((await verify.verify(signed.clone())).status).toBe('valid')
+    expect(await verify.verify(signed)).toMatchObject({
+      reason: 'The signature nonce has already been used.',
+    })
+  })
+
+  test('without owned-claim release, refuses a used nonce before reading the body', async () => {
+    const { prover, verifier } = await setup({ components: ['content-digest'] })
+    const signed = await prover.prove(new Request(url, { method: 'POST', body: 'body' }), context())
+    const memory = Store.memory()
+    const nonceStore = {
+      ...memory,
+      releaseClaim: undefined,
+      tryClaim: (key: string, expires: number) => Store.tryClaim(memory, key, expires),
+    } as Store.AtomicStore
+    const verify = verifier({ nonceStore })
+    expect((await verify.verify(signed.clone())).status).toBe('valid')
+    const replay = deferredBody(signed.headers, 'swapped')
+    expect(await verify.verify(replay.request)).toMatchObject({
+      reason: 'The signature nonce has already been used.',
+    })
+    expect(replay.state.read).toBe(false)
   })
 
   test('keeps an existing Content-Digest header', async () => {

@@ -11,6 +11,8 @@ import type { BareItem, Dictionary, InnerList, Item } from 'structured-headers'
 
 import { constantTimeEqual } from '../../../internal/constantTimeEqual.js'
 import type { MaybePromise } from '../../../internal/types.js'
+import * as RequestBody from '../../../server/internal/requestBody.js'
+import * as RequestLine from '../../../server/internal/requestLine.js'
 import * as Store from '../../../Store.js'
 import { Algorithms, Headers as SignatureHeaders } from '../Constants.js'
 import type { KeyResolver, SignatureAlgorithm, SigningContext, SigningKey } from '../Types.js'
@@ -25,11 +27,23 @@ export const Constants = {
     authority: '@authority',
     /** The RFC 9530 `Content-Digest` request header, checked against the body. */
     contentDigest: 'content-digest',
-    /** The case-sensitive HTTP request method. */
+    /**
+     * The case-sensitive HTTP request method. Verified as received where a Node adapter
+     * (`Mppx.toNodeListener`, Express) passes it on; elsewhere as Fetch reports it, which
+     * uppercases the standard methods (`get` becomes `GET`).
+     */
     method: '@method',
-    /** The request URL path without its query string. */
+    /**
+     * The request target's path without its query string. Verified as received where a Node
+     * adapter passes it on; elsewhere from the WHATWG-parsed request URL.
+     */
     path: '@path',
-    /** The query string, including the leading `?`, or `?` when absent. */
+    /**
+     * The query string, including the leading `?`, or `?` when absent. Verified as received where
+     * a Node adapter (`Mppx.toNodeListener`, Express) passes it on. Elsewhere it is read from the
+     * WHATWG-parsed request URL, which percent-encodes characters such as `'` (`?q='` becomes
+     * `?q=%27`) and keeps other escapes as sent.
+     */
     query: '@query',
     /** The lowercased request URL scheme without its trailing colon. */
     scheme: '@scheme',
@@ -263,6 +277,8 @@ export async function verify(
     valid = false
   }
   if (!valid) return { status: 'invalid', reason: 'The HTTP message signature is invalid.' }
+  const { nonceNamespace: namespace, nonceScope: scope, nonceStore: store } = options
+  let digests: readonly ExpectedDigest[] | undefined
   if (hasComponent(input.components, Constants.components.contentDigest)) {
     // A digest is checked only when the whole field is signed: covering one member (`;key=`)
     // would let an unsigned member stand in for it.
@@ -271,32 +287,48 @@ export async function verify(
         status: 'invalid',
         reason: 'The signature must cover the whole Content-Digest field.',
       }
-    // A nonce already used is refused before the body is buffered and hashed.
+    const parsedDigests = expectedDigests(request)
+    if (typeof parsedDigests === 'string') return { status: 'invalid', reason: parsedDigests }
+    digests = parsedDigests
+    // A body the server consumed or replaced cannot prove the digest: that is a server
+    // configuration error, so it is not answered as an invalid signature.
+    const unavailable =
+      RequestBody.unavailable(request) ??
+      (request.bodyUsed || request.body?.locked
+        ? 'The request body was already read before mppx.'
+        : undefined)
+    if (unavailable)
+      throw new TypeError(`A signature covering Content-Digest cannot be checked: ${unavailable}`)
+  }
+  // Held for as long as the skewed lifetime check could still accept the signature.
+  const expires = (input.expires + skew) * 1000
+  // With a store that releases owned claims, a digest-bound nonce is claimed before the body is
+  // read, so a spent or concurrently checked signature never buffers or hashes a body, and
+  // released when the body does not match, so a wrong body does not spend the nonce.
+  const owner = digests && canRelease(store) ? crypto.randomUUID() : undefined
+  if (digests && owner === undefined) {
+    // Only an early exit for a nonce already used: the claim below decides, so a failed read
+    // falls through to it.
     try {
-      if (
-        await isNonceClaimed(options.nonceStore, options.nonceNamespace, options.nonceScope, input)
-      )
+      if (await isNonceClaimed(store, namespace, scope, input))
         return { status: 'invalid', reason: 'The signature nonce has already been used.' }
-    } catch {
-      return { status: 'unverified', reason: 'Replay protection is unavailable.' }
-    }
-    const reason = await checkContentDigest(request)
+    } catch {}
+    const reason = await checkContentDigest(request, digests)
     if (reason) return { status: 'invalid', reason }
   }
   try {
-    if (
-      !(await claimNonce(
-        options.nonceStore,
-        options.nonceNamespace,
-        options.nonceScope,
-        input,
-        // Held for as long as the skewed lifetime check could still accept the signature.
-        (input.expires + skew) * 1000,
-      ))
-    )
+    if (!(await claimNonce(store, namespace, scope, input, expires, owner)))
       return { status: 'invalid', reason: 'The signature nonce has already been used.' }
   } catch {
+    if (owner !== undefined) await releaseNonce(store, namespace, scope, input, owner)
     return { status: 'unverified', reason: 'Replay protection is unavailable.' }
+  }
+  if (digests && owner !== undefined) {
+    const reason = await checkContentDigest(request, digests)
+    if (reason) {
+      await releaseNonce(store, namespace, scope, input, owner)
+      return { status: 'invalid', reason }
+    }
   }
   if (input.expires <= Math.floor(Date.now() / 1000) - skew)
     return { status: 'invalid', reason: 'The signature has expired.' }
@@ -318,10 +350,35 @@ async function claimNonce(
   scope: 'key' | 'namespace' | undefined,
   input: SignatureInput,
   expires: number,
+  owner?: string | undefined,
 ): Promise<boolean> {
   for (const key of nonceKeys(namespace, scope, input))
-    if (!(await Store.tryClaim(store, key, expires))) return false
+    if (!(await Store.tryClaim(store, key, expires, owner))) return false
   return true
+}
+
+/**
+ * Releases a nonce's claims that `owner` holds, leaving any other claim. A release that fails
+ * leaves the nonce spent until it expires, which only refuses the signature.
+ */
+async function releaseNonce(
+  store: Store.AtomicStore,
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+  owner: string,
+): Promise<void> {
+  // Per-key entry first: while the namespace-wide one is held, no other copy can claim it.
+  for (const key of nonceKeys(namespace, scope, input).reverse())
+    await Store.releaseClaim(store, key, owner).catch(() => {})
+}
+
+/**
+ * Whether a store releases owned claims: it has an atomic `releaseClaim`, or claims through
+ * `update` (see {@link Store.tryClaim}).
+ */
+function canRelease(store: Store.AtomicStore): boolean {
+  return typeof store.releaseClaim === 'function' || typeof store.tryClaim !== 'function'
 }
 
 /** The store keys a nonce claims, in the order they are claimed. */
@@ -336,8 +393,9 @@ function nonceKeys(
 }
 
 /**
- * Whether a nonce is already claimed, read without claiming it. Only an early exit: the claim in
- * {@link claimNonce} still decides. A store whose claims `get` cannot read reports `false`.
+ * Whether a nonce is already claimed, read without claiming it. Only an early exit for stores
+ * that cannot release owned claims: the claim in {@link claimNonce} still decides. A store whose
+ * claims `get` cannot read reports `false`.
  */
 async function isNonceClaimed(
   store: Store.AtomicStore,
@@ -492,9 +550,11 @@ function unsupportedParameters({ id, parameters }: Component): string | undefine
 
 function componentValue(request: Request, component: Component): string {
   const url = new URL(request.url)
+  // A Node adapter's received request line, which Fetch has not normalized.
+  const line = RequestLine.get(request)
   if (component.id === Constants.components.method) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@method".')
-    return request.method
+    return line?.method ?? request.method
   }
   if (component.id === Constants.components.authority) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@authority".')
@@ -502,11 +562,11 @@ function componentValue(request: Request, component: Component): string {
   }
   if (component.id === Constants.components.path) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@path".')
-    return url.pathname
+    return line?.path ?? url.pathname
   }
   if (component.id === Constants.components.query) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@query".')
-    return url.search || '?'
+    return line?.query ?? (url.search || '?')
   }
   if (component.id === Constants.components.scheme) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@scheme".')
@@ -625,18 +685,21 @@ export async function withContentDigest(request: Request): Promise<Request> {
   return new Request(request, { headers })
 }
 
+/** A supported digest from a `Content-Digest` header, by its Web Crypto algorithm. */
+type ExpectedDigest = { algorithm: string; value: Uint8Array }
+
 /**
- * Checks a covered `Content-Digest` against the request body. Every supported digest present must
- * match, and at least one must be present. Returns the reason it fails, or `undefined`.
+ * Reads the supported digests of a request's `Content-Digest` header, without its body. Returns
+ * the reason the header cannot be checked when it is malformed or has no supported digest.
  */
-async function checkContentDigest(request: Request): Promise<string | undefined> {
+function expectedDigests(request: Request): readonly ExpectedDigest[] | string {
   let digests: Dictionary
   try {
     digests = parseDictionary(request.headers.get('content-digest') ?? '')
   } catch {
     return 'The Content-Digest header is malformed.'
   }
-  const expected: { algorithm: string; value: Uint8Array }[] = []
+  const expected: ExpectedDigest[] = []
   for (const [key, algorithm] of Object.entries(digestAlgorithms)) {
     const member = digests.get(key)
     if (!member) continue
@@ -645,8 +708,17 @@ async function checkContentDigest(request: Request): Promise<string | undefined>
     expected.push({ algorithm, value: new Uint8Array(member[0]) })
   }
   if (!expected.length) return 'The Content-Digest header has no supported digest.'
-  if (request.bodyUsed || request.body?.locked)
-    return 'The request body is unavailable to check its Content-Digest.'
+  return expected
+}
+
+/**
+ * Checks a request body against the digests of its covered `Content-Digest`: every supported
+ * digest present must match. Returns the reason it fails, or `undefined`.
+ */
+async function checkContentDigest(
+  request: Request,
+  expected: readonly ExpectedDigest[],
+): Promise<string | undefined> {
   let body: ArrayBuffer
   try {
     body = await request.clone().arrayBuffer()

@@ -278,7 +278,7 @@ describe('verify answers', () => {
     expect((await HttpMessageSignature.verify(signed, options())).status).toBe('verified')
   })
 
-  test('answers a locked body as unavailable', async () => {
+  test('refuses to check a locked body', async () => {
     const signed = await sign(
       await HttpMessageSignature.withContentDigest(new Request(url, { body: 'x', method: 'POST' })),
       {
@@ -286,10 +286,9 @@ describe('verify answers', () => {
       },
     )
     signed.body!.getReader()
-    expect(await HttpMessageSignature.verify(signed, options())).toEqual({
-      reason: 'The request body is unavailable to check its Content-Digest.',
-      status: 'invalid',
-    })
+    await expect(HttpMessageSignature.verify(signed, options())).rejects.toThrow(
+      'A signature covering Content-Digest cannot be checked: The request body was already read before mppx.',
+    )
   })
 })
 
