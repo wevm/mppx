@@ -397,11 +397,28 @@ function reject(stage: Types.Rejection['stage'], decision: Decision): State {
   })
 }
 
-/** Builds the rejection response of a rejected state. @internal */
+/** RFC 9457 Problem Details type of a 403 identity rejection: access denied, no payment settled. */
+export const accessDeniedType = 'https://paymentauth.org/problems/access-denied'
+
+/**
+ * Builds the rejection response of a rejected state. A 403 can follow a paid request, so its
+ * Problem Details body says that identity denied access and no payment settled. Other codes keep
+ * the reason as plain text. @internal
+ */
 export function toResponse(state: Extract<State, { phase: 'rejected' }>): Response {
   const headers = new Headers(state.headers.map(([name, value]): [string, string] => [name, value]))
   headers.set('Cache-Control', 'no-store')
-  return new Response(state.rejection.reason, { headers, status: state.code })
+  const { reason } = state.rejection
+  if (state.code !== Status.codes.forbidden)
+    return new Response(reason, { headers, status: state.code })
+  headers.set('Content-Type', 'application/problem+json')
+  const problem = {
+    type: accessDeniedType,
+    title: 'Access Denied',
+    status: state.code,
+    detail: `${/[.!?]$/.test(reason) ? reason : `${reason}.`} No payment was settled.`,
+  }
+  return new Response(JSON.stringify(problem), { headers, status: state.code })
 }
 
 /** Returns the frozen results lookup of a state's verified values. @internal */
