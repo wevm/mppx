@@ -860,8 +860,11 @@ function paymentChunks(value: string): string[] {
 /**
  * Verifies that a challenge ID matches the expected HMAC for the given parameters.
  *
+ * Pass several secret keys to keep verifying Challenges issued under a previous key while
+ * rotating it: the Challenge is valid when its ID matches the HMAC under any of them.
+ *
  * @param challenge - The challenge to verify.
- * @param options - Options including the secret key.
+ * @param options - Options including the secret key or keys.
  * @returns True if the challenge ID is valid, false otherwise.
  *
  * @example
@@ -872,21 +875,25 @@ function paymentChunks(value: string): string[] {
  * ```
  */
 export function verify(challenge: Challenge, options: verify.Options): boolean {
-  let expectedId: string
-  try {
-    expectedId = computeId(challenge, options)
-  } catch (error) {
-    // A challenge that selects an unsupported credential header was never issued by this server.
-    if (error instanceof UnsupportedCredentialHeaderError) return false
-    throw error
+  const secretKeys = typeof options.secretKey === 'string' ? [options.secretKey] : options.secretKey
+  for (const secretKey of secretKeys) {
+    let expectedId: string
+    try {
+      expectedId = computeId(challenge, { secretKey })
+    } catch (error) {
+      // A challenge that selects an unsupported credential header was never issued by this server.
+      if (error instanceof UnsupportedCredentialHeaderError) return false
+      throw error
+    }
+    if (constantTimeEqual(challenge.id, expectedId)) return true
   }
-  return constantTimeEqual(challenge.id, expectedId)
+  return false
 }
 
 export declare namespace verify {
   type Options = {
-    /** Secret key for HMAC-bound challenge ID verification. */
-    secretKey: string
+    /** Secret key for HMAC-bound challenge ID verification, or several keys during a rotation. */
+    secretKey: string | readonly string[]
   }
 }
 

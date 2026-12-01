@@ -1310,6 +1310,20 @@ describe('verifyId', () => {
     expect(Challenge.verify(challenge, { secretKey: 'wrong-secret' })).toBe(false)
   })
 
+  test('behavior: returns true when any of several secret keys matches', () => {
+    const challenge = Challenge.from({
+      realm: 'api.example.com',
+      method: 'tempo',
+      intent: 'charge',
+      request: { amount: '1000000' },
+      secretKey: 'previous-secret',
+    })
+
+    expect(Challenge.verify(challenge, { secretKey: ['new-secret', 'previous-secret'] })).toBe(true)
+    expect(Challenge.verify(challenge, { secretKey: ['new-secret', 'other-secret'] })).toBe(false)
+    expect(Challenge.verify(challenge, { secretKey: [] })).toBe(false)
+  })
+
   test('behavior: returns false for tampered challenge', () => {
     const challenge = Challenge.from({
       realm: 'api.example.com',
