@@ -161,6 +161,20 @@ describe('VerificationFailedError', () => {
 
     expect(error.toProblemDetails()).not.toHaveProperty('details')
   })
+
+  test('with retryAfter', () => {
+    expect(new VerificationFailedError().retryAfter).toBeUndefined()
+    expect(new VerificationFailedError({ retryAfter: 5 }).retryAfter).toBe(5)
+    // Retry-After carries whole, non-negative seconds.
+    expect(new VerificationFailedError({ retryAfter: 1.2 }).retryAfter).toBe(2)
+    expect(new VerificationFailedError({ retryAfter: -3 }).retryAfter).toBe(0)
+    expect(new VerificationFailedError({ retryAfter: Number.NaN }).retryAfter).toBeUndefined()
+    expect(new InternalPaymentError({ retryAfter: 30 }).retryAfter).toBe(30)
+    // Retry-After is a header, never a Problem Details member.
+    expect(new VerificationFailedError({ retryAfter: 5 }).toProblemDetails()).toEqual(
+      new VerificationFailedError().toProblemDetails(),
+    )
+  })
 })
 
 describe('CredentialReplayedError', () => {

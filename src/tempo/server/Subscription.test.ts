@@ -1064,6 +1064,8 @@ describe('tempo.subscription', () => {
     )
 
     expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error('expected in-flight renewal challenge')
+    expect(result.challenge.headers.get('Retry-After')).toBe('1')
 
     await subscriptions.put(
       createRecord({
@@ -1273,6 +1275,11 @@ describe('tempo.subscription', () => {
 
     expect(activated.status).toBe(200)
     expect(secondActivation.status).toBe(402)
+    if (secondActivation.status !== 402) throw new Error('expected in-flight activation challenge')
+    expect(secondActivation.challenge.headers.get('Retry-After')).toBe('1')
+    expect(await secondActivation.challenge.json()).toMatchObject({
+      detail: 'Payment verification failed: subscription activation is already in flight.',
+    })
     expect(activationCount).toBe(1)
   })
 
