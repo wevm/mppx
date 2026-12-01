@@ -1,4 +1,4 @@
-import type { Receipt } from 'mppx'
+import { type Receipt, Store } from 'mppx'
 import { Types as evm_Types } from 'mppx/evm'
 import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
@@ -933,6 +933,50 @@ describe('x402 evm charge extensions', () => {
     for (const payload of [payloads.verify[0], payloads.settle[0]]) {
       expect(payload?.extensions).toEqual({ bazaar })
       expect(payload?.resource).toEqual({ url: 'https://example.com/paid' })
+    }
+  })
+
+  test('the facilitator does not get an echoed SIWX extension, which holds the query string', async () => {
+    const { facilitator, payloads } = createRecordingFacilitator()
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            extensions: { bazaar },
+            facilitator,
+            siwx: { grant: () => false, origin: 'https://example.com', store: Store.memory() },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+    const queried = 'https://example.com/paid?q=private&token=abc'
+
+    const challenged = await route(request(queried))
+    if (challenged.status !== 402) throw new Error()
+    const paymentRequired = readChallenge(challenged.challenge)
+    expect(paymentRequired.extensions?.['sign-in-with-x']?.info.uri).toContain('token=abc')
+    // A spec-compliant client echoes every extension the challenge declared.
+    const result = await route(
+      request(
+        queried,
+        await thirdPartyCredential({
+          accepted: paymentRequired.accepts[0]!,
+          extensions: paymentRequired.extensions,
+          resource: paymentRequired.resource,
+        }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    expect(payloads.verify).toHaveLength(1)
+    expect(payloads.settle).toHaveLength(1)
+    for (const payload of [payloads.verify[0], payloads.settle[0]]) {
+      expect(Object.keys(payload?.extensions ?? {}).sort()).toEqual(['bazaar', 'mppx'])
+      expect(JSON.stringify(payload)).not.toContain('token=abc')
     }
   })
 

@@ -383,9 +383,12 @@ function facilitatorPayment(
 ) {
   const paymentRequirements = toPaymentRequirements(request, parameters)
   // Facilitators read the client's `extensions` and `resource` (Bazaar catalogs resources
-  // from them), so forward them as `@x402/core` servers do.
-  const { extensions, resource } =
+  // from them), so forward them as `@x402/core` servers do. A SIWX proof is checked here, not by
+  // the facilitator, and its echoed `uri` holds the request query string, so it stays here.
+  const { extensions: echoed, resource } =
     (credential as { [x402PaymentPayload]?: x402_Types.PaymentPayload })[x402PaymentPayload] ?? {}
+  const { [Siwx.extensionKey]: _siwx, ...forwarded } = echoed ?? {}
+  const extensions = Object.keys(forwarded).length > 0 ? forwarded : undefined
   const paymentPayload: x402_Types.PaymentPayload = {
     accepted: paymentRequirements,
     ...(extensions ? { extensions } : {}),
