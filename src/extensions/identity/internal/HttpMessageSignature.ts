@@ -9,6 +9,7 @@ import {
 import type { BareItem, Dictionary, InnerList, Item } from 'structured-headers'
 
 import type { MaybePromise } from '../../../internal/types.js'
+import * as RequestLine from '../../../server/internal/requestLine.js'
 import * as Store from '../../../Store.js'
 import { Algorithms, Headers as SignatureHeaders } from '../Constants.js'
 import type { KeyResolver, SignatureAlgorithm, SigningContext, SigningKey } from '../Types.js'
@@ -22,16 +23,21 @@ export const Constants = {
     /** The target host and non-default port. */
     authority: '@authority',
     /**
-     * The case-sensitive HTTP request method, as Fetch reports it: Fetch uppercases the standard
-     * methods (`get` becomes `GET`), so a signer signs those uppercased.
+     * The case-sensitive HTTP request method. Verified as received where a Node adapter
+     * (`Mppx.toNodeListener`, Express) passes it on; elsewhere as Fetch reports it, which
+     * uppercases the standard methods (`get` becomes `GET`).
      */
     method: '@method',
-    /** The request URL path without its query string. */
+    /**
+     * The request target's path without its query string. Verified as received where a Node
+     * adapter passes it on; elsewhere from the WHATWG-parsed request URL.
+     */
     path: '@path',
     /**
-     * The query string, including the leading `?`, or `?` when absent. It is read from the
+     * The query string, including the leading `?`, or `?` when absent. Verified as received where
+     * a Node adapter (`Mppx.toNodeListener`, Express) passes it on. Elsewhere it is read from the
      * WHATWG-parsed request URL, which percent-encodes characters such as `'` (`?q='` becomes
-     * `?q=%27`) and keeps other escapes as sent: a signer signs that normalized form.
+     * `?q=%27`) and keeps other escapes as sent.
      */
     query: '@query',
     /** The lowercased request URL scheme without its trailing colon. */
@@ -430,9 +436,11 @@ function unsupportedParameters({ id, parameters }: Component): string | undefine
 
 function componentValue(request: Request, component: Component): string {
   const url = new URL(request.url)
+  // A Node adapter's received request line, which Fetch has not normalized.
+  const line = RequestLine.get(request)
   if (component.id === Constants.components.method) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@method".')
-    return request.method
+    return line?.method ?? request.method
   }
   if (component.id === Constants.components.authority) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@authority".')
@@ -440,11 +448,11 @@ function componentValue(request: Request, component: Component): string {
   }
   if (component.id === Constants.components.path) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@path".')
-    return url.pathname
+    return line?.path ?? url.pathname
   }
   if (component.id === Constants.components.query) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@query".')
-    return url.search || '?'
+    return line?.query ?? (url.search || '?')
   }
   if (component.id === Constants.components.scheme) {
     if (component.parameters?.size) throw new Error('Unsupported parameters for "@scheme".')
