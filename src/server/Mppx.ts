@@ -568,9 +568,14 @@ export function create<
     realm = Env.get('realm'),
     requireHttps = Https.required(),
     selectOffers,
-    secretKey = Env.get('secretKey'),
+    secretKey: secretKeyOption = Env.get('secretKey'),
     transport = Transport.http({ requiresAuth }) as transport,
   } = config
+  // Challenges are issued with the first key and verified against every key, so a rotated key
+  // keeps unexpired Challenges valid.
+  const secretKeys =
+    typeof secretKeyOption === 'string' ? [secretKeyOption] : [...(secretKeyOption ?? [])]
+  const secretKey = secretKeys[0]
   const credentialHeader = requiresAuth ? Constants.Headers.paymentAuthorization : undefined
   if ('attestation' in config)
     throw new TypeError(
@@ -587,7 +592,7 @@ export function create<
       'Missing secret key. Set the MPP_SECRET_KEY environment variable or pass `secretKey` to Mppx.create().',
     )
   }
-  SecretKey.assert(secretKey)
+  for (const key of secretKeys) SecretKey.assert(key)
   const methods = config.methods.flat() as unknown as FlattenMethods<methods>
   // Fail at startup rather than on every 402: a challenge can't carry these values. MCP
   // transports return the Challenge as JSON, so only a header-emitting transport needs the realm check.
@@ -644,6 +649,7 @@ export function create<
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
       secretKey,
+      secretKeys,
       stableBinding: mi.stableBinding as never,
       transport: (mi.transport ?? transport) as never,
       validate: mi.validate as never,
@@ -777,7 +783,7 @@ export function create<
       )
     }
 
-    if (!Challenge.verify(credential.challenge, { secretKey: secretKey! })) {
+    if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
       await fail(
         new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -1139,8 +1145,16 @@ export declare namespace create {
     requiresAuth?: transport extends Transport.Http ? boolean | undefined : never
     /** Server realm (e.g., hostname). Resolution order: explicit value > env vars (`MPP_REALM`, `FLY_APP_NAME`, `VERCEL_URL`, etc.) > request URL hostname > `"MPP Payment"`. */
     realm?: string | undefined
-    /** Secret key for HMAC-bound challenge IDs for stateless verification. Must be at least 32 bytes. Auto-detected from `MPP_SECRET_KEY` environment variable. */
-    secretKey?: string | undefined
+    /**
+     * Secret key for HMAC-bound challenge IDs for stateless verification. Must be at least 32 bytes. Auto-detected from `MPP_SECRET_KEY` environment variable.
+     *
+     * To rotate the key, pass an array with the new key first and the previous keys after it:
+     * Challenges are issued with the first key and verified against every key, so Challenges
+     * issued before the rotation stay valid until they expire.
+     *
+     * @example [newSecretKey, previousSecretKey]
+     */
+    secretKey?: string | readonly string[] | undefined
     /** Selects a subset of composed HTTP offers before challenges are issued. Authenticated Payment credentials bypass this hook; native transport credentials must remain eligible. */
     selectOffers?: transport extends Transport.Http
       ? SelectOffers<FlattenMethods<methods>> | undefined
@@ -1172,6 +1186,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     requireHttps,
     respond,
     secretKey,
+    secretKeys,
     broadcast,
     stableBinding,
     transport,
@@ -1338,6 +1353,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           options: { ...defaults, ...rest },
           realm: realm ?? new URL(input.url).hostname ?? 'MPP Payment',
           secretKey,
+          secretKeys,
         } as never)
         if (response) {
           if (response.status === 402) return { challenge: response, status: 402 }
@@ -1639,7 +1655,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // This is the authoritative binding per §5.1.2.1.1 of the spec
       // (https://paymentauth.org/draft-httpauth-payment-00.html#section-5.1.2.1.1).
       // No database lookup is needed; the HMAC is stateless verification.
-      if (!Challenge.verify(credential.challenge, { secretKey })) {
+      if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
           reason: 'challenge was not issued by this server',
@@ -2053,6 +2069,7 @@ declare namespace createMethodFn {
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>
     secretKey: string
+    secretKeys: readonly string[]
     stableBinding?: Method.StableBindingFn<method>
     transport: transport
     validate?: Method.ValidateFn<method>
@@ -2837,6 +2854,28 @@ function getConfiguredStableBindingMismatch(
   )
 }
 
+/**
+ * How a Credential's echoed request matches an offer when a composed route dispatches it: `exact`
+ * when the whole binding agrees, fields the offer leaves unset included, and `configured` when only
+ * the fields the offer sets agree (its `request()` hook may add the rest). An offer that is an
+ * exact match is preferred, so a twin that leaves a field unset cannot take its Credentials.
+ */
+function getDispatchBindingMatch(
+  internal: Pick<ConfiguredHandler['_internal'], '_canonicalRequest' | '_stableBinding'>,
+  request: Record<string, unknown>,
+): 'exact' | 'configured' | undefined {
+  if (internal._stableBinding) {
+    const expected = getStableBinding(internal._canonicalRequest, internal._stableBinding)
+    const actual = getStableBinding(request, internal._stableBinding)
+    if (getConfiguredStableBindingMismatch(expected, actual)) return undefined
+    return getRequestBindingMismatch(expected, actual) ? 'configured' : 'exact'
+  }
+  if (getConfiguredRequestBindingMismatch(internal._canonicalRequest, request)) return undefined
+  return getPinnedRequestBindingMismatch(internal._canonicalRequest, request)
+    ? 'configured'
+    : 'exact'
+}
+
 function getRequestBindingMismatch(
   expected: StableBinding,
   actual: StableBinding,
@@ -3336,9 +3375,9 @@ function composeHandlers(
         // Uses the schema-parsed canonical form (not raw options) so that
         // transformed fields (e.g. amount with decimals) match correctly.
         // Also checks inside methodDetails for fields moved there by transforms.
-        const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
+        const bindingMatch = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
           try {
-            if (internal.name !== credMethod || internal.intent !== credIntent) return false
+            if (internal.name !== credMethod || internal.intent !== credIntent) return undefined
             // A Credential without a digest answers an offer that binds no body, so an offer that
             // binds this request's body is left to a twin without a digest.
             if (
@@ -3346,34 +3385,38 @@ function composeHandlers(
               credential.challenge.digest === undefined &&
               input.body !== null
             )
-              return false
-            const mismatch = internal._stableBinding
-              ? getConfiguredStableBindingMismatch(
-                  getStableBinding(internal._canonicalRequest, internal._stableBinding),
-                  getStableBinding(credReq, internal._stableBinding),
-                )
-              : getConfiguredRequestBindingMismatch(internal._canonicalRequest, credReq)
+              return undefined
             // A handler without a static scope issues challenges scoped to the request's route.
             const effectiveMeta =
               internal.scope === undefined
                 ? Scope.merge({ meta: internal.meta, scope: Scope.get(input) })
                 : internal.meta
-            return !mismatch && opaqueValuesMatch(effectiveMeta, credential.challenge.meta)
+            if (!opaqueValuesMatch(effectiveMeta, credential.challenge.meta)) return undefined
+            return getDispatchBindingMatch(internal, credReq)
           } catch {
-            return false
+            return undefined
           }
         }
+        const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          bindingMatch(internal) !== undefined
+        const exact = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          bindingMatch(internal) === 'exact'
         const candidates = handlers.filter((handler) => getConfiguredOffers(handler).some(matches))
+        const prefer = (
+          predicate: (internal: ReturnType<typeof getConfiguredOffers>[number]) => boolean,
+        ) => candidates.find((handler) => getConfiguredOffers(handler).some(predicate))
 
-        // Offers with the same terms are indistinguishable, so a handler whose matching offer has
-        // a payment check (all share the same one) is preferred and an unchecked twin cannot skip
-        // it, including one inside a nested composer.
+        // An offer whose whole binding matches the echoed Challenge is preferred over one that
+        // only leaves the differing fields unset, so an offer without (for example) metadata
+        // cannot take a Credential issued for a twin with metadata. Offers with the same terms
+        // are indistinguishable, so a handler whose matching offer has a payment check (all share
+        // the same one) is preferred and an unchecked twin cannot skip it, including one inside a
+        // nested composer. compose() refuses a checked and an unchecked offer whose configured
+        // terms match, so preferring an exact match never skips a payment check.
         const match =
-          candidates.find((handler) =>
-            getConfiguredOffers(handler).some(
-              (internal) => matches(internal) && internal._paymentCheck !== undefined,
-            ),
-          ) ??
+          prefer((internal) => exact(internal) && internal._paymentCheck !== undefined) ??
+          prefer(exact) ??
+          prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
           candidates[0] ??
           handlers.find((handler) =>
             getConfiguredOffers(handler).some(
@@ -3696,24 +3739,30 @@ function composeMcpHandlers(
             internal.intent === credential.challenge.intent,
         ),
       )
-      const match = candidates.find((handler) =>
-        getConfiguredOffers(handler as never).some((internal) => {
-          try {
-            const mismatch = internal._stableBinding
-              ? getConfiguredStableBindingMismatch(
-                  getStableBinding(internal._canonicalRequest, internal._stableBinding),
-                  getStableBinding(credential.challenge.request, internal._stableBinding),
-                )
-              : getConfiguredRequestBindingMismatch(
-                  internal._canonicalRequest,
-                  credential.challenge.request,
-                )
-            return !mismatch && opaqueValuesMatch(internal.meta, credential.challenge.meta)
-          } catch {
-            return false
-          }
-        }),
-      )
+      const bindingMatch = (internal: ConfiguredHandler['_internal']) => {
+        try {
+          // Only a leaf with the Credential's method and intent can rank its handler.
+          if (
+            internal.name !== credential.challenge.method ||
+            internal.intent !== credential.challenge.intent
+          )
+            return undefined
+          if (!opaqueValuesMatch(internal.meta, credential.challenge.meta)) return undefined
+          return getDispatchBindingMatch(internal, credential.challenge.request)
+        } catch {
+          return undefined
+        }
+      }
+      const prefer = (level?: 'exact') =>
+        candidates.find((handler) =>
+          getConfiguredOffers(handler as never).some((internal) => {
+            const result = bindingMatch(internal)
+            return level ? result === level : result !== undefined
+          }),
+        )
+      // An offer whose whole binding matches the echoed Challenge wins over one that only leaves
+      // the differing fields unset.
+      const match = prefer('exact') ?? prefer()
       // Verification and settlement belong to exactly one handler, including failures.
       return (match ?? candidates[0] ?? handlers[0])!(input)
     }
