@@ -635,6 +635,7 @@ export function create<
       realm,
       events: serverEvents as never,
       preflight: mi.preflight as never,
+      rebuildChallengeOnFailure: mi.rebuildChallengeOnFailure,
       request: mi.request as never,
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
@@ -1156,6 +1157,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     method,
     preflight,
     realm,
+    rebuildChallengeOnFailure,
     respond,
     secretKey,
     broadcast,
@@ -1874,26 +1876,28 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           console.error('mppx: internal verification error', e)
         const error =
           e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
-        // Verify can retire what the request hook offered (a single-use recipient, a quote), so
-        // the retry Challenge runs the hook again without the Credential, as a fresh 402 would.
-        const retry = parameters.request
-          ? await resolveRouteChallenge({
-              capturedRequest,
-              challengeNonce,
-              credential: null,
-              defaults,
-              description,
-              digest: bodyDigest,
-              expires,
-              header: credentialHeader,
-              meta: challengeMeta,
-              method,
-              realm,
-              request: parameters.request,
-              routeRequest: rest,
-              secretKey,
-            }).catch(() => undefined)
-          : undefined
+        // Verify can retire what the request hook offered (a single-use recipient, a quote), so a
+        // method that opts in rebuilds the retry Challenge without the Credential, as a fresh 402
+        // would. Others reuse the original: their hooks can have side effects (minting keys).
+        const retry =
+          rebuildChallengeOnFailure && parameters.request
+            ? await resolveRouteChallenge({
+                capturedRequest,
+                challengeNonce,
+                credential: null,
+                defaults,
+                description,
+                digest: bodyDigest,
+                expires,
+                header: credentialHeader,
+                meta: challengeMeta,
+                method,
+                realm,
+                request: parameters.request,
+                routeRequest: rest,
+                secretKey,
+              }).catch(() => undefined)
+            : undefined
         const retryChallenge = retry?.challenge ?? challenge
         const retryRequest = retry?.parsedRequest ?? parsedRequest
         await emitPaymentFailed({
@@ -2024,6 +2028,7 @@ declare namespace createMethodFn {
     events: ServerEventDispatcher<readonly [method], transport>
     preflight?: Method.PreflightFn<method>
     realm: string | undefined
+    rebuildChallengeOnFailure?: boolean | undefined
     request?: Method.RequestFn<method>
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>

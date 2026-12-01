@@ -451,6 +451,7 @@ test('retry Challenge after a failed verify runs the request hook again', async 
     secretKey,
     methods: [
       Method.toServer(deposit, {
+        rebuildChallengeOnFailure: true,
         stableBinding: ({ amount, currency, recipient }) => ({ amount, currency, recipient }),
         async request({ credential, request }) {
           const paid = (credential?.challenge.request as { recipient?: string } | undefined)
@@ -492,6 +493,7 @@ test('retry Challenge after a failed verify runs the request hook again', async 
   expect(new Set(payments).size).toBe(payments.length)
   expect(Challenge.fromResponse(response).request.recipient).toBe(current)
 })
+
 test('retry Challenge rebuild passes a null Credential and keeps the body digest', async () => {
   const credentials: unknown[] = []
   const handler = Mppx.create({
@@ -508,6 +510,7 @@ test('retry Challenge rebuild passes a null Credential and keeps the body digest
           },
         }),
         {
+          rebuildChallengeOnFailure: true,
           async request({ credential, request }) {
             credentials.push(credential)
             return request
@@ -534,4 +537,46 @@ test('retry Challenge rebuild passes a null Credential and keeps the body digest
   expect(credentials).toHaveLength(2)
   expect(credentials[1]).toBeNull()
   expect(Challenge.fromResponse(result.challenge).digest).toBe(BodyDigest.compute(body))
+})
+
+test('retry Challenge after a failed verify reuses the original without the option', async () => {
+  let calls = 0
+  const handler = Mppx.create({
+    realm,
+    secretKey,
+    methods: [
+      Method.toServer(
+        Method.from({
+          name: 'mock',
+          intent: 'charge',
+          schema: {
+            credential: { payload: z.object({ token: z.string() }) },
+            request: z.object({ amount: z.string(), currency: z.string() }),
+          },
+        }),
+        {
+          async request({ request }) {
+            calls++
+            return request
+          },
+          async verify() {
+            throw new Errors.VerificationFailedError({ reason: 'rejected' })
+          },
+        },
+      ),
+    ],
+  }).charge(options)
+
+  const first = await handler(new Request(url))
+  if (first.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(first.challenge)
+  calls = 0
+
+  const result = await handler(
+    new Request(url, { headers: { Authorization: authorization(challenge) } }),
+  )
+  if (result.status !== 402) throw new Error('expected a challenge')
+  // Only the Credential's own request hook call runs; the retry is not rebuilt.
+  expect(calls).toBe(1)
+  expect(Challenge.fromResponse(result.challenge).request).toEqual(challenge.request)
 })
