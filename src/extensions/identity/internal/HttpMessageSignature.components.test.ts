@@ -122,6 +122,45 @@ test('verifies an external TAP signature covering additional request components 
   ).toMatchObject({ status: 'valid' })
 })
 
+test('verifies @query and @method signed over their Fetch-normalized values', async () => {
+  const keys = await keyPair()
+  const created = Math.floor(Date.now() / 1_000)
+  // Built and signed independently of mppx's signer, as an external agent would.
+  const signRequest = async (query: string, method: string, nonce: string) => {
+    const input = `("@method" "@authority" "@path" "@query");created=${created};expires=${created + 60};keyid="agent";alg="ed25519";nonce="${nonce}";tag="agent-browser-auth"`
+    const base = [
+      `"@method": ${method}`,
+      '"@authority": merchant.example',
+      '"@path": /resource',
+      `"@query": ${query}`,
+      `"@signature-params": ${input}`,
+    ].join('\n')
+    const signature = await crypto.subtle.sign(
+      'Ed25519',
+      keys.privateKey,
+      new TextEncoder().encode(base),
+    )
+    // Sent with a raw apostrophe and a lowercase method, which Fetch normalizes.
+    return new Request("https://merchant.example/resource?q='a'", {
+      headers: {
+        'Signature-Input': `external=${input}`,
+        Signature: `external=:${Buffer.from(signature).toString('base64')}:`,
+      },
+      method: 'get',
+    })
+  }
+  const verify = verifier(keys.publicKey)
+  expect(await verify.verify(await signRequest('?q=%27a%27', 'GET', 'normalized'))).toMatchObject({
+    status: 'valid',
+  })
+  expect(await verify.verify(await signRequest("?q='a'", 'GET', 'raw-query'))).toMatchObject({
+    status: 'invalid',
+  })
+  expect(await verify.verify(await signRequest('?q=%27a%27', 'get', 'raw-method'))).toMatchObject({
+    status: 'invalid',
+  })
+})
+
 function verifier(publicKey: CryptoKey) {
   return Tap.verifier({ keyResolver: () => publicKey, nonceStore: Store.memory() })
 }
