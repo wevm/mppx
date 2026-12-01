@@ -133,6 +133,27 @@ describe('requireHttps', () => {
     expect(prepared.payment).toBeDefined()
   })
 
+  test('pays the URL it checked when the caller changes its URL object meanwhile', async () => {
+    const url = new URL('https://example.test/paid')
+    const sent: string[] = []
+    const createCredential = vi.fn(async () => {
+      url.protocol = 'http:'
+      return Credential.serialize({ challenge, payload: { token: 'paid' } })
+    })
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(String(input))
+      if (new Headers(init?.headers).has('Authorization')) return new Response('paid')
+      return new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+      })
+    }) as unknown as typeof globalThis.fetch
+    const methods = [Method.toClient(mock, { createCredential })] as const
+    const response = await Fetch.from({ fetch, methods, requireHttps: true })(url)
+    expect(response.status).toBe(200)
+    expect(sent).toEqual(['https://example.test/paid', 'https://example.test/paid'])
+  })
+
   test('refuses a relative URL outside a browser with an HTTPS error', async () => {
     const { createCredential, credentials, fetch, methods } = setup()
     const paid = Fetch.from({ fetch, methods, requireHttps: true })

@@ -12,6 +12,7 @@ import * as Credential from '../../Credential.js'
 import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
+import * as Https from '../../internal/https.js'
 import * as core_Mcp from '../../Mcp.js'
 import type * as Method from '../../Method.js'
 import * as z from '../../zod.js'
@@ -85,7 +86,9 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
 ): wrap.McpClient<client, methods> {
   const target = client as client & { [MPPX_MCP_CLIENT_WRAPPER]?: Client['callTool'] }
   const originalCallTool = target[MPPX_MCP_CLIENT_WRAPPER] ?? target.callTool
-  const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config)
+  const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config, () =>
+    transportUrl(client),
+  )
 
   Object.defineProperty(target, MPPX_MCP_CLIENT_WRAPPER, {
     configurable: true,
@@ -133,6 +136,14 @@ export declare namespace wrap {
     paymentPreferences?: AcceptPayment.Config<FlattenMethods<methods>> | undefined
     /** Array of methods to use. Accepts individual clients or tuples (e.g. from `tempo()`). */
     methods: methods
+    /**
+     * Throws instead of paying when the client's transport sends to a plain `http:` URL, as the
+     * MCP SDK's Streamable HTTP and SSE transports do for an `http:` endpoint. Loopback hosts
+     * (`localhost`, `127.0.0.0/8`, `::1`) and transports without a URL (such as stdio) stay
+     * allowed.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /**
      * Realms allowed to request zero-amount Tempo proofs or session payments. An MCP server has no origin that could
      * own a realm, so these signatures are refused unless their realm is listed here.
@@ -215,8 +226,10 @@ type CallToolCall = {
 function createPaymentAwareCallTool<methods extends Methods>(
   callTool: Client['callTool'],
   config: wrap.Config<methods>,
+  getTransportUrl: () => URL | undefined,
 ): (params: CallToolParams, call: CallToolCall) => Promise<CallToolResult> {
   const methods = config.methods.flat() as unknown as FlattenMethods<methods>
+  const requireHttps = config.requireHttps ?? Https.required()
   const paymentPreferences = AcceptPayment.resolve(methods, config.paymentPreferences)
   // Validated here, so invalid spending options fail at `wrap()`.
   const spender = SpendGate.from(SpendGate.pick(config))
@@ -228,6 +241,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
     cause: unknown,
     attemptsRemaining = maxPaymentAttempts,
   ): Promise<CallToolResult> => {
+    // Refused before a Challenge is selected, so nothing is signed or paid.
+    if (requireHttps) {
+      const url = getTransportUrl()
+      if (url && !Https.allows(url)) throw Https.error(url)
+    }
     const challenges = usableChallenges(paymentRequired.challenges)
     const candidates = AcceptPayment.selectChallengeCandidates(
       challenges,
@@ -343,6 +361,16 @@ function createPaymentAwareCallTool<methods extends Methods>(
       return retryWithPayment(params, call, error.data, error)
     }
   }
+}
+
+/**
+ * The URL the client's transport sends to: the MCP SDK's Streamable HTTP and SSE client
+ * transports keep it in `_url`. `undefined` for transports without one, such as stdio.
+ */
+function transportUrl(client: unknown): URL | undefined {
+  const transport = (client as { transport?: unknown } | undefined)?.transport
+  const url = (transport as { _url?: unknown } | undefined)?._url
+  return url instanceof URL ? url : undefined
 }
 
 function getPaymentRequiredMeta(
