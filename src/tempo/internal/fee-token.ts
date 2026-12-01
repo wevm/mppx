@@ -68,7 +68,7 @@ export function maxFee(parameters: { gas: bigint; maxFeePerGas: bigint }): bigin
 /**
  * Whether `token` can pay `fee` in Tempo transaction fees: it is one of `feeTokens`, or a fee AMM
  * pool into one of them holds at least `fee`. A USD stablecoin without that liquidity, such as OUSD
- * or MACH, cannot pay fees.
+ * or MACH, cannot pay fees. Rejects when no pool read shows enough liquidity and one failed.
  */
 async function canPayFees(
   client: Client,
@@ -77,14 +77,17 @@ async function canPayFees(
   fee: bigint,
 ): Promise<boolean> {
   if (feeTokens.some((feeToken) => TempoAddress.isEqual(feeToken, token))) return true
-  const pools = await Promise.all(
+  const pools = await Promise.allSettled(
     feeTokens.map((validatorToken) =>
-      Actions.amm
-        .getPool(client as never, { userToken: token, validatorToken })
-        .catch(() => undefined),
+      Actions.amm.getPool(client as never, { userToken: token, validatorToken }),
     ),
   )
-  return pools.some((pool) => pool !== undefined && pool.reserveValidatorToken >= fee)
+  if (pools.some((pool) => pool.status === 'fulfilled' && pool.value.reserveValidatorToken >= fee))
+    return true
+  // A pool that could not be read may hold the liquidity, so the answer is unknown.
+  const failed = pools.find((pool) => pool.status === 'rejected')
+  if (failed) throw failed.reason
+  return false
 }
 
 /**
@@ -144,11 +147,13 @@ export async function resolvePayerFeeToken(parameters: {
     if (userToken) {
       const index = candidates.findIndex((token) => TempoAddress.isEqual(token, userToken))
       const preferred = index === -1 ? await isUsable(userToken) : usable[index]
-      // A preference whose balance could not be read may still pay: leave it to the chain.
+      // A preference whose balance or pools could not be read may still pay: leave it to the chain.
       if (preferred === undefined) return undefined
       if (preferred) return userToken
     }
-    return candidates[usable.indexOf(true)]
+    // A higher-ranked candidate that could not be read may still pay: leave it to the chain.
+    const index = usable.findIndex((result) => result !== false)
+    return usable[index] ? candidates[index] : undefined
   } catch {
     return undefined
   }

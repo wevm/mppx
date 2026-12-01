@@ -186,7 +186,7 @@ describe('tempo.charge client', () => {
     const payerFeeToken = Addresses.pathUsd
 
     async function pay(options: {
-      account?: typeof account | Address
+      account?: typeof account | Account.AccessKeyAccount | Address
       challenge: Parameters<typeof createChallenge>[0]
       feeToken?: Address
     }) {
@@ -265,6 +265,29 @@ describe('tempo.charge client', () => {
         client,
         expect.objectContaining({ feeToken: payerFeeToken }),
       )
+    })
+
+    test('sets the payer fee token on a push transaction of a challenge that offers a fee payer', async () => {
+      const { client, sendTransactionSync } = await pay({
+        challenge: { feePayer: true, supportedModes: ['push'] },
+      })
+
+      expect(resolvePayerFeeToken).toHaveBeenCalledOnce()
+      expect(sendTransactionSync).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: payerFeeToken }),
+      )
+    })
+
+    test('leaves the fee token of an access key to the chain', async () => {
+      const accessKey = Account.fromSecp256k1(Secp256k1.randomPrivateKey(), { access: account })
+      const { signTransaction } = await pay({
+        account: accessKey,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(resolvePayerFeeToken).not.toHaveBeenCalled()
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
     })
 
     test('leaves the fee token to a wallet that sends the calls', async () => {

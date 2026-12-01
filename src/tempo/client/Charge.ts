@@ -34,6 +34,7 @@ import * as Account from '../../viem/Account.js'
 import * as Client from '../../viem/Client.js'
 import * as z from '../../zod.js'
 import * as Attribution from '../Attribution.js'
+import * as TempoAccount from '../internal/account.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
@@ -393,11 +394,16 @@ export function charge(parameters: charge.Parameters = {}) {
             prioritizeCandidates: true,
           })
         }
-        // The fee payer picks the fee token of a sponsored transaction. A wallet that sends the
-        // calls builds the transaction itself and sets its fee token, knowing the account's
-        // preference and key limits.
-        if (methodDetails?.feePayer === true) return undefined
+        // A wallet that sends the calls builds the transaction itself and sets its fee token,
+        // knowing the account's preference and key limits. A local account that pushes broadcasts
+        // its own transaction and pays its fee, even for a challenge that offers a fee payer;
+        // otherwise the fee payer picks the fee token of a sponsored transaction.
         if (mode === 'push' && account.type !== 'local') return undefined
+        if (mode !== 'push' && methodDetails?.feePayer === true) return undefined
+        // An access key's spending limits may not cover another token, so leave the choice to the
+        // chain (the payer's preference, then the payment currency), as before. The `feeToken`
+        // option sets one the key can spend.
+        if (TempoAccount.isAccessKeyAccount(account)) return undefined
         // Without one the chain pays fees in the payment currency, which may not pay fees. A failed
         // lookup leaves the choice to the chain, as before.
         try {

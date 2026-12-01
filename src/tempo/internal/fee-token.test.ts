@@ -389,6 +389,79 @@ describe.runIf(isLocalnet)('resolvePayerFeeToken', () => {
     expect(feeToken).toBeUndefined()
   })
 
+  test('leaves the fee token to the chain when the preferred token pools cannot be read', async () => {
+    const account = testAccount()
+    const preferred = await createTokenWithoutFeeLiquidity({ to: account.address })
+    await fundAccount({ address: account.address, token: Addresses.pathUsd })
+    await Actions.fee.setUserTokenSync(clientFor(account), {
+      feeToken: Addresses.pathUsd,
+      token: preferred,
+    } as never)
+    const transport = http()({ chain })
+    const failPools = { enabled: false }
+    const client = createClient({
+      account,
+      chain,
+      transport: custom({
+        async request(request: { method: string; params?: unknown }) {
+          const [call] = (request.params ?? []) as [{ data?: string; to?: string } | undefined]
+          // Pool reads name the preferred token in their calldata; balance reads name the account.
+          if (
+            failPools.enabled &&
+            request.method === 'eth_call' &&
+            call?.data?.toLowerCase().includes(preferred.slice(2).toLowerCase())
+          )
+            throw new Error('pool unavailable')
+          return transport.request(request as never)
+        },
+      }),
+    })
+    const resolve = () =>
+      resolvePayerFeeToken({
+        account: account.address,
+        chainId: chain.id,
+        client,
+        currency: Addresses.pathUsd,
+      })
+
+    // Read, the preference shows no liquidity and another token pays.
+    expectAddress(await resolve(), Addresses.pathUsd)
+    failPools.enabled = true
+    expect(await resolve()).toBeUndefined()
+  })
+
+  test('leaves the fee token to the chain when the payment currency balance cannot be read', async () => {
+    const account = testAccount()
+    const currency = await createTokenWithoutFeeLiquidity({ to: account.address })
+    await fundAccount({ address: account.address, token: Addresses.pathUsd })
+    const transport = http()({ chain })
+    const failBalance = { enabled: false }
+    const client = createClient({
+      account,
+      chain,
+      transport: custom({
+        async request(request: { method: string; params?: unknown }) {
+          const [call] = (request.params ?? []) as [{ data?: string; to?: string } | undefined]
+          if (
+            failBalance.enabled &&
+            request.method === 'eth_call' &&
+            call?.to?.toLowerCase() === currency.toLowerCase() &&
+            call.data?.startsWith('0x70a08231')
+          )
+            throw new Error('balance unavailable')
+          return transport.request(request as never)
+        },
+      }),
+    })
+    const resolve = () =>
+      resolvePayerFeeToken({ account: account.address, chainId: chain.id, client, currency })
+
+    // Read, the payment currency shows no liquidity and another token pays.
+    expectAddress(await resolve(), Addresses.pathUsd)
+    failBalance.enabled = true
+    expect(await resolve()).toBeUndefined()
+  })
+
   test('leaves the fee token to the chain when the payer holds none that can pay fees', async () => {
     const account = testAccount()
     const client = clientFor(account)
