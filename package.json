@@ -92,13 +92,13 @@
   "homepage": "https://mpp.dev/sdk/typescript",
   "keywords": [
     "mpp",
-    "machine payments protocol",
-    "http 402",
+    "machine-payments-protocol",
+    "machine-payments",
+    "http",
+    "402",
     "payments",
-    "ai agents",
-    "stablecoins",
-    "tempo",
-    "stripe"
+    "agents",
+    "stablecoins"
   ],
   "bugs": {
     "url": "https://github.com/wevm/mppx/issues"
