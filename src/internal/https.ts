@@ -44,8 +44,15 @@ export function refusal(): Response {
   })
 }
 
-/** The error a client throws instead of sending a Payment Credential to a plain HTTP URL. */
-export function error(url: URL): Error {
+/**
+ * The error a client throws instead of sending a Payment Credential to a plain HTTP URL, or to a
+ * relative URL whose scheme it cannot tell.
+ */
+export function error(url: URL | string): Error {
+  if (typeof url === 'string')
+    return new Error(
+      `Refusing to send payment credential to relative URL "${url}": HTTPS is required and its scheme is unknown. Pass an absolute https: URL.`,
+    )
   return new Error(
     `Refusing to send payment credential over plain HTTP to ${url.origin}: HTTPS is required.`,
   )

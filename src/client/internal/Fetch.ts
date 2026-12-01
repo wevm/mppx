@@ -505,8 +505,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           fetchInit as RequestInit,
         )
         // Refused before any credential is created, so nothing is signed or paid.
-        if (requireHttps && !Https.allows(resolveRequestUrl(paymentInput)))
-          throw Https.error(resolveRequestUrl(paymentInput))
+        if (requireHttps) assertHttps(paymentInput)
         ProofRealm.assert(
           selectedChallenge,
           () => resolveRequestUrl(paymentInput),
@@ -1534,6 +1533,20 @@ function resolveRequestUrl(input: RequestInfo | URL): URL {
   if (input instanceof URL) return input
   if (input instanceof Request) return new URL(input.url)
   return new URL(input, isBrowser() ? globalThis.location.href : undefined)
+}
+
+/**
+ * Throws unless a Credential may go to `input` when HTTPS is required. A relative URL outside a
+ * browser has no scheme to check, so it is refused too.
+ */
+function assertHttps(input: RequestInfo | URL): void {
+  let url: URL
+  try {
+    url = resolveRequestUrl(input)
+  } catch {
+    throw Https.error(input instanceof Request ? input.url : String(input))
+  }
+  if (!Https.allows(url)) throw Https.error(url)
 }
 
 /** The request's origin, or `undefined` for a relative URL outside a browser. */

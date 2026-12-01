@@ -74,7 +74,10 @@ export function sharedRuntime(): string | undefined {
 /** Reads a single environment variable, probing available runtime APIs. */
 function read(name: string): string | undefined {
   try {
-    if (typeof process !== 'undefined' && process?.env) return process.env[name] || undefined
+    // Read through globalThis: browser builds compile this module without Node's types.
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+      ?.env
+    if (env) return env[name] || undefined
   } catch {}
 
   try {

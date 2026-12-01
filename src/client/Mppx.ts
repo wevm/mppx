@@ -310,6 +310,14 @@ export function create<
     // `createCredential`, so methods can accept offers they would otherwise skip.
     selectionContext?: unknown,
   ): Promise<PreparedPayment<FlattenMethods<methods>, transport>> {
+    // Refused before a Challenge is selected, so nothing is signed: the Response's own URL, and
+    // its request's when given, must not be plain HTTP.
+    if (requireHttps) {
+      const insecure = [(response as { url?: unknown })?.url, requestUrlOf(options?.request)]
+        .map((url) => absoluteUrl(url))
+        .find((url) => url !== undefined && !Https.allows(url))
+      if (insecure) throw Https.error(insecure)
+    }
     const eventResponse = snapshotResponse(response)
     const challenges = await transport.getChallenges(response as never, options?.request as never)
     const challengeSnapshots = Object.freeze(
@@ -715,7 +723,9 @@ export declare namespace create {
     /**
      * Throws instead of paying when the Credential would go to a plain `http:` URL, in `fetch`
      * and `prepareRequest`, or when `prepareRequest` reached the Challenge through a redirect
-     * from one. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+     * from one. `preparePayment` and `createCredential` throw when the Response's URL, or the
+     * `request` option's, is plain `http:`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`)
+     * stay allowed.
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined
@@ -1090,4 +1100,21 @@ function resolveResponseUrl(response: unknown): URL | undefined {
   if (typeof Response !== 'undefined' && response instanceof Response && response.url)
     return new URL(response.url)
   return undefined
+}
+
+/** The URL of a request-like value (a `Request`, `URL` or string), when it has one. */
+function requestUrlOf(request: unknown): unknown {
+  if (request instanceof URL || typeof request === 'string') return request
+  return (request as { url?: unknown } | undefined)?.url
+}
+
+/** `value` as an absolute URL, or `undefined` when it is empty, relative or not a URL. */
+function absoluteUrl(value: unknown): URL | undefined {
+  if (value instanceof URL) return value
+  if (typeof value !== 'string' || !value) return undefined
+  try {
+    return new URL(value)
+  } catch {
+    return undefined
+  }
 }

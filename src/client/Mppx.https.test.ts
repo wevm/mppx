@@ -133,6 +133,48 @@ describe('requireHttps', () => {
     expect(prepared.payment).toBeDefined()
   })
 
+  test('refuses a relative URL outside a browser with an HTTPS error', async () => {
+    const { createCredential, credentials, fetch, methods } = setup()
+    const paid = Fetch.from({ fetch, methods, requireHttps: true })
+    await expect(paid('/paid')).rejects.toThrow(
+      'Refusing to send payment credential to relative URL "/paid": HTTPS is required and its scheme is unknown.',
+    )
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(credentials).toEqual([])
+  })
+
+  test('preparePayment and createCredential refuse a Response from plain HTTP', async () => {
+    const { createCredential, methods } = setup()
+    const mppx = Mppx.create({ methods, polyfill: false, requireHttps: true })
+    const challengeResponse = (url: string) => {
+      const response = new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+      })
+      Object.defineProperty(response, 'url', { value: url })
+      return response
+    }
+
+    await expect(
+      mppx.preparePayment(challengeResponse('http://example.test/paid')),
+    ).rejects.toThrow(
+      'Refusing to send payment credential over plain HTTP to http://example.test: HTTPS is required.',
+    )
+    await expect(
+      mppx.createCredential(challengeResponse('http://example.test/paid')),
+    ).rejects.toThrow('HTTPS is required')
+    expect(createCredential).not.toHaveBeenCalled()
+
+    expect(await mppx.createCredential(challengeResponse('https://example.test/paid'))).toMatch(
+      /^Payment /,
+    )
+    expect(await mppx.createCredential(challengeResponse('http://localhost:3000/paid'))).toMatch(
+      /^Payment /,
+    )
+    // A constructed Response has no URL to check.
+    expect(await mppx.createCredential(challengeResponse(''))).toMatch(/^Payment /)
+  })
+
   test('Mppx.create: MPP_REQUIRE_HTTPS=1 turns it on', async () => {
     vi.stubEnv('MPP_REQUIRE_HTTPS', '1')
     const { fetch, methods } = setup()
