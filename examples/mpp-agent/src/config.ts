@@ -20,25 +20,15 @@ const NETWORKS = {
 export type Network = keyof typeof NETWORKS
 const network: Network = env.MPP_NETWORK === 'testnet' ? 'testnet' : 'mainnet'
 
-// auto: the Tempo Wallet access key if one is stored, else a local demo wallet key (legacy), else "run setup".
-// tempo-wallet / keychain / file / env force one mode (env is for CI and the testnet e2e).
-const KEY_SOURCES = ['auto', 'tempo-wallet', 'keychain', 'file', 'env'] as const
-export type KeySource = (typeof KEY_SOURCES)[number]
 // keychain on macOS, a 0600 file elsewhere (Linux)
 const store = (v?: string): 'file' | 'keychain' =>
   v === 'file' || v === 'keychain' ? v : process.platform === 'darwin' ? 'keychain' : 'file'
 
 export const config = {
   port: num('PORT', 3000),
-  keySource: (KEY_SOURCES.includes(env.MPP_KEY_SOURCE as KeySource)
-    ? env.MPP_KEY_SOURCE
-    : 'auto') as KeySource,
-  legacyStore: store(), // where a local demo wallet key lives when no raw-key mode is forced
-  keyFile: env.MPP_KEY_FILE ?? `${env.HOME ?? '.'}/.mpp-agent/key`,
   // the Tempo Wallet access key and its signed authorization (never the tempo CLI's own ~/.tempo store)
   accessKeyStore: store(env.MPP_ACCESS_KEY_STORE),
   accessKeyFile: env.MPP_ACCESS_KEY_FILE ?? `${env.HOME ?? '.'}/.mpp-agent/access-key.json`,
-  dustUsd: 0.01, // below this a wallet counts as empty (migration, --forget-local-key)
   network,
   ...NETWORKS[network],
   explorer: NETWORKS[network].chain.blockExplorers.default.url,

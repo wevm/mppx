@@ -1,26 +1,17 @@
-// `pnpm run setup`: approve this agent in your Tempo Wallet (an access key with a spending limit and expiry), then offer
-// to move funds from a local demo wallet made by an earlier setup. Keys are never printed.
+// `pnpm run setup`: approve this agent in your Tempo Wallet (an access key with a spending limit and expiry).
+// Keys are never printed.
 // Flags: --limit=<usd> (default 5), --days=<n> (default 7), --reauthorize (approve a new key), --no-browser,
-//        --yes (move local funds without asking), --forget-local-key (delete an empty local demo wallet key),
 //        --activate-only [--dry-run] (just register an approved key on chain, or estimate its fee).
-// With MPP_KEY_SOURCE=keychain|file|env it creates and funds a local demo wallet instead (the old flow):
-//        --no-wait (don't poll), --min=<usd> (default 1).
-import { createPublicClient, http } from 'viem'
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
+import { createPublicClient, erc20Abi, http, type Address } from 'viem'
 
 import { activate, estimateActivation, keyState } from '../src/activate.ts'
 import { config } from '../src/config.ts'
 import {
   describeAccessKey,
-  describeLegacy,
-  forgetKey,
   readAccessKey,
-  readKey,
   storeAccessKey,
-  storeKey,
   type AccessKeyRecord,
 } from '../src/keystore.ts'
-import { runMigration, tokenBalance, usd } from '../src/migrate.ts'
 
 const args = process.argv.slice(2)
 const flag = (name: string) => args.includes(`--${name}`)
@@ -34,19 +25,24 @@ const day = (unix: number) =>
     day: 'numeric',
     year: 'numeric',
   })
+const usd = (raw: bigint, digits = 2) => `$${(Number(raw) / 1e6).toFixed(digits)}`
 const network =
   config.network === 'mainnet'
     ? 'Tempo mainnet (chain 4217), token USDC.e'
     : 'Tempo Moderato testnet'
+const client = createPublicClient({
+  chain: config.chain,
+  transport: http(config.chain.rpcUrls.default.http[0]),
+})
+const tokenBalance = (address: Address) =>
+  client.readContract({
+    address: config.token,
+    abi: erc20Abi,
+    functionName: 'balanceOf',
+    args: [address],
+  })
 
-if (flag('forget-local-key')) await forgetLocalKey()
-else if (flag('activate-only')) await activateOnly()
-else if (
-  config.keySource === 'keychain' ||
-  config.keySource === 'file' ||
-  config.keySource === 'env'
-)
-  await legacySetup()
+if (flag('activate-only')) await activateOnly()
 else await tempoWalletSetup()
 
 async function tempoWalletSetup() {
@@ -79,33 +75,20 @@ async function tempoWalletSetup() {
         `  Note: the wallet approved a limit of ${usd(BigInt(r.limit.raw))}, not the ${usd(asked)} requested.`,
       )
   }
+  const record = r
+  if (!record) throw new Error('setup produced no access key')
   console.log(
-    `\n  Tempo Wallet:  ${r.wallet}  (pays; balance ${usd(await tokenBalance(r.wallet))})`,
+    `\n  Tempo Wallet:  ${record.wallet}  (pays; balance ${usd(await tokenBalance(record.wallet))})`,
   )
-  console.log(`  Access key:    ${r.accessKey}  (this agent)`)
+  console.log(`  Access key:    ${record.accessKey}  (this agent)`)
   console.log(
-    `  Limit:         ${usd(BigInt(r.limit.raw))} ${config.symbol} · expires ${day(r.expiry)}`,
+    `  Limit:         ${usd(BigInt(record.limit.raw))} ${config.symbol} · expires ${day(record.expiry)}`,
   )
   console.log(
-    `  Revoke:        in the Tempo Wallet app (https://wallet.tempo.xyz), or \`tempo wallet revoke ${r.accessKey}\``,
+    `  Revoke:        in the Tempo Wallet app (https://wallet.tempo.xyz), or \`tempo wallet revoke ${record.accessKey}\``,
   )
 
-  // Register the key on chain (its fee comes from the Tempo Wallet). If that wallet is still empty but a local demo
-  // wallet has funds, move those first so the fee can be paid.
-  const legacy = readKey()
-  const walletEmpty = Number(await tokenBalance(r.wallet)) / 1e6 < config.dustUsd
-  const migrate = async () => {
-    if (!legacy) return
-    console.log(`\nFound a local demo wallet from an earlier setup (${describeLegacy()}).`)
-    await runMigration(legacy, r.wallet, { yes: flag('yes') })
-  }
-  if (legacy && walletEmpty) {
-    await migrate()
-    await activation(r)
-  } else {
-    await activation(r)
-    await migrate()
-  }
+  await activation(record)
   console.log(`\nNext:  pnpm dev   →  open http://127.0.0.1:${config.port}\n`)
 }
 
@@ -114,10 +97,6 @@ async function tempoWalletSetup() {
  * pays for (a 0 transfer to itself, signed by the key, carrying the wallet's authorization). Idempotent.
  */
 async function activation(r: AccessKeyRecord, { dryRun = false } = {}): Promise<boolean> {
-  const client = createPublicClient({
-    chain: config.chain,
-    transport: http(config.chain.rpcUrls.default.http[0]),
-  })
   const state = await keyState(client, r)
   if (state === 'active') {
     console.log('\n✓ The access key is registered on chain.')
@@ -170,75 +149,4 @@ async function activateOnly() {
   const ok = await activation(r, { dryRun: flag('dry-run') })
   if (!ok && !flag('dry-run')) process.exitCode = 1
   console.log('')
-}
-
-/** Deletes the local demo wallet key, but only once it's empty (below dust), so funds are never stranded. */
-async function forgetLocalKey() {
-  const key = readKey()
-  if (!key)
-    return console.log(`\nNo local demo wallet key in ${describeLegacy()}: nothing to forget.\n`)
-  const { address } = privateKeyToAccount(key)
-  const balance = await tokenBalance(address).catch(() => null)
-  if (balance === null)
-    return console.log(
-      `\n✗ Couldn't read the balance of ${address}, so the key was kept. Try again later.\n`,
-    )
-  if (Number(balance) / 1e6 >= config.dustUsd) {
-    console.log(
-      `\n✗ Your local demo wallet ${address} still holds ${usd(balance)}, so its key was kept.`,
-    )
-    console.log(`  Move the funds first: pnpm run migrate\n`)
-    process.exitCode = 1
-    return
-  }
-  forgetKey()
-  console.log(
-    `\n✓ Removed the local demo wallet key for ${address} (balance ${usd(balance)}) from ${describeLegacy()}.\n`,
-  )
-}
-
-async function legacySetup() {
-  const wait = !flag('no-wait')
-  const min = opt('min', 1)
-  let key = readKey()
-  const created = !key
-  if (!key) {
-    key = generatePrivateKey()
-    storeKey(key)
-  }
-  const { address } = privateKeyToAccount(key)
-  const balance = async () => Number(await tokenBalance(address)) / 1e6
-
-  console.log(
-    `\n${created ? '✓ Created a new demo wallet' : '✓ Using your existing demo wallet'} (key stored in ${describeLegacy()})`,
-  )
-  console.log(`\n  Address:  ${address}\n  Network:  ${network}`)
-  let usdNow = await balance()
-  console.log(`  Balance:  $${usdNow.toFixed(4)}\n`)
-
-  if (usdNow < min) {
-    console.log(
-      `Fund it with $2–5 of USDC.e on Tempo. It's a demo wallet: only keep what you're happy to spend.\n`,
-    )
-    console.log(
-      `  Option A — Tempo CLI (install: curl -fsSL https://tempo.xyz/install | bash; then: tempo wallet login)`,
-    )
-    console.log(`    tempo wallet transfer 5 ${config.token} ${address}\n`)
-    console.log(
-      `  Option B — Tempo Wallet app: https://wallet.tempo.xyz → send USDC.e to the address above`,
-    )
-    console.log(
-      `  Option C — no crypto yet? \`tempo wallet fund\` opens a card / Apple Pay top-up, then use option A.\n`,
-    )
-    if (!wait) process.exit(0)
-    process.stdout.write(
-      `Waiting for at least $${min.toFixed(2)} to arrive (Ctrl-C to stop; rerun \`pnpm run setup\` any time)…`,
-    )
-    while ((usdNow = await balance()) < min) {
-      await new Promise((r) => setTimeout(r, 5000))
-      process.stdout.write('.')
-    }
-    console.log(`\n\n✓ Funded: $${usdNow.toFixed(4)}`)
-  }
-  console.log(`\nNext:  pnpm dev   →  open http://127.0.0.1:${config.port}\n`)
 }

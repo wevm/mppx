@@ -1719,8 +1719,7 @@
     btn.addEventListener('click', async () => {
       btn.disabled = true
       box.className = 'verify pending'
-      box.textContent =
-        'Verifying on-chain… checking every payment the runs recorded (local demo wallet: every transfer since it was funded)'
+      box.textContent = 'Verifying on-chain… checking every payment the runs recorded'
       let v
       try {
         v = await live.verifyWallet()
@@ -2150,7 +2149,6 @@
         (w.network ? ' · ' + w.network : '') +
         (w.accessKey ? ' · access key ' + str(w.accessKey) : '')
       if (w.mode === 'tempo-wallet') $('wallet-label').textContent = 'Tempo Wallet'
-      else if (w.mode === 'legacy') $('wallet-label').textContent = 'Local demo wallet'
       setBalance(w.balanceUsd, false)
       setAllowance(w)
       if (w.activeRunId) follow(str(w.activeRunId)) // a run is already in progress: attach to it

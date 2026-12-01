@@ -34,17 +34,6 @@ Setup then **registers the key on chain** with one transaction your wallet pays 
 
 Payments come from your Tempo Wallet, so it needs some USDC.e on Tempo mainnet. No crypto yet? `tempo wallet fund` (Tempo CLI: `curl -fsSL https://tempo.xyz/install | bash`) opens a card / Apple Pay top-up, or use the wallet app. A typical run costs $0.15–0.70. When the allowance runs out or expires, run `pnpm run setup -- --reauthorize`.
 
-### Already have a local demo wallet?
-
-Earlier versions created a separate wallet whose key lived on your machine. That still works: with no access key stored, the agent keeps using it ("legacy mode"), and `pnpm dev` says so. To move to your Tempo Wallet:
-
-1. `pnpm run setup` approves an access key, then offers to move the local wallet's USDC.e to your Tempo Wallet (balance minus the network fee, which Tempo charges in USDC.e). Answer `y`. Or later: `pnpm run migrate` (`--dry-run` to preview, `--yes` to skip the question).
-2. Once it's empty, `pnpm run setup -- --forget-local-key` deletes the local key. It refuses while the wallet still holds funds.
-
-### Which wallet pays
-
-`MPP_KEY_SOURCE=auto` (the default) picks a stored Tempo Wallet access key first, then a local demo wallet key, and otherwise tells you to run setup. `pnpm dev` prints which one it's using (addresses only). To force one: `MPP_KEY_SOURCE=tempo-wallet`, or a local key with `keychain`, `file` or `env` (`MPP_PRIVATE_KEY`, used by the testnet e2e). With a local-key mode forced, `pnpm run setup` creates and funds a local demo wallet the old way.
-
 ## Safety defaults
 
 - **Budgets per run:** $1.50 total ($0.50 inference, $1.00 tools), and $0.60 max per call, checked against the 402 quote before paying.
@@ -55,20 +44,19 @@ Earlier versions created a separate wallet whose key lived on your machine. That
 
 ### Configuration (environment variables, all optional)
 
-| Variable                                                         | Default                          | Meaning                                                                                                                                                                                          |
-| ---------------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PORT`                                                           | `3000`                           | Local server port (binds 127.0.0.1)                                                                                                                                                              |
-| `MPP_KEY_SOURCE`                                                 | `auto`                           | Which wallet pays: `auto` (access key, else local key), `tempo-wallet`, or a local demo wallet key: `keychain`, `file` (`MPP_KEY_FILE`, default `~/.mpp-agent/key`) or `env` (`MPP_PRIVATE_KEY`) |
-| `MPP_ACCESS_KEY_STORE`                                           | `keychain` on macOS, else `file` | Where the Tempo Wallet access key lives (`file`: `MPP_ACCESS_KEY_FILE`, default `~/.mpp-agent/access-key.json`)                                                                                  |
-| `MPP_NETWORK`                                                    | `mainnet`                        | `mainnet` = Tempo (USDC.e); `testnet` = Tempo Moderato (pathUSD)                                                                                                                                 |
-| `MODEL`                                                          | `anthropic/claude-sonnet-4.5`    | OpenRouter model id                                                                                                                                                                              |
-| `BUDGET_TOTAL_USD` / `BUDGET_INFERENCE_USD` / `BUDGET_TOOLS_USD` | `1.50` / `0.50` / `1.00`         | Per-run budgets                                                                                                                                                                                  |
-| `MAX_PER_CALL_USD`                                               | `0.60`                           | Largest single payment, checked against the quote                                                                                                                                                |
-| `MAX_STEPS`                                                      | `25`                             | Max agent turns per run (sub-agents: up to 12)                                                                                                                                                   |
-| `CALL_TIMEOUT_MS`                                                | `300000`                         | Deadline for each HTTP call, including its paid retry (and each `wait_for` poll)                                                                                                                 |
-| `MAX_POLLS_PER_RUN`                                              | `150`                            | Most `wait_for` polls per run, sub-agents included (and 60 per wait)                                                                                                                             |
-| `ALLOW_SIDE_EFFECT_HOSTS`                                        | (empty)                          | Comma-separated hosts exempt from the side-effect block                                                                                                                                          |
-| `HTTPS_PROXY`                                                    | (unset)                          | Route all outbound traffic through a proxy (e.g. an egress proxy)                                                                                                                                |
+| Variable                                                         | Default                          | Meaning                                                                                                         |
+| ---------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `PORT`                                                           | `3000`                           | Local server port (binds 127.0.0.1)                                                                             |
+| `MPP_ACCESS_KEY_STORE`                                           | `keychain` on macOS, else `file` | Where the Tempo Wallet access key lives (`file`: `MPP_ACCESS_KEY_FILE`, default `~/.mpp-agent/access-key.json`) |
+| `MPP_NETWORK`                                                    | `mainnet`                        | `mainnet` = Tempo (USDC.e); `testnet` = Tempo Moderato (pathUSD)                                                |
+| `MODEL`                                                          | `anthropic/claude-sonnet-4.5`    | OpenRouter model id                                                                                             |
+| `BUDGET_TOTAL_USD` / `BUDGET_INFERENCE_USD` / `BUDGET_TOOLS_USD` | `1.50` / `0.50` / `1.00`         | Per-run budgets                                                                                                 |
+| `MAX_PER_CALL_USD`                                               | `0.60`                           | Largest single payment, checked against the quote                                                               |
+| `MAX_STEPS`                                                      | `25`                             | Max agent turns per run (sub-agents: up to 12)                                                                  |
+| `CALL_TIMEOUT_MS`                                                | `300000`                         | Deadline for each HTTP call, including its paid retry (and each `wait_for` poll)                                |
+| `MAX_POLLS_PER_RUN`                                              | `150`                            | Most `wait_for` polls per run, sub-agents included (and 60 per wait)                                            |
+| `ALLOW_SIDE_EFFECT_HOSTS`                                        | (empty)                          | Comma-separated hosts exempt from the side-effect block                                                         |
+| `HTTPS_PROXY`                                                    | (unset)                          | Route all outbound traffic through a proxy (e.g. an egress proxy)                                               |
 
 Example: `BUDGET_TOTAL_USD=0.50 pnpm dev`.
 
@@ -78,16 +66,16 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the agent loop.
 
 ## What's in here
 
-| Path                                                      | What it is                                                                                                                   |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `src/agent.ts`                                            | The loop: LLM via paid fetch, three tools (`http`, `wait_for`, `done`), plus opt-in `spawn` for sub-agents                   |
-| `src/jobs.ts`                                             | `wait_for`: polls an async job in code (through `paidFetch`), and the `http` result nudges that point at it                  |
-| `src/paidFetch.ts`                                        | Request → 402 → policy → pay → receipt → on-chain cost                                                                       |
-| `src/policy.ts`                                           | Budgets, caps, blocked hosts and side effects                                                                                |
-| `src/wallet.ts`, `src/keystore.ts`                        | Which wallet pays (Tempo Wallet access key or local key), the allowance, and the mppx client                                 |
-| `src/tempoWallet.ts`, `src/migrate.ts`, `src/activate.ts` | Setup: approving an access key in the Tempo Wallet, registering it on chain, and moving funds out of a local demo wallet     |
-| `src/hints.md`                                            | Optional "tool map" of verified services (toggle in the UI)                                                                  |
-| `src/server.ts`, `src/verify.ts`                          | Demo app: serves `site/`, run API + SSE, history, on-chain verification                                                      |
-| `src/runview.ts`                                          | Shapes runs for the UI (cards, totals, run pages); shared by the server and the static export                                |
-| `site/`                                                   | The UI. Live (`pnpm dev`): Try it, History, How this works. Static (`pnpm run export`): a read-only gallery of recorded runs |
-| `scripts/export-site.ts`                                  | Exports curated runs (`site.config.json`) plus `site/` as a static site for static hosting                                   |
+| Path                                    | What it is                                                                                                                   |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `src/agent.ts`                          | The loop: LLM via paid fetch, three tools (`http`, `wait_for`, `done`), plus opt-in `spawn` for sub-agents                   |
+| `src/jobs.ts`                           | `wait_for`: polls an async job in code (through `paidFetch`), and the `http` result nudges that point at it                  |
+| `src/paidFetch.ts`                      | Request → 402 → policy → pay → receipt → on-chain cost                                                                       |
+| `src/policy.ts`                         | Budgets, caps, blocked hosts and side effects                                                                                |
+| `src/wallet.ts`, `src/keystore.ts`      | The Tempo Wallet access key, its allowance, and the mppx client                                                              |
+| `src/tempoWallet.ts`, `src/activate.ts` | Setup: approving an access key in the Tempo Wallet and registering it on chain                                               |
+| `src/hints.md`                          | Optional "tool map" of verified services (toggle in the UI)                                                                  |
+| `src/server.ts`, `src/verify.ts`        | Demo app: serves `site/`, run API + SSE, history, on-chain verification                                                      |
+| `src/runview.ts`                        | Shapes runs for the UI (cards, totals, run pages); shared by the server and the static export                                |
+| `site/`                                 | The UI. Live (`pnpm dev`): Try it, History, How this works. Static (`pnpm run export`): a read-only gallery of recorded runs |
+| `scripts/export-site.ts`                | Exports curated runs (`site.config.json`) plus `site/` as a static site for static hosting                                   |

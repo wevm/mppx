@@ -9,8 +9,8 @@ You are helping a user run the mpp-agent demo on their own machine. The agent pa
 
 ## Rules
 
-- **Never print, log, copy or ask for any key.** `pnpm run setup` stores the access key in the macOS keychain or in `~/.mpp-agent/access-key.json` (mode 600); an older local demo wallet key lives in the keychain or `~/.mpp-agent/key`. Don't read those files or keychain items.
-- **Never approve or send funds yourself.** Approving the access key happens in the user's Tempo Wallet with their passkey. Funding and moving funds are the user's decisions: ask, and only run `pnpm run migrate -- --yes` after they say yes.
+- **Never print, log, copy or ask for any key.** `pnpm run setup` stores the access key in the macOS keychain or in `~/.mpp-agent/access-key.json` (mode 600). Don't read those files or keychain items.
+- **Never approve or send funds yourself.** Approving the access key happens in the user's Tempo Wallet with their passkey. Funding is the user's decision.
 - Don't change budgets, caps or the side-effect policy unless the user explicitly asks.
 
 ## Steps
@@ -23,10 +23,9 @@ You are helping a user run the mpp-agent demo on their own machine. The agent pa
    ```
    Run every later command from `~/mpp-agent`. Use `pnpm run setup`, not `pnpm setup` (a built-in pnpm command).
 3. **Approve the agent in their Tempo Wallet:** run `pnpm run setup` (defaults: $5 limit, 7 days; ask if they want different, e.g. `pnpm run setup -- --limit=10 --days=30`). On macOS it opens wallet.tempo.xyz; always show the user the printed **link and confirmation code** and ask them to approve with their passkey. Setup waits up to 5 minutes, then prints the Tempo Wallet address, the access key, the limit and the expiry, and registers the key on chain (one transaction the wallet pays for, fee under a cent; it prints the link). Show those lines exactly as printed.
-4. **If setup says it found a local demo wallet** (from an earlier version), it shows the balance and how much can move after the network fee. Ask the user whether to move it to their Tempo Wallet. If yes, run `pnpm run migrate -- --yes` and show the explorer link and new balances. Once it's empty, offer `pnpm run setup -- --forget-local-key` to delete the old key (it refuses while funds remain). If they say no, leave it: the agent uses the Tempo Wallet from now on, and they can run `pnpm run migrate` later.
-5. **Make sure the Tempo Wallet has USDC.e** (setup prints its balance). If it's empty, help them add **$2–5 of USDC.e on Tempo mainnet**: the wallet app at https://wallet.tempo.xyz, or `! tempo wallet fund` (card or Apple Pay; install the CLI with `curl -fsSL https://tempo.xyz/install | bash`). Suggest the `!` prefix so it runs in this session.
-6. **Start it:** run `pnpm dev` in the background, then open http://127.0.0.1:3000 (`open http://127.0.0.1:3000` on macOS).
-7. **Hand off.** Tell them:
+4. **Make sure the Tempo Wallet has USDC.e** (setup prints its balance). If it's empty, help them add **$2–5 of USDC.e on Tempo mainnet**: the wallet app at https://wallet.tempo.xyz, or `! tempo wallet fund` (card or Apple Pay; install the CLI with `curl -fsSL https://tempo.xyz/install | bash`). Suggest the `!` prefix so it runs in this session.
+5. **Start it:** run `pnpm dev` in the background, then open http://127.0.0.1:3000 (`open http://127.0.0.1:3000` on macOS).
+6. **Hand off.** Tell them:
    - Click a suggested chip (e.g. "🌤 Plan my Saturday in Lisbon") and press Run. They'll watch each paid call, its price and its on-chain transaction live.
    - "🧭 Tool map" on is more reliable. Off means the agent discovers every tool from public directories.
    - Runs cost about $0.15–0.70, from their Tempo Wallet. The header shows the balance and the allowance left on the agent's key. History shows past runs, and **Verify on-chain** re-checks every payment against the chain.
@@ -35,8 +34,7 @@ You are helping a user run the mpp-agent demo on their own machine. The agent pa
 
 ## Troubleshooting
 
-- **`No wallet yet`:** run `pnpm run setup`.
-- **`pnpm dev` says "local demo wallet (legacy mode)":** no access key is stored yet. Run `pnpm run setup` (step 3).
+- **`No wallet yet` or no access key stored:** run `pnpm run setup`.
 - **Payments are blocked for the allowance, or the key expired:** `pnpm run setup -- --reauthorize` approves a new key.
 - **The approval timed out:** run `pnpm run setup` again; each run gets a new code.
 - **A payment fails with `fee-sponsored transaction keyAuthorization is not allowed`:** the key isn't registered on chain yet. Run `pnpm run setup -- --activate-only` (the Tempo Wallet needs a little USDC.e for the fee).

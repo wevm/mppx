@@ -35,4 +35,4 @@ Code: `src/jobs.ts`. Offline checks against a mock job server: `pnpm exec tsx sc
 - **The model never sees the key.** It only gets a receipt line with each tool result.
 - **The wallet sets the ceiling.** Payments come from the user's Tempo Wallet through an access key it authorized, so the chain caps total spend (limit and expiry) on top of the harness's per-run budgets.
 
-Code: `src/agent.ts` (loop and `spawn`), `src/jobs.ts` (`wait_for`), `src/paidFetch.ts` (paying for tool calls), `src/policy.ts` (rules), `src/wallet.ts` + `src/keystore.ts` (Tempo Wallet access key or local key, and the mppx client), `src/events.ts` (event log), `src/server.ts` + `site/` (UI).
+Code: `src/agent.ts` (loop and `spawn`), `src/jobs.ts` (`wait_for`), `src/paidFetch.ts` (paying for tool calls), `src/policy.ts` (rules), `src/wallet.ts` + `src/keystore.ts` (Tempo Wallet access key and the mppx client), `src/events.ts` (event log), `src/server.ts` + `site/` (UI).

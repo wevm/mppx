@@ -1,17 +1,19 @@
 import { Mppx, tempo } from 'mppx/client'
-import { createPublicClient, erc20Abi, http, isAddressEqual, zeroAddress, type Address } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
+import {
+  createPublicClient,
+  erc20Abi,
+  http,
+  isAddressEqual,
+  toFunctionSelector,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from 'viem'
 import { Actions } from 'viem/tempo'
 
 import { accessKeyAccount, activate, keyState, type KeyState } from './activate.ts'
 import { config } from './config.ts'
-import {
-  describeAccessKey,
-  describeLegacy,
-  readAccessKey,
-  readKey,
-  type AccessKeyRecord,
-} from './keystore.ts'
+import { describeAccessKey, readAccessKey, type AccessKeyRecord } from './keystore.ts'
 import { blockedHost } from './policy.ts'
 
 if (config.proxy) {
@@ -26,53 +28,38 @@ const transport = http(config.chain.rpcUrls.default.http[0], {
 export const chain = createPublicClient({ chain: config.chain, transport })
 
 /**
- * Two ways to pay (see config.keySource):
- * - tempo-wallet: an access key the user's Tempo Wallet authorized. Payments come from their wallet, capped by the
- *   key's spending limit and expiry, which the chain enforces. The first payment carries the wallet's signed authorization.
- * - legacy: a local demo wallet whose key this app generated (`pnpm run setup` before Tempo Wallet support).
+ * Payments come from the user's Tempo Wallet through an access key the wallet authorized.
+ * The chain enforces the key's spending limit and expiry. The first payment carries the wallet's signed authorization.
  */
-export type Mode = 'tempo-wallet' | 'legacy'
+export type Mode = 'tempo-wallet'
 const SETUP = 'Run `pnpm run setup` to approve this agent in your Tempo Wallet.'
 
 async function load() {
-  const forced = config.keySource !== 'auto'
-  let note: string | undefined
-  if (config.keySource === 'auto' || config.keySource === 'tempo-wallet') {
-    const r = readAccessKey()
-    // unknown if the chain can't be read: build it pending (viem re-checks before attaching the authorization)
-    const state: KeyState | 'unknown' =
-      r && r.chainId === config.chain.id
-        ? await keyState(chain, r).catch(() => 'unknown' as const)
-        : 'unknown'
-    const problem = !r
-      ? null
-      : r.chainId !== config.chain.id
-        ? `is for chain ${r.chainId}, not ${config.network}`
-        : r.expiry <= Date.now() / 1000
-          ? `expired on ${new Date(r.expiry * 1000).toISOString().slice(0, 10)}`
-          : state === 'revoked'
-            ? 'was revoked'
-            : null
-    if (r && !problem) {
-      const account = await accessKeyAccount(r, { pending: state !== 'active' })
-      if (!isAddressEqual(account.accessKeyAddress, r.accessKey))
-        throw new Error(`stored access key in ${describeAccessKey()} does not match its address`)
-      return { mode: 'tempo-wallet' as const, account, record: r, state }
-    }
-    if (problem)
-      note = `Your Tempo Wallet access key ${problem}. Run \`pnpm run setup -- --reauthorize\` to approve a new one.`
-    if (forced)
-      throw new SetupNeeded(
-        note ?? `No Tempo Wallet access key in ${describeAccessKey()}. ${SETUP}`,
-      )
+  const r = readAccessKey()
+  // unknown if the chain can't be read: build it pending (viem re-checks before attaching the authorization)
+  const state: KeyState | 'unknown' =
+    r && r.chainId === config.chain.id
+      ? await keyState(chain, r).catch(() => 'unknown' as const)
+      : 'unknown'
+  const problem = !r
+    ? null
+    : r.chainId !== config.chain.id
+      ? `is for chain ${r.chainId}, not ${config.network}`
+      : r.expiry <= Date.now() / 1000
+        ? `expired on ${new Date(r.expiry * 1000).toISOString().slice(0, 10)}`
+        : state === 'revoked'
+          ? 'was revoked'
+          : null
+  if (r && !problem) {
+    const account = await accessKeyAccount(r, { pending: state !== 'active' })
+    if (!isAddressEqual(account.accessKeyAddress, r.accessKey))
+      throw new Error(`stored access key in ${describeAccessKey()} does not match its address`)
+    return { mode: 'tempo-wallet' as const, account, record: r, state }
   }
-  const key = readKey()
-  if (key) return { mode: 'legacy' as const, account: privateKeyToAccount(key), record: null, note }
   throw new SetupNeeded(
-    note ??
-      (forced
-        ? `No key in ${describeLegacy()}. Run \`pnpm run setup\`.`
-        : `No wallet yet. ${SETUP}`),
+    problem
+      ? `Your Tempo Wallet access key ${problem}. Run \`pnpm run setup -- --reauthorize\` to approve a new one.`
+      : `No Tempo Wallet access key in ${describeAccessKey()}. ${SETUP}`,
   )
 }
 
@@ -84,16 +71,12 @@ const loaded = await load().catch((e) => {
 })
 export const { mode } = loaded
 export let account = loaded.account
-export const accessKey: AccessKeyRecord | null = loaded.record
-/** On-chain state of the access key when the server started (tempo-wallet mode). */
-export const initialKeyState: KeyState | 'unknown' | null =
-  'state' in loaded ? (loaded.state ?? null) : null
-/** Shown at startup: e.g. why auto mode fell back to the local demo wallet. */
-export const walletNote: string | undefined = 'note' in loaded ? loaded.note : undefined
-/** The address that pays (the Tempo Wallet in tempo-wallet mode) and the key that signs. */
+export const accessKey: AccessKeyRecord = loaded.record
+/** On-chain state of the access key when the server started. */
+export const initialKeyState: KeyState | 'unknown' = loaded.state
+/** The Tempo Wallet that pays, and the access key that signs. */
 export const walletAddress: Address = account.address
-export const keyAddress: Address =
-  'accessKeyAddress' in account ? account.accessKeyAddress : account.address
+export const keyAddress: Address = account.accessKeyAddress
 
 export class BlockedError extends Error {}
 /** Every request mppx sends (probe, redirects, paid retry) goes through the host blocklist. */
@@ -104,11 +87,32 @@ async function guardedFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   return fetch(input, init)
 }
 
+const TRANSFER = toFunctionSelector('function transfer(address,uint256)')
+const TRANSFER_MEMO = toFunctionSelector('function transferWithMemo(address,uint256,bytes32)')
+/** This key may only transfer the configured token. Anything else (a MACH swap, an approve) is refused. */
+const keyCanCall = (call: { to?: Address; data?: Hex }) =>
+  !!call.to &&
+  isAddressEqual(call.to, config.token) &&
+  (call.data?.startsWith(TRANSFER) || call.data?.startsWith(TRANSFER_MEMO))
+
 const makeMppx = () =>
   Mppx.create({
     polyfill: false, // leave globalThis.fetch alone
     fetch: guardedFetch,
-    methods: [tempo.charge({ account, expectedChainId: config.chain.id, getClient: () => chain })],
+    methods: [
+      tempo.charge({
+        account,
+        expectedChainId: config.chain.id,
+        getClient: () => chain,
+        // Servers offer a MACH route when the wallet holds MACH. That route approves and swaps,
+        // which this key cannot do; throwing makes mppx pay with a direct token transfer instead.
+        resolveAccount({ account: payer, operation }) {
+          if (operation.kind === 'executeCalls' && !operation.calls?.every(keyCanCall))
+            throw new Error(`this access key can only transfer ${config.symbol}`)
+          return payer
+        },
+      }),
+    ],
     // prefer the challenge in our configured token when a server offers several
     orderChallenges: (cs) =>
       [...cs].sort((a, b) => Number(isOurs(b.challenge)) - Number(isOurs(a.challenge))),
@@ -117,12 +121,11 @@ export let mppx = makeMppx()
 
 let activating: Promise<void> | null = initialKeyState === 'active' ? Promise.resolve() : null
 /**
- * Tempo Wallet mode: make sure the access key is registered on chain before a payment, since fee-sponsored payments
- * refuse a key authorization. Idempotent; a failed attempt is retried on the next call. No-op in legacy mode.
+ * Make sure the access key is registered on chain before a payment, since fee-sponsored payments
+ * refuse a key authorization. Idempotent; a failed attempt is retried on the next call.
  */
 export function ensureActive(): Promise<void> {
   const r = accessKey
-  if (!r) return Promise.resolve()
   activating ??= (async () => {
     const state = await keyState(chain, r)
     if (state === 'revoked')
@@ -166,11 +169,10 @@ export type Allowance = {
 }
 /**
  * What the access key may still spend. Before its first payment the key isn't on chain yet, so the
- * remaining amount is the limit the wallet approved. Null in legacy mode, or if the chain can't be read.
+ * remaining amount is the limit the wallet approved. Null if the chain can't be read.
  */
 export async function allowance(): Promise<Allowance | null> {
   const r = accessKey
-  if (!r) return null
   const limitRaw = BigInt(r.limit.raw)
   const meta = await Actions.accessKey
     .getMetadata(chain, { account: r.wallet, accessKey: r.accessKey })
@@ -196,7 +198,7 @@ export async function allowance(): Promise<Allowance | null> {
   }
 }
 
-/** The balance (and, in tempo-wallet mode, the allowance) for `wallet.balance` events and /api/wallet. */
+/** The balance and allowance for `wallet.balance` events and /api/wallet. */
 export async function walletSnapshot() {
   const [balance, a] = await Promise.all([
     balanceUsd().catch(() => NaN),

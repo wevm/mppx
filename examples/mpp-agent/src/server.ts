@@ -9,12 +9,10 @@ import { indexDoc, parseEvents, runDoc, summarizeRun, type RunMeta } from './run
 import { verifyRun, verifyWallet } from './verify.ts'
 import {
   accessKey,
-  balanceUsd,
   initialKeyState,
   keyAddress,
   mode,
   walletAddress,
-  walletNote,
   walletSnapshot,
 } from './wallet.ts'
 
@@ -119,7 +117,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return send(res, 200, {
       address: walletAddress,
       mode,
-      ...(mode === 'tempo-wallet' ? { accessKey: keyAddress } : {}),
+      accessKey: keyAddress,
       ...(await walletSnapshot()),
       network: config.network,
       token: config.token,
@@ -156,7 +154,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       wallet: {
         address: walletAddress,
         mode,
-        ...(mode === 'tempo-wallet' ? { accessKey: keyAddress } : {}),
+        accessKey: keyAddress,
         ...(await walletSnapshot()),
       },
     })
@@ -198,33 +196,23 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   send(res, 404, { error: 'not found' })
 }
 
-/** One line on which wallet pays (addresses only), plus a nudge to move funds out of a local demo wallet. */
+/** One line on the Tempo Wallet that pays (addresses only). */
 async function walletBanner() {
   const days = (iso: string) =>
     new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  if (mode === 'tempo-wallet') {
-    const w = await walletSnapshot()
-    const left =
-      w.allowanceUsd === undefined
-        ? ''
-        : ` · allowance $${w.allowanceUsd.toFixed(2)} of $${w.allowanceLimitUsd?.toFixed(2)}`
-    const lines = [
-      `wallet: Tempo Wallet ${walletAddress} via access key ${keyAddress}${left} · expires ${days(new Date(accessKey!.expiry * 1000).toISOString())}`,
-    ]
-    if (initialKeyState !== 'active')
-      lines.push(
-        initialKeyState === 'pending'
-          ? 'The access key is approved but not registered on chain yet: the first payment registers it (one transaction your wallet pays for), or run `pnpm run setup -- --activate-only` now.'
-          : "Couldn't read the access key's on-chain state; it will be checked before the first payment.",
-      )
-    return lines
-  }
-  const lines = [`wallet: local demo wallet ${walletAddress} (legacy mode)`]
-  if (walletNote) lines.push(walletNote)
-  const usd = await balanceUsd().catch(() => 0)
-  if (usd >= config.dustUsd)
+  const w = await walletSnapshot()
+  const left =
+    w.allowanceUsd === undefined
+      ? ''
+      : ` · allowance $${w.allowanceUsd.toFixed(2)} of $${w.allowanceLimitUsd?.toFixed(2)}`
+  const lines = [
+    `wallet: Tempo Wallet ${walletAddress} via access key ${keyAddress}${left} · expires ${days(new Date(accessKey.expiry * 1000).toISOString())}`,
+  ]
+  if (initialKeyState !== 'active')
     lines.push(
-      `Your funds ($${usd.toFixed(2)}) are in a local demo wallet; run \`pnpm run setup\` to move them to your Tempo Wallet.`,
+      initialKeyState === 'pending'
+        ? 'The access key is approved but not registered on chain yet: the first payment registers it (one transaction your wallet pays for), or run `pnpm run setup -- --activate-only` now.'
+        : "Couldn't read the access key's on-chain state; it will be checked before the first payment.",
     )
   return lines
 }

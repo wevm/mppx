@@ -9,7 +9,6 @@ import {
   BlockedError,
   chain,
   ensureActive,
-  mode,
   mppx,
   walletAddress,
   walletSnapshot,
@@ -50,28 +49,18 @@ function paymentProblem(
 }
 
 /**
- * Sum the wallet's outgoing token transfers: from the receipt's tx, or else (local demo wallet only) from logs since
- * `fromBlock`. A Tempo Wallet is the user's own wallet, so other spending from it must never be counted as the agent's:
+ * Sum the wallet's outgoing token transfers in the receipt's transaction.
+ * The Tempo Wallet is the user's own wallet, so other spending must never be counted as the agent's:
  * without a receipt tx, the charge stays unknown and the caller counts the quote.
  */
-async function findCharges(fromBlock: bigint, txHash?: Hex) {
-  if (!txHash && mode === 'tempo-wallet') return { usd: undefined, hashes: [] }
+async function findCharges(txHash?: Hex) {
+  if (!txHash) return { usd: undefined, hashes: [] }
   const from = pad(walletAddress).toLowerCase() as Hex
   for (let attempt = 0; attempt < 6; attempt++, await sleep(1000)) {
-    const logs: Log[] = await (
-      txHash
-        ? chain.getTransactionReceipt({ hash: txHash }).then((r) => r.logs as Log[])
-        : (chain.request({
-            method: 'eth_getLogs',
-            params: [
-              {
-                fromBlock: `0x${fromBlock.toString(16)}`,
-                toBlock: 'latest',
-                topics: [TRANSFER, from],
-              },
-            ],
-          }) as Promise<Log[]>)
-    ).catch(() => [])
+    const logs: Log[] = await chain
+      .getTransactionReceipt({ hash: txHash })
+      .then((r) => r.logs as Log[])
+      .catch(() => [])
     const mine = logs.filter(
       (l) =>
         l.topics[0] === TRANSFER &&
@@ -191,8 +180,7 @@ export async function paidFetch(
         reason: policy.reason,
       })
 
-    await ensureActive() // Tempo Wallet mode: register the access key on chain first (once); fee-sponsored payments need it
-    const fromBlock = (await chain.getBlockNumber()) - 1n
+    await ensureActive() // register the access key on chain first (once); fee-sponsored payments need it
     const res = await payment.pay()
     const text = await res.text()
     const receiptHeader = res.headers.get('payment-receipt')
@@ -209,7 +197,6 @@ export async function paidFetch(
     }
     const ref = receiptHeader ? Receipt.deserialize(receiptHeader).reference : undefined
     const charge = await findCharges(
-      fromBlock,
       /^0x[0-9a-fA-F]{64}$/.test(ref ?? '') ? (ref as Hex) : undefined,
     )
     const chargedUsd = charge.usd ?? quotedUsd // accepted but no on-chain evidence yet: count the quote, to be safe

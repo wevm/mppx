@@ -46,7 +46,7 @@ export type Events = {
     wallet: {
       address: string
       balanceUsd: number
-      mode?: 'tempo-wallet' | 'legacy'
+      mode?: 'tempo-wallet' | 'legacy' // 'legacy': older recorded runs paid from a local demo wallet
       accessKey?: string
     } & Allowance
   }

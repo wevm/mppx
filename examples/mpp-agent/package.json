@@ -6,7 +6,6 @@
     "check:types": "tsgo -b",
     "dev": "tsx src/server.ts",
     "export": "tsx scripts/export-site.ts",
-    "migrate": "tsx scripts/migrate.ts",
     "preview": "python3 scripts/preview-site.py",
     "setup": "tsx scripts/setup.ts"
   },
