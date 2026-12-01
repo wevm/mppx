@@ -142,7 +142,8 @@ export function from<
  * HTTP transport for server-side payment handling.
  *
  * - Reads credentials from the configured payment credential header
- * - Issues challenges via `WWW-Authenticate` header with 402 status
+ * - Issues challenges via `WWW-Authenticate` header with 402 status, with `Retry-After` when the
+ *   error sets `retryAfter`
  * - Attaches receipts via `Payment-Receipt` header
  */
 export function http(options: http.Options = {}): Http {
@@ -214,6 +215,8 @@ export function http(options: http.Options = {}): Http {
         [Constants.Headers.wwwAuthenticate]: Challenge.serialize(challenge),
         'Cache-Control': 'no-store',
       }
+      // Tells the client when it may retry a temporary failure (core spec, Retry Behavior).
+      if (error?.retryAfter !== undefined) headers['Retry-After'] = String(error.retryAfter)
 
       const body = await (async () => {
         if (options.html && input.headers.get('Accept')?.includes('text/html')) {
