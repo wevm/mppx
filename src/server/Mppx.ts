@@ -29,6 +29,7 @@ import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
+import * as Idempotency from './internal/idempotency.js'
 import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
 import * as SecretKey from './internal/SecretKey.js'
@@ -439,9 +440,25 @@ type RouteIdentity<transport extends Transport.AnyTransport> =
       : { identity?: never }
     : { identity?: never }
 
+/**
+ * Route `idempotency` option: honors `Idempotency-Key` on paid requests (see
+ * {@link IdempotencyOptions}). Off by default; HTTP routes only.
+ */
+type RouteIdempotency<transport extends Transport.AnyTransport> =
+  Transport.InputOf<transport> extends Request
+    ? { idempotency?: IdempotencyOptions | undefined }
+    : { idempotency?: never }
+
+/** Options a route takes besides its payment terms. */
+type RouteOptions<transport extends Transport.AnyTransport> = RouteIdentity<transport> &
+  RouteIdempotency<transport>
+
+/** Options for a route's `idempotency`. */
+export type IdempotencyOptions = Idempotency.Options
+
 /** Handler for an intent with multiple methods - takes the intersection of all methods' options. */
 type MultiMethodFn<methods extends Method.AnyServer, transport extends Transport.AnyTransport> = (
-  options: MultiMethodOptions<methods> & RouteIdentity<transport>,
+  options: MultiMethodOptions<methods> & RouteOptions<transport>,
 ) => (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
 
 /**
@@ -1169,9 +1186,15 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
   } = parameters
 
   return (routeOptions) => {
-    const { identity, ...options } = routeOptions as typeof routeOptions & {
+    const {
+      identity,
+      idempotency: idempotencyOptions,
+      ...options
+    } = routeOptions as typeof routeOptions & {
       identity?: Identity.Route | undefined
+      idempotency?: IdempotencyOptions | undefined
     }
+    const idempotency = idempotencyOptions ? Idempotency.resolve(idempotencyOptions) : undefined
     const identityRoute = IdentityServer.route(identity)
     const paymentCheck = identityRoute.payment
     const identityRequirements = paymentCheck?.requires ?? []
@@ -1519,6 +1542,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challengeId?: string | undefined
           credentialForReceipt?: Credential.Credential | undefined
           envelopeForReceipt?: Method.VerifiedChallengeEnvelope | undefined
+          /** The request's hold on its Idempotency-Key, which stores the response it delivers. */
+          idempotent?: Idempotency.Claim | undefined
           managementResponse?: globalThis.Response | undefined
         } = {},
       ): MethodFn.Response => {
@@ -1526,8 +1551,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challengeId = challenge.id,
           credentialForReceipt = { challenge, payload: {} } as Credential.Credential,
           envelopeForReceipt,
+          idempotent,
           managementResponse,
         } = options
+        const kept = <response>(response: response) =>
+          idempotent ? Idempotency.record(idempotent, response) : response
 
         const result = {
           status: 200,
@@ -1535,24 +1563,28 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           identity: IdentityServer.results(identityState),
           withReceipt<response>(response?: response) {
             if (managementResponse) {
-              return transport.respondReceipt({
+              return kept(
+                transport.respondReceipt({
+                  challengeId,
+                  credential: credentialForReceipt,
+                  ...(envelopeForReceipt ? { envelope: envelopeForReceipt } : {}),
+                  input,
+                  receipt: receiptData,
+                  response: managementResponse as never,
+                }),
+              ) as response
+            }
+            if (!response) throw new MissingReceiptResponseError()
+            return kept(
+              transport.respondReceipt({
                 challengeId,
                 credential: credentialForReceipt,
                 ...(envelopeForReceipt ? { envelope: envelopeForReceipt } : {}),
                 input,
                 receipt: receiptData,
-                response: managementResponse as never,
-              }) as response
-            }
-            if (!response) throw new MissingReceiptResponseError()
-            return transport.respondReceipt({
-              challengeId,
-              credential: credentialForReceipt,
-              ...(envelopeForReceipt ? { envelope: envelopeForReceipt } : {}),
-              input,
-              receipt: receiptData,
-              response: response as never,
-            }) as response
+                response: response as never,
+              }),
+            ) as response
           },
         } as const
         if (transport.supportsStreamingReceipts) streamingReceiptWrappers.add(result.withReceipt)
@@ -1733,6 +1765,23 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
+      // On a route that honors Idempotency-Key, a duplicate of a paid request gets the stored
+      // response (or a 409 or 422) on the non-200 branch, so neither the payment nor the handler
+      // runs again.
+      const idempotent =
+        idempotency && input instanceof globalThis.Request && input.headers.has(Idempotency.header)
+          ? Idempotency.from(idempotency, {
+              bodyDigest: bodyDigest ?? (await computeBodyDigest(input)),
+              capturedRequest,
+              credential,
+              input,
+            })
+          : undefined
+      if (idempotent) {
+        const duplicate = await Idempotency.find(idempotent)
+        if (duplicate) return { challenge: duplicate, status: 402 } as MethodFn.Response
+      }
+
       const rejectExpiry = async (error: Errors.PaymentError) => {
         await emitPaymentFailed({
           challenge,
@@ -1823,11 +1872,18 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return identityRejection(checked)
       }
 
+      // Holds the key before settling, so a concurrent duplicate gets a 409 instead of paying.
+      if (idempotent) {
+        const duplicate = await Idempotency.claim(idempotent)
+        if (duplicate) return { challenge: duplicate, status: 402 } as MethodFn.Response
+      }
+
       const replay = (receipt: Receipt.Receipt) =>
         success(receipt, {
           challengeId: credential.challenge.id,
           credentialForReceipt: parsedCredential,
           envelopeForReceipt: envelope,
+          idempotent,
         })
       if (expired) {
         // Takes the one replay only after the identity check passed, so a failed check leaves it
@@ -1837,7 +1893,9 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           credential,
           take: true,
         })
-        return recovered ? replay(recovered) : rejectExpiry(expired)
+        if (recovered) return replay(recovered)
+        if (idempotent) await Idempotency.release(idempotent)
+        return rejectExpiry(expired)
       }
 
       // User-provided verification (e.g., check signature, submit tx, verify payment).
@@ -1873,6 +1931,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           })
           if (settled) return replay(settled)
         }
+        // Nothing settled, so the key is free for a retry with another Credential.
+        if (idempotent) await Idempotency.release(idempotent)
         if (!(e instanceof Errors.PaymentError))
           console.error('mppx: internal verification error', e)
         const error =
@@ -1957,6 +2017,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         challengeId: credential.challenge.id,
         credentialForReceipt: parsedCredential,
         envelopeForReceipt: envelope,
+        idempotent,
         managementResponse,
       })
     }
@@ -2923,7 +2984,7 @@ export type MethodFn<
   transport extends Transport.AnyTransport,
   defaults extends Record<string, unknown>,
 > = (
-  options: MethodFn.Options<method, defaults> & RouteIdentity<transport>,
+  options: MethodFn.Options<method, defaults> & RouteOptions<transport>,
 ) => (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
 /** @internal */
 export type AnyMethodFn = (options: any) => (input: any) => Promise<any>
@@ -2966,7 +3027,11 @@ declare namespace MethodFn {
 
   export type Response<transport extends Transport.AnyTransport = Transport.Http> =
     | {
-        /** The 402 Challenge response, or the identity rejection response when `rejection` is set. */
+        /**
+         * The 402 Challenge response, the identity rejection response when `rejection` is set, or,
+         * on a route with `idempotency`, the stored response to a duplicate paid request or its
+         * `409` or `422`. Send it as is.
+         */
         challenge: Transport.ChallengeOutputOf<transport>
         /**
          * Set when the route rejected the request's identity. `challenge` then holds the
@@ -3145,21 +3210,21 @@ type ComposeEntry<methods extends readonly Method.AnyServer[]> =
       [i in keyof methods]: readonly [
         methods[i],
         MethodFn.Options<methods[i], NonNullable<methods[i]['defaults']>> &
-          RouteIdentity<Transport.Http>,
+          RouteOptions<Transport.Http>,
       ]
     }[number]
   | {
       [i in keyof methods]: readonly [
         `${methods[i]['name']}/${methods[i]['intent']}`,
         MethodFn.Options<methods[i], NonNullable<methods[i]['defaults']>> &
-          RouteIdentity<Transport.Http>,
+          RouteOptions<Transport.Http>,
       ]
     }[number]
   | {
       [i in keyof methods]: readonly [
         MethodFn<methods[i], any, any> & { _method: methods[i] },
         MethodFn.Options<methods[i], NonNullable<methods[i]['defaults']>> &
-          RouteIdentity<Transport.Http>,
+          RouteOptions<Transport.Http>,
       ]
     }[number]
 
@@ -4042,7 +4107,10 @@ export function toNodeListener(
         result.withReceipt as (
           response: globalThis.Response,
         ) => globalThis.Response | Promise<globalThis.Response>
-      )(new globalThis.Response(null, { status: 204 }))
+      )(
+        // The handler writes the body itself, so idempotency cannot store this response.
+        Idempotency.headersOnly(new globalThis.Response(null, { status: 204 })),
+      )
       if (wrapped.status === 402) {
         await NodeListener.sendResponse(res, wrapped)
         return { challenge: wrapped, status: 402 }

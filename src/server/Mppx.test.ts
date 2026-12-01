@@ -7556,3 +7556,54 @@ describe('verifyCredential', () => {
     expect(receipt.status).toBe('success')
   })
 })
+
+describe('idempotency', () => {
+  test('answers a duplicate paid request with its stored response without paying again', async () => {
+    const server = Mppx.create({
+      methods: [
+        tempo.charge({
+          account: accounts[0],
+          chainId: client.chain.id,
+          currency: asset,
+          getClient: () => client,
+          store: Store.memory(),
+        }),
+      ],
+      realm,
+      secretKey,
+    })
+    const clientMppx = Mppx_client.create({
+      polyfill: false,
+      methods: [tempo_client.charge({ account: accounts[1], getClient: () => client })],
+    })
+    const route = server.charge({ amount: '1', idempotency: { store: Store.memory() } })
+    let runs = 0
+    const send = async (headers: Record<string, string> = {}) => {
+      const result = await route(
+        new Request('https://api.example.com/orders', {
+          body: '{"item":1}',
+          headers,
+          method: 'POST',
+        }),
+      )
+      if (result.status === 402) return result.challenge
+      runs++
+      return result.withReceipt(Response.json({ run: runs }))
+    }
+
+    const credential = await clientMppx.createCredential(await send())
+    const headers = { Authorization: credential, 'Idempotency-Key': 'order-1' }
+    const first = await send(headers)
+    expect(first.status).toBe(200)
+    expect(await first.json()).toEqual({ run: 1 })
+
+    const duplicate = await send(headers)
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({ run: 1 })
+    expect(duplicate.headers.get('Payment-Receipt')).toBe(first.headers.get('Payment-Receipt'))
+
+    // Without the key, the same Credential is a replay.
+    expect((await send({ Authorization: credential })).status).toBe(402)
+    expect(runs).toBe(1)
+  })
+})
