@@ -207,7 +207,10 @@ test('applies the allow policy with 403', async () => {
     headers: { [Attestation.Constants.header]: attestation },
   })
   expect(response.status).toBe(403)
-  expect(await response.text()).toBe('This email address is not allowed.')
+  expect(await response.json()).toMatchObject({
+    status: 403,
+    detail: 'This email address is not allowed. No payment was settled.',
+  })
 })
 
 test('rejects an attestation bound to another origin', async () => {

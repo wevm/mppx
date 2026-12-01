@@ -40,10 +40,21 @@ export abstract class PaymentError extends Error {
    */
   readonly fundingUrl: string | undefined
 
+  /**
+   * Seconds after which the client may retry, sent as the HTTP `Retry-After` header on the
+   * response that carries this error. `undefined` sends no header.
+   */
+  readonly retryAfter: number | undefined
+
   protected constructor(message: string, options: PaymentError.Options = {}) {
     super(message)
     this.details = options.details
     this.fundingUrl = options.fundingUrl
+    // `Retry-After` takes whole, non-negative seconds (RFC 9110).
+    this.retryAfter =
+      options.retryAfter !== undefined && Number.isFinite(options.retryAfter)
+        ? Math.max(0, Math.ceil(options.retryAfter))
+        : undefined
     // Defined manually (non-enumerable, like native `cause`) so consumers on pre-ES2022 libs still typecheck.
     if (options.cause !== undefined)
       Object.defineProperty(this, 'cause', {
@@ -75,6 +86,8 @@ export declare namespace PaymentError {
     details?: Record<string, unknown> | undefined
     /** Page where the payer can get the funds this payment needs. */
     fundingUrl?: string | undefined
+    /** Seconds after which the client may retry, sent as the HTTP `Retry-After` header. */
+    retryAfter?: number | undefined
   }
 
   type ProblemDetails = {
@@ -155,13 +168,13 @@ export class VerificationFailedError extends PaymentError {
   readonly type = 'https://paymentauth.org/problems/verification-failed'
 
   constructor(options: VerificationFailedError.Options = {}) {
-    const { details, fundingUrl, reason } = options
+    const { details, fundingUrl, reason, retryAfter } = options
     super(
       withFundingUrl(
         reason ? `Payment verification failed: ${reason}.` : 'Payment verification failed.',
         fundingUrl,
       ),
-      { details, fundingUrl },
+      { details, fundingUrl, retryAfter },
     )
   }
 }
@@ -174,6 +187,11 @@ export declare namespace VerificationFailedError {
     fundingUrl?: string | undefined
     /** Reason verification failed (e.g., "invalid signature", "insufficient amount"). */
     reason?: string
+    /**
+     * Seconds after which the client may retry, when the failure is temporary (such as a
+     * settlement still in progress).
+     */
+    retryAfter?: number | undefined
   }
 }
 
@@ -213,7 +231,8 @@ export class InternalPaymentError extends PaymentError {
   readonly type = 'https://paymentauth.org/problems/internal-payment-error'
 
   constructor(options: InternalPaymentError.Options = {}) {
-    super('An internal payment error occurred.', { cause: options.cause })
+    const { cause, retryAfter } = options
+    super('An internal payment error occurred.', { cause, retryAfter })
   }
 }
 
@@ -221,6 +240,8 @@ export declare namespace InternalPaymentError {
   type Options = {
     /** Original error, for server-side hooks and logging. Never sent to clients. */
     cause?: unknown
+    /** Seconds after which the client may retry, when the failure is temporary. */
+    retryAfter?: number | undefined
   }
 }
 

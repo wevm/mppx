@@ -160,7 +160,7 @@ export function subscription<const parameters extends subscription.Parameters>(
           return {
             receipt: renewal.receipt,
             response: new Response(null, {
-              headers: { 'Retry-After': '1' },
+              headers: { 'Retry-After': String(inFlightRetryAfter) },
               status: 409,
             }),
           }
@@ -322,6 +322,7 @@ export function subscription<const parameters extends subscription.Parameters>(
         await store.releaseCredential(credential.challenge.id)
         throw new VerificationFailedError({
           reason: 'subscription activation is already in flight',
+          retryAfter: inFlightRetryAfter,
         })
       }
       if (activation.status === 'claimMismatch') {
@@ -364,6 +365,7 @@ export function subscription<const parameters extends subscription.Parameters>(
             await store.releaseCredential(credential.challenge.id)
             throw new VerificationFailedError({
               reason: 'subscription renewal is already in flight',
+              retryAfter: inFlightRetryAfter,
             })
           }
 
@@ -387,6 +389,9 @@ export function subscription<const parameters extends subscription.Parameters>(
   })
   return method
 }
+
+/** Seconds a client waits before retrying while another request settles the same subscription. */
+const inFlightRetryAfter = 1
 
 // Access-key provisioning can cost around 4M gas.
 const defaultFeePayerPolicy = {
