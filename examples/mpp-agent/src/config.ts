@@ -2,7 +2,13 @@ import { tempo, tempoModerato } from 'viem/chains'
 import { pathusd, usdce } from 'viem/tokens'
 
 const env = process.env
-const num = (k: string, d: number) => (env[k] ? Number(env[k]) : d)
+/** A finite number from the environment, or `d`. A typo or `Infinity` must not disable a money cap. */
+const num = (k: string, d: number) => {
+  if (!env[k]) return d
+  const n = Number(env[k])
+  if (!Number.isFinite(n)) throw new Error(`${k} must be a finite number (got ${env[k]})`)
+  return n
+}
 
 const NETWORKS = {
   mainnet: {

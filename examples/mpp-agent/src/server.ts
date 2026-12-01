@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname } from 'node:path'
@@ -40,6 +41,29 @@ const PAGES: Record<string, string> = {
   '/SKILL.md': 'SKILL.md',
 }
 let active: string | null = null
+/** Per-process secret the page must send to start or stop a run. A cross-site POST cannot read it. */
+const sessionToken = randomBytes(32).toString('hex')
+
+const hostName = (host: string) => host.replace(/:\d+$/, '').toLowerCase()
+const isLocalHost = (host: string) =>
+  host === '127.0.0.1' || host === 'localhost' || host === '[::1]'
+/** DNS rebinding and a foreign Origin cannot start a paid run. */
+function fromThisPage(req: IncomingMessage) {
+  if (!isLocalHost(hostName(req.headers.host ?? ''))) return false
+  const origin = req.headers.origin
+  if (!origin) return true
+  try {
+    const u = new URL(origin)
+    return (
+      u.protocol === 'http:' &&
+      isLocalHost(u.hostname) &&
+      (!u.port || u.port === String(config.port))
+    )
+  } catch {
+    return false
+  }
+}
+const hasSession = (req: IncomingMessage) => req.headers['x-mpp-session'] === sessionToken
 
 const send = (res: ServerResponse, status: number, body: unknown, type = 'application/json') => {
   res.writeHead(status, {
@@ -92,7 +116,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       res,
       200,
       file.endsWith('.html')
-        ? body.replace(/<body data-page="(\w+)">/, '<body data-page="$1" data-mode="live">')
+        ? body.replace(
+            /<body data-page="(\w+)">/,
+            `<body data-page="$1" data-mode="live" data-session="${sessionToken}">`,
+          )
         : body,
       TYPES[extname(file)] ?? 'text/plain',
     )
@@ -125,6 +152,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       activeRunId: active,
     })
   if (a === 'runs' && !b && req.method === 'POST') {
+    if (!fromThisPage(req) || !hasSession(req)) return send(res, 403, { error: 'forbidden' })
+    if (!(req.headers['content-type'] ?? '').includes('application/json'))
+      return send(res, 415, { error: 'content-type must be application/json' })
     if (active) return send(res, 409, { error: 'a run is already active', runId: active })
     const input = JSON.parse((await readBody(req)) || '{}')
     const task = String(input.task ?? '').trim(),
@@ -172,6 +202,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (a === 'verify' && b === 'wallet')
     return send(res, 200, await verifyWallet(runIds().map(loadEvents)))
   if (a === 'runs' && c === 'stop' && req.method === 'POST') {
+    if (!fromThisPage(req) || !hasSession(req)) return send(res, 403, { error: 'forbidden' })
     const run = runs.get(b)
     if (!run) return send(res, 404, { error: 'no such run' })
     run.stopRequested = true

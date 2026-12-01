@@ -90,6 +90,7 @@
   // Static (static hosting): the exported JSON. Live (`pnpm dev`): src/server.ts marks <body data-mode="live">
   // and serves the same shapes from /api/site/* (both built by src/runview.ts).
   const LIVE = document.body.dataset.mode === 'live'
+  const session = document.body.dataset.session || ''
   const CONFIG = LIVE
     ? {
         mode: 'live',
@@ -115,7 +116,7 @@
     start: async (body) => {
       const r = await fetch('api/runs', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-mpp-session': session },
         body: JSON.stringify(body),
       })
       if (r.status === 409)
@@ -124,7 +125,10 @@
       return r.json()
     },
     stop: async (id) => {
-      const r = await fetch('api/runs/' + enc(id) + '/stop', { method: 'POST' })
+      const r = await fetch('api/runs/' + enc(id) + '/stop', {
+        method: 'POST',
+        headers: { 'x-mpp-session': session },
+      })
       if (!r.ok) throw new Error('HTTP ' + r.status)
     },
     verifyRun: (id) => getJSON('api/runs/' + enc(id) + '/verify'),

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { config } from './config.ts'
 import { budgetLine, createRun, emit, totals, usd, type FinishReason, type Run } from './events.ts'
-import { jobNudge, WAIT_FOR, waitFor, type Fetcher } from './jobs.ts'
+import { httpsUrl, jobNudge, WAIT_FOR, waitFor, type Fetcher } from './jobs.ts'
 import { forLlm, paidFetch, type CallResult } from './paidFetch.ts'
 import { walletSnapshot } from './wallet.ts'
 
@@ -142,6 +142,13 @@ function receipt(run: Run, r: CallResult): string {
 // Optional tool map (scripts/gen-hints.ts): verified endpoints so the agent skips most discovery steps.
 const HINTS = readFileSync(new URL('./hints.md', import.meta.url), 'utf8').trim()
 
+/**
+ * System prompt for one run: HTTP-only tools, the budget still left, and the optional tool map.
+ *
+ * @param run - Run whose budget and hints the prompt states.
+ * @param image - Whether the user message includes an image the model can see directly.
+ * @returns The system message content.
+ */
 export const systemPrompt = (
   run: Run,
   image = false,
@@ -337,10 +344,7 @@ export async function runAgent(
           content = await spawn(run, step, args)
         else if (call.function.name === 'wait_for')
           content = await waitFor(run, step, args, pollVia(run))
-        else if (
-          call.function.name === 'http' &&
-          !(typeof args.url === 'string' && URL.canParse(args.url))
-        ) {
+        else if (call.function.name === 'http' && !httpsUrl(args.url)) {
           content =
             'http call rejected before sending: "url" must be a full https:// URL. No charge.' // malformed tool call
         } else if (call.function.name === 'http') {

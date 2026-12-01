@@ -73,8 +73,9 @@ const clamp = (v: unknown, [min, max, d]: [number, number, number]) => {
   const n = Number(v)
   return Number.isFinite(n) && v !== null && v !== '' ? Math.min(max, Math.max(min, n)) : d
 }
-const isHttpUrl = (u: unknown): u is string =>
-  typeof u === 'string' && URL.canParse(u) && /^https?:$/.test(new URL(u).protocol)
+/** A full `https:` URL. Plain `http:` is rejected so a 402 cannot be swapped in on the wire. */
+export const httpsUrl = (u: unknown): u is string =>
+  typeof u === 'string' && URL.canParse(u) && new URL(u).protocol === 'https:'
 const FAILED =
   /^(fail(ed|ure)?|error(ed)?|cancell?ed|expired|rejected|timed?_?out|aborted|not_found)$/i
 const FATAL_HTTP = new Set([400, 401, 403, 405, 410]) // the status URL itself is wrong: retrying won't help
@@ -98,11 +99,11 @@ const asStr = (v: unknown) =>
 
 /** Parsed, clamped wait_for arguments, or an error string for the model. */
 export function planWait(args: Args, runPolls: number, jobs = config.jobs) {
-  if (!isHttpUrl(args.url))
+  if (!httpsUrl(args.url))
     return { error: 'wait_for rejected: "url" must be a full https:// URL. No charge.' }
   if (args.method !== undefined && String(args.method).toUpperCase() !== 'GET')
     return { error: 'wait_for rejected: polls are GET only. No charge.' }
-  if (args.then !== undefined && args.then !== null && args.then !== '' && !isHttpUrl(args.then))
+  if (args.then !== undefined && args.then !== null && args.then !== '' && !httpsUrl(args.then))
     return { error: 'wait_for rejected: "then" must be a full https:// URL. No charge.' }
   let until: { field: string; in: string[] } | undefined
   if (args.until != null) {
@@ -122,7 +123,7 @@ export function planWait(args: Args, runPolls: number, jobs = config.jobs) {
     }
   return {
     url: args.url,
-    then: isHttpUrl(args.then) ? args.then : undefined,
+    then: httpsUrl(args.then) ? args.then : undefined,
     until,
     maxPolls,
     everyS: clamp(args.every_s, jobs.everyS),
@@ -220,12 +221,22 @@ export async function waitFor(
       )
     polls++
     top.polls++
+    // The poll itself has to end by timeout_s, not only the gap between polls, and a Stop aborts it.
+    const remainMs = timeoutS * 1000 - (clock.now() - t0)
+    const ac = new AbortController()
+    const stopWatch = setInterval(() => {
+      if (stopped()) ac.abort()
+    }, 200)
+    // A poll that starts exactly at the deadline still runs; an earlier poll is cut off when timeout_s arrives.
+    const limitMs =
+      remainMs > 0 && remainMs < config.callTimeoutMs ? remainMs : config.callTimeoutMs
+    const timer = setTimeout(() => ac.abort(), limitMs)
     const r = await fetcher(
       url,
       {
         method: 'GET',
         headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(config.callTimeoutMs),
+        signal: ac.signal,
       },
       {
         step,
@@ -233,8 +244,20 @@ export async function waitFor(
         reason: `poll ${polls}${reason ? `: ${reason}` : ''}`,
         job: { jobId, poll: polls, role: 'poll' },
       },
-    )
+    ).finally(() => {
+      clearInterval(stopWatch)
+      clearTimeout(timer)
+    })
     last = r
+    if (ac.signal.aborted)
+      return stopped()
+        ? end('stopped', 'Stopped by user while waiting; the job may still be running.', r)
+        : end(
+            'timeout',
+            `Timed out after ${Math.round((clock.now() - t0) / 1000)}s (timeout_s ${timeoutS}); last status ${status ?? 'unknown'}.` +
+              ' The job may still finish.',
+            r,
+          )
     if (r.status === 'paid' || r.status === 'paid_failed') paidPolls++
     charge(r)
     if (r.status === 'blocked')
@@ -267,7 +290,10 @@ export async function waitFor(
       errors = 0
       if (r.httpStatus === 202) {
         status = 'HTTP 202'
-        if (r.location && URL.canParse(r.location, url)) url = new URL(r.location, url).href
+        if (r.location && URL.canParse(r.location, url)) {
+          const next = new URL(r.location, url)
+          if (next.protocol === 'https:') url = next.href
+        }
       } else {
         status = `HTTP ${r.httpStatus}`
         done = true

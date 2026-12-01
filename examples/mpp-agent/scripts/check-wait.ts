@@ -56,6 +56,8 @@ const server = createServer((req, res) => {
 })
 await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+// wait_for only accepts https. The mock still serves http on loopback; the fetcher maps the path across.
+const origin = 'https://job.test'
 
 // ---------------------------------------------------------------- test fetcher + virtual clock
 /** Mimics paidFetch's events and CallResult. `paid` paths are reported as paid at $0.001; `blocked` paths as blocked. */
@@ -90,7 +92,7 @@ function mockFetcher(
         reason: 'test block',
       }
     else {
-      const res = await fetch(url, init)
+      const res = await fetch(`${base}${path}${new URL(url).search}`, init)
       const text = await res.text(),
         paid = opts.paid?.includes(path)
       if (paid)
@@ -162,6 +164,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     d.everyS === 5 && d.timeoutS === 300 && d.maxPolls === config.jobs.maxPollsPerWait,
   )
   check('rejects a non-URL', 'error' in planWait({ url: 'status_url' }, 0))
+  check('rejects http', 'error' in planWait({ url: 'http://a.example/s' }, 0))
   check(
     'rejects non-GET polls',
     'error' in planWait({ url: 'https://a.example/s', method: 'POST' }, 0),
@@ -191,22 +194,22 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   const submit = {
     request_id: 'abc',
     status: 'IN_QUEUE',
-    status_url: `${base}/q/ok/status`,
-    response_url: `${base}/q/ok`,
+    status_url: `${origin}/q/ok/status`,
+    response_url: `${origin}/q/ok`,
   }
   const n = jobNudge(
     run,
     { callId: '7', status: 'paid', httpStatus: 200, host: 'x', text: JSON.stringify(submit) },
-    `${base}/q/submit`,
+    `${origin}/q/submit`,
   )
   check(
     'nudge: status_url → wait_for with args',
     n.includes('wait_for') &&
-      n.includes(`"url":"${base}/q/ok/status"`) &&
-      n.includes(`"then":"${base}/q/ok"`) &&
+      n.includes(`"url":"${origin}/q/ok/status"`) &&
+      n.includes(`"then":"${origin}/q/ok"`) &&
       n.includes('"field":"status"'),
   )
-  check('nudge: remembers the submit callId', run.jobUrls.get(`${base}/q/ok/status`) === '7')
+  check('nudge: remembers the submit callId', run.jobUrls.get(`${origin}/q/ok/status`) === '7')
   const n202 = jobNudge(
     run,
     {
@@ -218,11 +221,11 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
       location: '/op/1/next',
       retryAfter: '3',
     },
-    `${base}/op/1`,
+    `${origin}/op/1`,
   )
   check(
     'nudge: 202 + Location → wait_for without until',
-    n202.includes(`"url":"${base}/op/1/next"`) &&
+    n202.includes(`"url":"${origin}/op/1/next"`) &&
       !n202.includes('"until":') &&
       n202.includes('Retry-After 3'),
   )
@@ -250,7 +253,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     jobNudge(
       run,
       { status: 'free', httpStatus: 200, host: 'x', text: '{"ok":true}' },
-      `${base}/x`,
+      `${origin}/x`,
     ) === '',
   )
   const rep = jobNudge(
@@ -260,11 +263,11 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
       status: 'paid',
       httpStatus: 201,
       host: 'x',
-      text: JSON.stringify({ id: 'p1', status: 'starting', urls: { get: `${base}/r/p1` } }),
+      text: JSON.stringify({ id: 'p1', status: 'starting', urls: { get: `${origin}/r/p1` } }),
     },
-    `${base}/r`,
+    `${origin}/r`,
   )
-  check('nudge: urls.get (Replicate-style) recognised', rep.includes(`"url":"${base}/r/p1"`))
+  check('nudge: urls.get (Replicate-style) recognised', rep.includes(`"url":"${origin}/r/p1"`))
 }
 
 // ---------------------------------------------------------------- waitFor scenarios
@@ -272,14 +275,14 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   // queue: IN_QUEUE → IN_PROGRESS → COMPLETED, then GET response_url
   const run = newRun(),
     clock = virtualClock()
-  run.jobUrls.set(`${base}/q/ok/status`, '7')
+  run.jobUrls.set(`${origin}/q/ok/status`, '7')
   const out = await waitFor(
     run,
     3,
     {
-      url: `${base}/q/ok/status`,
+      url: `${origin}/q/ok/status`,
       until: { field: 'status', in: ['COMPLETED'] },
-      then: `${base}/q/ok`,
+      then: `${origin}/q/ok`,
       every_s: 5,
       reason: 'wait for video',
     },
@@ -323,9 +326,9 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     run,
     1,
     {
-      url: `${base}/q/fail/status`,
+      url: `${origin}/q/fail/status`,
       until: { field: 'status', in: ['COMPLETED'] },
-      then: `${base}/q/ok`,
+      then: `${origin}/q/ok`,
     },
     mockFetcher(run),
     virtualClock(),
@@ -346,7 +349,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     run,
     1,
     {
-      url: `${base}/q/slow/status`,
+      url: `${origin}/q/slow/status`,
       until: { field: 'status', in: ['COMPLETED'] },
       every_s: 2,
       timeout_s: 10,
@@ -372,7 +375,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     run,
     1,
     {
-      url: `${base}/q/slow/status`,
+      url: `${origin}/q/slow/status`,
       until: { field: 'state', in: ['done'] },
       every_s: 2,
       timeout_s: 10,
@@ -388,7 +391,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   await waitFor(
     run,
     1,
-    { url: `${base}/q/nested/status`, until: { field: 'data.state', in: ['DONE'] } },
+    { url: `${origin}/q/nested/status`, until: { field: 'data.state', in: ['DONE'] } },
     mockFetcher(run),
     virtualClock(),
   )
@@ -401,7 +404,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   // 202 + Location + Retry-After
   const run = newRun(),
     clock = virtualClock()
-  const out = await waitFor(run, 1, { url: `${base}/op/1` }, mockFetcher(run), clock)
+  const out = await waitFor(run, 1, { url: `${origin}/op/1` }, mockFetcher(run), clock)
   const fin = evs(run, 'job.finished')[0],
     urls = evs(run, 'call.started').map((e) => new URL(e.url).pathname)
   check(
@@ -427,7 +430,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     run,
     1,
     {
-      url: `${base}/q/slow/status`,
+      url: `${origin}/q/slow/status`,
       until: { field: 'status', in: ['COMPLETED'] },
       every_s: 2,
       timeout_s: 900,
@@ -453,7 +456,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     child,
     1,
     {
-      url: `${base}/q/slow/status`,
+      url: `${origin}/q/slow/status`,
       until: { field: 'status', in: ['COMPLETED'] },
       every_s: 2,
       timeout_s: 900,
@@ -468,7 +471,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   const again = await waitFor(
     child,
     2,
-    { url: `${base}/q/slow/status` },
+    { url: `${origin}/q/slow/status` },
     mockFetcher(child),
     virtualClock(),
   )
@@ -487,7 +490,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   await waitFor(
     run,
     1,
-    { url: `${base}/q/slow/status`, until: { field: 'status', in: ['COMPLETED'] } },
+    { url: `${origin}/q/slow/status`, until: { field: 'status', in: ['COMPLETED'] } },
     mockFetcher(run, {
       after: (p) => {
         if (p === 2) run.stopRequested = true
@@ -514,7 +517,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   await waitFor(
     run,
     1,
-    { url: `${base}/q/slow/status`, until: { field: 'status', in: ['COMPLETED'] }, every_s: 60 },
+    { url: `${origin}/q/slow/status`, until: { field: 'status', in: ['COMPLETED'] }, every_s: 60 },
     mockFetcher(run),
     clock,
   )
@@ -533,9 +536,9 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
     run,
     1,
     {
-      url: `${base}/q/ok/status`,
+      url: `${origin}/q/ok/status`,
       until: { field: 'status', in: ['COMPLETED'] },
-      then: `${base}/q/ok`,
+      then: `${origin}/q/ok`,
     },
     mockFetcher(run, { paid: ['/q/ok/status', '/q/ok'] }),
     virtualClock(),
@@ -553,7 +556,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   const out2 = await waitFor(
     run2,
     1,
-    { url: `${base}/q/ok/status`, until: { field: 'status', in: ['COMPLETED'] } },
+    { url: `${origin}/q/ok/status`, until: { field: 'status', in: ['COMPLETED'] } },
     mockFetcher(run2, { blocked: ['/q/ok/status'] }),
     virtualClock(),
   )
@@ -568,7 +571,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   await waitFor(
     run,
     1,
-    { url: `${base}/q/flaky/status`, until: { field: 'status', in: ['COMPLETED'] } },
+    { url: `${origin}/q/flaky/status`, until: { field: 'status', in: ['COMPLETED'] } },
     mockFetcher(run),
     virtualClock(),
   )
@@ -580,7 +583,7 @@ const evs = (run: Run, type: string) => run.events.filter((e) => e.type === type
   await waitFor(
     run2,
     1,
-    { url: `${base}/q/auth/status`, until: { field: 'status', in: ['COMPLETED'] } },
+    { url: `${origin}/q/auth/status`, until: { field: 'status', in: ['COMPLETED'] } },
     mockFetcher(run2),
     virtualClock(),
   )

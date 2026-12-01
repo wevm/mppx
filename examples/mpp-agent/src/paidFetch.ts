@@ -3,7 +3,7 @@ import { pad, type Hex } from 'viem'
 
 import { config } from './config.ts'
 import { emit, truncate, type Events, type Run, type Status } from './events.ts'
-import { checkPayment, type Kind } from './policy.ts'
+import { blockedHost, checkPayment, type Kind } from './policy.ts'
 import {
   allowance,
   BlockedError,
@@ -75,6 +75,36 @@ async function findCharges(txHash?: Hex) {
   return { usd: undefined, hashes: txHash ? [txHash] : [] }
 }
 
+const fundsMayHaveMoved = Symbol.for('mppx.client.fundsMayHaveMoved')
+const moved = (err: unknown) =>
+  typeof err === 'object' &&
+  err !== null &&
+  (err as { [fundsMayHaveMoved]?: true })[fundsMayHaveMoved] === true
+const REDIRECT = new Set([301, 302, 303, 307, 308])
+
+/**
+ * The paid response may be a redirect to the result. Follow it as a new request with no payment
+ * credential, and refuse anything that is not https or that the host policy blocks.
+ */
+async function followResult(
+  res: Response,
+  method: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  let current = res
+  for (let hop = 0; hop < 5 && REDIRECT.has(current.status); hop++) {
+    const loc = current.headers.get('location')
+    if (!loc || !URL.canParse(loc, current.url)) break
+    const next = new URL(loc, current.url)
+    if (next.protocol !== 'https:') throw new BlockedError('paid redirect left https')
+    const why = await blockedHost(next.hostname)
+    if (why) throw new BlockedError(why)
+    const nextMethod = current.status === 307 || current.status === 308 ? method : 'GET'
+    current = await fetch(next, { method: nextMethod, redirect: 'manual', signal })
+  }
+  return current
+}
+
 export async function paidFetch(
   run: Run,
   ctx: { step: number; kind: Kind; reason: string; job?: JobTag },
@@ -121,13 +151,33 @@ export async function paidFetch(
     location: h.get('location') ?? undefined,
     retryAfter: h.get('retry-after') ?? undefined,
   })
+  let quotedUsd = 0
+  let sent = false
+  let counted = false
+  const countSpend = (usd: number, hashes: Hex[] = []) => {
+    if (counted) return
+    counted = true
+    Object.assign(run.spent, {
+      totalUsd: run.spent.totalUsd + usd,
+      payments: run.spent.payments + 1,
+    })
+    run.spent[ctx.kind] += usd
+    svc.spentUsd += usd
+    emit(run, 'call.paid', {
+      callId,
+      chargedUsd: usd,
+      txHashes: hashes,
+      explorerUrls: hashes.map((h) => `${config.explorer}/tx/${h}`),
+    })
+  }
   try {
     // A dead connection must not hang a run: give each call (including its paid retry) a hard deadline.
+    const signal = init.signal ?? AbortSignal.timeout(config.callTimeoutMs)
     const prepared = await mppx.prepareRequest(url, {
       ...init,
       method,
       headers,
-      signal: init.signal ?? AbortSignal.timeout(config.callTimeoutMs),
+      signal,
     })
     const payment = prepared.payment
     if (!payment)
@@ -145,7 +195,7 @@ export async function paidFetch(
       recipient?: string
       methodDetails?: { chainId?: number; feePayer?: boolean }
     }
-    const quotedUsd = Number(req.amount) / 10 ** (req.decimals ?? 6)
+    quotedUsd = Number(req.amount) / 10 ** (req.decimals ?? 6)
     emit(run, 'call.challenge', {
       callId,
       quotedUsd,
@@ -154,10 +204,14 @@ export async function paidFetch(
       recipient: req.recipient,
       feePayer: !!req.methodDetails?.feePayer,
     })
+    // prepareRequest follows redirects. Policy has to see the URL that actually asked to be paid.
+    const target = new URL(prepared.request.url)
+    const blocked = target.protocol === 'https:' ? await blockedHost(target.hostname) : 'not https'
     // The chain enforces the access key's limit anyway; checking first turns a failed payment into a clear "blocked".
     const left = (await allowance().catch(() => null))?.remainingUsd
-    const policy =
-      left !== undefined && quotedUsd > left + 1e-9
+    const policy = blocked
+      ? { decision: 'deny' as const, reason: blocked }
+      : left !== undefined && quotedUsd > left + 1e-9
         ? {
             decision: 'deny' as const,
             reason: `quote $${quotedUsd} exceeds the $${left.toFixed(4)} left on this agent's Tempo Wallet allowance (pnpm run setup -- --reauthorize)`,
@@ -167,8 +221,8 @@ export async function paidFetch(
               quotedUsd,
               chainId: req.methodDetails?.chainId,
               currency: req.currency,
-              host,
-              path: URL.canParse(url) ? new URL(url).pathname : '',
+              host: target.host,
+              path: target.pathname,
               kind: ctx.kind,
             },
             run.spent,
@@ -181,7 +235,9 @@ export async function paidFetch(
       })
 
     await ensureActive() // register the access key on chain first (once); fee-sponsored payments need it
-    const res = await payment.pay()
+    const paid = await payment.pay()
+    sent = true // pull mode has sent the credential; push mode marks the error if the tx was broadcast
+    const res = await followResult(paid, method, signal)
     const text = await res.text()
     const receiptHeader = res.headers.get('payment-receipt')
     // Rejected, not settled: the server refused the payment credential (still 402, or a verification-failed problem)
@@ -200,18 +256,7 @@ export async function paidFetch(
       /^0x[0-9a-fA-F]{64}$/.test(ref ?? '') ? (ref as Hex) : undefined,
     )
     const chargedUsd = charge.usd ?? quotedUsd // accepted but no on-chain evidence yet: count the quote, to be safe
-    Object.assign(run.spent, {
-      totalUsd: run.spent.totalUsd + chargedUsd,
-      payments: run.spent.payments + 1,
-    })
-    run.spent[ctx.kind] += chargedUsd
-    svc.spentUsd += chargedUsd
-    emit(run, 'call.paid', {
-      callId,
-      chargedUsd,
-      txHashes: charge.hashes,
-      explorerUrls: charge.hashes.map((h) => `${config.explorer}/tx/${h}`),
-    })
+    countSpend(chargedUsd, charge.hashes)
     emit(run, 'wallet.balance', {
       ...(await walletSnapshot()),
       spentUsd: run.spent.totalUsd,
@@ -226,6 +271,24 @@ export async function paidFetch(
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
+    // A throw after the payment was sent must still count, or a retry can spend past the budget.
+    if ((sent || moved(err)) && !counted) {
+      countSpend(quotedUsd)
+      const snap = await walletSnapshot().catch(() => null)
+      if (snap)
+        emit(run, 'wallet.balance', {
+          ...snap,
+          spentUsd: run.spent.totalUsd,
+          spentInferenceUsd: run.spent.llm,
+          spentToolsUsd: run.spent.http,
+          payments: run.spent.payments,
+        })
+      return finish('paid_failed', 0, msg, {
+        costUsd: quotedUsd,
+        costIsQuote: true,
+        reason: msg,
+      })
+    }
     return finish(err instanceof BlockedError ? 'blocked' : 'failed', 0, msg, { reason: msg })
   }
 }
