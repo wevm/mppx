@@ -2,4 +2,4 @@
 'mppx': patch
 ---
 
-Fixed the Tempo charge client to set a fee token on transactions it signs for a challenge without a fee payer, choosing one that can pay the fee: the payer holds enough of it to cover an estimated maximum fee on top of what the transaction's calls debit (the charge and any auto-swap input), and it is a default fee token or the fee AMM holds enough liquidity for it (its fee-token preference, the payment currency, then the default fee tokens). When a lookup fails, the chain picks the fee token as before; sponsored transactions and wallets that send the calls themselves were unchanged.
+Fixed the Tempo charge client to set a fee token on transactions whose payer pays its own fees (including a local account's push payment for a challenge that offers a fee payer), choosing one the payer holds enough of to cover an estimated maximum fee on top of what the calls debit, and that is a default fee token or has enough fee AMM liquidity (its fee-token preference, the payment currency, then the default fee tokens). Access keys, sponsored transactions, wallets that send the calls themselves and any failed lookup leave the choice to the chain as before.
