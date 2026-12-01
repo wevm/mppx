@@ -3700,6 +3700,12 @@ function composeMcpHandlers(
       )
       const bindingMatch = (internal: ConfiguredHandler['_internal']) => {
         try {
+          // Only a leaf with the Credential's method and intent can rank its handler.
+          if (
+            internal.name !== credential.challenge.method ||
+            internal.intent !== credential.challenge.intent
+          )
+            return undefined
           if (!opaqueValuesMatch(internal.meta, credential.challenge.meta)) return undefined
           return getDispatchBindingMatch(internal, credential.challenge.request)
         } catch {
