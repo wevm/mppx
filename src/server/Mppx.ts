@@ -3794,12 +3794,34 @@ type ChallengeHeaderMerge = {
 
 function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly string[] {
   if (values.length === 0) return []
-  const [first, ...rest] = values.map((value) => x402_Header.decodePaymentRequired(value))
+  const [first, ...others] = values.map((value) => x402_Header.decodePaymentRequired(value))
   if (!first) throw new Error('Expected at least one x402 payment-required header.')
-  const extensions = mergeExtensions([first, ...rest])
-  const incompatible =
-    !extensions || rest.some((value) => !isDeepStrictEqual(value.resource, first.resource))
-  if (incompatible)
+  const compatible = (value: x402_Types.PaymentRequired) =>
+    isDeepStrictEqual(value.resource, first.resource) &&
+    mergeExtensions([first, value]) !== undefined
+  const advertised = [first, ...others.filter(compatible)].flatMap((value) => value.accepts)
+  // A header whose requirements are all advertised already loses nothing when left out, such as a
+  // same-terms twin that differs only in its route binding.
+  const rest = others.filter(
+    (value) =>
+      compatible(value) ||
+      !value.accepts.every((accepted) =>
+        advertised.some((other) => isDeepStrictEqual(other, accepted)),
+      ),
+  )
+  const incompatible = rest.filter((value) => !compatible(value))
+  // One header carries one `extensions.mppx`, so it cannot advertise offers that bind the request
+  // body together with offers that do not.
+  if (
+    incompatible.some(
+      (value) => (bodyDigestOf(value) === undefined) !== (bodyDigestOf(first) === undefined),
+    )
+  )
+    throw new TypeError(
+      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    )
+  const extensions = incompatible.length === 0 ? mergeExtensions([first, ...rest]) : undefined
+  if (!extensions)
     return [
       x402_Header.encodePaymentRequired({
         ...first,
@@ -3863,6 +3885,12 @@ function mergeExtensions(
       merged[key] = value
     }
   return merged as x402_Types.Extensions
+}
+
+/** The body digest an x402 header's route binding (`extensions.mppx`) carries, if any. */
+function bodyDigestOf(value: x402_Types.PaymentRequired): unknown {
+  const binding = value.extensions?.mppx as { info?: { digest?: unknown } } | undefined
+  return binding?.info?.digest
 }
 
 function withoutSiwx(extensions: Record<string, unknown> | undefined) {
