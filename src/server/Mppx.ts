@@ -1879,24 +1879,27 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         // Verify can retire what the request hook offered (a single-use recipient, a quote), so a
         // method that opts in rebuilds the retry Challenge without the Credential, as a fresh 402
         // would. Others reuse the original: their hooks can have side effects (minting keys).
+        // A rebuild that fails or outlasts `retryChallengeTimeoutMs` falls back to the original.
         const retry =
           rebuildChallengeOnFailure && parameters.request
-            ? await resolveRouteChallenge({
-                capturedRequest,
-                challengeNonce,
-                credential: null,
-                defaults,
-                description,
-                digest: bodyDigest,
-                expires,
-                header: credentialHeader,
-                meta: challengeMeta,
-                method,
-                realm,
-                request: parameters.request,
-                routeRequest: rest,
-                secretKey,
-              }).catch(() => undefined)
+            ? await withRetryChallengeTimeout(
+                resolveRouteChallenge({
+                  capturedRequest,
+                  challengeNonce,
+                  credential: null,
+                  defaults,
+                  description,
+                  digest: bodyDigest,
+                  expires,
+                  header: credentialHeader,
+                  meta: challengeMeta,
+                  method,
+                  realm,
+                  request: parameters.request,
+                  routeRequest: rest,
+                  secretKey,
+                }),
+              )
             : undefined
         const retryChallenge = retry?.challenge ?? challenge
         const retryRequest = retry?.parsedRequest ?? parsedRequest
@@ -2479,6 +2482,30 @@ function resolveRealmFromCapturedRequest(capturedRequest: Method.CapturedRequest
     `Could not auto-detect realm from request. Falling back to "${defaultRealm}". Set \`realm\` in Mppx.create() or the MPP_REALM env var.`,
   )
   return defaultRealm
+}
+
+/**
+ * Longest wait, in milliseconds, for a `rebuildChallengeOnFailure` rebuild of the retry Challenge.
+ * The failed-verify `402` and `payment.failed` wait on it, so a `request` hook that stays
+ * pending can delay them by at most this long before the original Challenge is used.
+ */
+const retryChallengeTimeoutMs = 2_000
+
+/** Resolves a retry Challenge rebuild, or `undefined` when it rejects or outlasts the bound. */
+async function withRetryChallengeTimeout<value>(
+  promise: Promise<value>,
+): Promise<value | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => resolve(undefined), retryChallengeTimeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 async function resolveRouteChallenge(parameters: {

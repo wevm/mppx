@@ -580,3 +580,59 @@ test('retry Challenge after a failed verify reuses the original without the opti
   expect(calls).toBe(1)
   expect(Challenge.fromResponse(result.challenge).request).toEqual(challenge.request)
 })
+
+test('retry Challenge rebuild that stays pending falls back to the original after the bound', async () => {
+  let hang = false
+  const mppx = Mppx.create({
+    realm,
+    secretKey,
+    methods: [
+      Method.toServer(
+        Method.from({
+          name: 'mock',
+          intent: 'charge',
+          schema: {
+            credential: { payload: z.object({ token: z.string() }) },
+            request: z.object({ amount: z.string(), currency: z.string() }),
+          },
+        }),
+        {
+          rebuildChallengeOnFailure: true,
+          async request({ credential, request }) {
+            if (hang && credential === null) return new Promise<never>(() => {})
+            return request
+          },
+          async verify() {
+            throw new Errors.VerificationFailedError({ reason: 'rejected' })
+          },
+        },
+      ),
+    ],
+  })
+  const failed: (string | undefined)[] = []
+  mppx.on('payment.failed', (context) => {
+    failed.push(context.retryChallenge?.id)
+  })
+  const handler = mppx.charge(options)
+
+  const first = await handler(new Request(url))
+  if (first.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(first.challenge)
+  hang = true
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const pending = handler(
+      new Request(url, { headers: { Authorization: authorization(challenge) } }),
+    )
+    await vi.advanceTimersByTimeAsync(2_000)
+    const result = await pending
+    if (result.status !== 402) throw new Error('expected a challenge')
+    // The 402 and payment.failed go out with the original Challenge once the bound passes.
+    const retry = Challenge.fromResponse(result.challenge)
+    expect(retry.request).toEqual(challenge.request)
+    expect(failed).toEqual([retry.id])
+  } finally {
+    vi.useRealTimers()
+  }
+})
