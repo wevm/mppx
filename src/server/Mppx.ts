@@ -635,6 +635,7 @@ export function create<
       realm,
       events: serverEvents as never,
       preflight: mi.preflight as never,
+      rebuildChallengeOnFailure: mi.rebuildChallengeOnFailure,
       request: mi.request as never,
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
@@ -1156,6 +1157,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     method,
     preflight,
     realm,
+    rebuildChallengeOnFailure,
     respond,
     secretKey,
     broadcast,
@@ -1874,18 +1876,45 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           console.error('mppx: internal verification error', e)
         const error =
           e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
+        // Verify can retire what the request hook offered (a single-use recipient, a quote), so a
+        // method that opts in rebuilds the retry Challenge without the Credential, as a fresh 402
+        // would. Others reuse the original: their hooks can have side effects (minting keys).
+        // A rebuild that fails or outlasts `retryChallengeTimeoutMs` falls back to the original.
+        const retry =
+          rebuildChallengeOnFailure && parameters.request
+            ? await withRetryChallengeTimeout(
+                resolveRouteChallenge({
+                  capturedRequest,
+                  challengeNonce,
+                  credential: null,
+                  defaults,
+                  description,
+                  digest: bodyDigest,
+                  expires,
+                  header: credentialHeader,
+                  meta: challengeMeta,
+                  method,
+                  realm,
+                  request: parameters.request,
+                  routeRequest: rest,
+                  secretKey,
+                }),
+              )
+            : undefined
+        const retryChallenge = retry?.challenge ?? challenge
+        const retryRequest = retry?.parsedRequest ?? parsedRequest
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge: challenge,
+          retryChallenge,
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge,
+          challenge: retryChallenge,
           credential: parsedCredential,
-          request: parsedRequest,
+          request: retryRequest,
           error,
         })
         return { challenge: response, status: 402 }
@@ -2002,6 +2031,7 @@ declare namespace createMethodFn {
     events: ServerEventDispatcher<readonly [method], transport>
     preflight?: Method.PreflightFn<method>
     realm: string | undefined
+    rebuildChallengeOnFailure?: boolean | undefined
     request?: Method.RequestFn<method>
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>
@@ -2452,6 +2482,30 @@ function resolveRealmFromCapturedRequest(capturedRequest: Method.CapturedRequest
     `Could not auto-detect realm from request. Falling back to "${defaultRealm}". Set \`realm\` in Mppx.create() or the MPP_REALM env var.`,
   )
   return defaultRealm
+}
+
+/**
+ * Longest wait, in milliseconds, for a `rebuildChallengeOnFailure` rebuild of the retry Challenge.
+ * The failed-verify `402` and `payment.failed` wait on it, so a `request` hook that stays
+ * pending can delay them by at most this long before the original Challenge is used.
+ */
+const retryChallengeTimeoutMs = 2_000
+
+/** Resolves a retry Challenge rebuild, or `undefined` when it rejects or outlasts the bound. */
+async function withRetryChallengeTimeout<value>(
+  promise: Promise<value>,
+): Promise<value | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => resolve(undefined), retryChallengeTimeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 async function resolveRouteChallenge(parameters: {
@@ -3794,17 +3848,34 @@ type ChallengeHeaderMerge = {
 
 function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly string[] {
   if (values.length === 0) return []
-  const [first, ...rest] = values.map((value) => x402_Header.decodePaymentRequired(value))
+  const [first, ...others] = values.map((value) => x402_Header.decodePaymentRequired(value))
   if (!first) throw new Error('Expected at least one x402 payment-required header.')
-  const incompatible = rest.some(
+  const compatible = (value: x402_Types.PaymentRequired) =>
+    isDeepStrictEqual(value.resource, first.resource) &&
+    mergeExtensions([first, value]) !== undefined
+  const advertised = [first, ...others.filter(compatible)].flatMap((value) => value.accepts)
+  // A header whose requirements are all advertised already loses nothing when left out, such as a
+  // same-terms twin that differs only in its route binding.
+  const rest = others.filter(
     (value) =>
-      !isDeepStrictEqual(value.resource, first.resource) ||
-      !isDeepStrictEqual(
-        withoutSiwx(value.extensions as Record<string, unknown> | undefined),
-        withoutSiwx(first.extensions as Record<string, unknown> | undefined),
+      compatible(value) ||
+      !value.accepts.every((accepted) =>
+        advertised.some((other) => isDeepStrictEqual(other, accepted)),
       ),
   )
-  if (incompatible)
+  const incompatible = rest.filter((value) => !compatible(value))
+  // One header carries one `extensions.mppx`, so it cannot advertise offers that bind the request
+  // body together with offers that do not.
+  if (
+    incompatible.some(
+      (value) => (bodyDigestOf(value) === undefined) !== (bodyDigestOf(first) === undefined),
+    )
+  )
+    throw new TypeError(
+      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    )
+  const extensions = incompatible.length === 0 ? mergeExtensions([first, ...rest]) : undefined
+  if (!extensions)
     return [
       x402_Header.encodePaymentRequired({
         ...first,
@@ -3817,11 +3888,12 @@ function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly st
     .filter((value): value is string => value !== undefined && value.length > 0)
     .join('; ')
   const siwx = mergeSiwx([first, ...rest])
+  const merged = siwx ? { ...extensions, [x402_Siwx.extensionKey]: siwx } : extensions
   return [
     x402_Header.encodePaymentRequired({
       ...first,
       accepts: [first.accepts, ...rest.map((value) => value.accepts)].flat(),
-      ...(siwx ? { extensions: { ...first.extensions, [x402_Siwx.extensionKey]: siwx } } : {}),
+      ...(Object.keys(merged).length > 0 ? { extensions: merged } : {}),
       ...(error ? { error } : {}),
     }),
   ]
@@ -3845,6 +3917,34 @@ function mergeSiwx(
     for (const chain of extension.supportedChains)
       chains.set(`${chain.chainId}:${chain.type}`, chain)
   return { ...first, supportedChains: [...chains.values()] }
+}
+
+const x402RouteBindingKey = 'mppx'
+
+/**
+ * x402 extensions sit beside every offer, so composed offers share one map. Offers may declare
+ * different extensions (one `evm()` declares `bazaar`, another none); they merge unless
+ * two declare the same key differently, or the `mppx` route binding differs. SIWX merges apart.
+ */
+function mergeExtensions(
+  values: readonly { extensions?: Record<string, unknown> | undefined }[],
+): x402_Types.Extensions | undefined {
+  const maps = values.map((value) => withoutSiwx(value.extensions) ?? {})
+  const binding = maps[0]?.[x402RouteBindingKey]
+  if (maps.some((map) => !isDeepStrictEqual(map[x402RouteBindingKey], binding))) return undefined
+  const merged: Record<string, unknown> = {}
+  for (const map of maps)
+    for (const [key, value] of Object.entries(map)) {
+      if (key in merged && !isDeepStrictEqual(merged[key], value)) return undefined
+      merged[key] = value
+    }
+  return merged as x402_Types.Extensions
+}
+
+/** The body digest an x402 header's route binding (`extensions.mppx`) carries, if any. */
+function bodyDigestOf(value: x402_Types.PaymentRequired): unknown {
+  const binding = value.extensions?.mppx as { info?: { digest?: unknown } } | undefined
+  return binding?.info?.digest
 }
 
 function withoutSiwx(extensions: Record<string, unknown> | undefined) {
