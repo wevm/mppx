@@ -6,6 +6,15 @@ import type * as Types from './Types.js'
 
 const skipPayment = Symbol.for('mppx.fetch.skipPayment')
 
+/**
+ * Per-call `RequestInit` key a {@link wrapFetch} caller may set to a function the call runs
+ * through: it receives the fetch for wire sends and the call itself, which it runs with a wrapped
+ * fetch and whose result it returns. The caller can then bound the sends without timing provers
+ * and retry hooks, and see the call's lifetime. The wrapped fetch reads it synchronously when
+ * called.
+ */
+const wireFetch = Symbol.for('mppx.identity.wireFetch')
+
 /** Headers a prover's `retry` returned, as name and value pairs. */
 export type ResendHeaders = readonly (readonly [name: string, value: string])[]
 
@@ -465,28 +474,35 @@ export function wrapFetch(
   context: SendContext = {},
 ): typeof globalThis.fetch {
   return async (input, init) => {
-    const request = new Request(input, init)
-    // A request carrying a Payment Credential is a paid attempt for that Credential's Challenge,
-    // which provers bind their proofs to; otherwise the wrapper's context applies.
-    const challenge = credentialChallenge(request.headers) ?? context.challenge
-    const { response } = await client.send(
-      (input, options) =>
-        fetch(input, {
-          ...options,
-          ...((init as RequestInit & { [skipPayment]?: boolean })?.[skipPayment]
-            ? { [skipPayment]: true }
-            : {}),
-        }),
-      request,
-      { ...context, challenge },
-    )
-    if (response.status === 402 && challenge)
-      // Provers prepare for a refreshed 402 of the same method and intent. A 402 without a
-      // parseable Payment challenge is returned as is: the caller decides.
-      for (const next of challengesOf(response))
-        if (next.method === challenge.method && next.intent === challenge.intent)
-          await client.challenge(response, { challenge: next }, request.url)
-    return response
+    const wire = (init as (RequestInit & { [wireFetch]?: unknown }) | undefined)?.[wireFetch]
+    const send: typeof globalThis.fetch = (input, options) =>
+      fetch(input, {
+        ...options,
+        ...((init as RequestInit & { [skipPayment]?: boolean })?.[skipPayment]
+          ? { [skipPayment]: true }
+          : {}),
+      })
+    const call = async (send: typeof globalThis.fetch) => {
+      const request = new Request(input, init)
+      // A request carrying a Payment Credential is a paid attempt for that Credential's Challenge,
+      // which provers bind their proofs to; otherwise the wrapper's context applies.
+      const challenge = credentialChallenge(request.headers) ?? context.challenge
+      const { response } = await client.send(send, request, { ...context, challenge })
+      if (response.status === 402 && challenge)
+        // Provers prepare for a refreshed 402 of the same method and intent. A 402 without a
+        // parseable Payment challenge is returned as is: the caller decides.
+        for (const next of challengesOf(response))
+          if (next.method === challenge.method && next.intent === challenge.intent)
+            await client.challenge(response, { challenge: next }, request.url)
+      return response
+    }
+    if (typeof wire !== 'function') return call(send)
+    return (
+      wire as (
+        fetch: typeof send,
+        call: (fetch: typeof send) => Promise<Response>,
+      ) => Promise<Response>
+    )(send, call)
   }
 }
 

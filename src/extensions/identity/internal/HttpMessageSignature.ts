@@ -40,11 +40,25 @@ const algorithmDescriptors = {
   [Algorithms.ed25519]: {
     hash: undefined,
     keyAlgorithm: 'Ed25519',
+    namedCurve: undefined,
     webCryptoAlgorithm: 'Ed25519',
+  },
+  [Algorithms.ecdsaP256Sha256]: {
+    hash: undefined,
+    keyAlgorithm: 'ECDSA',
+    namedCurve: 'P-256',
+    webCryptoAlgorithm: { name: 'ECDSA', hash: 'SHA-256' },
+  },
+  [Algorithms.ecdsaP384Sha384]: {
+    hash: undefined,
+    keyAlgorithm: 'ECDSA',
+    namedCurve: 'P-384',
+    webCryptoAlgorithm: { name: 'ECDSA', hash: 'SHA-384' },
   },
   [Algorithms.rsaPssSha512]: {
     hash: 'SHA-512',
     keyAlgorithm: 'RSA-PSS',
+    namedCurve: undefined,
     webCryptoAlgorithm: { name: 'RSA-PSS', saltLength: 64 },
   },
 } as const satisfies Record<
@@ -52,7 +66,8 @@ const algorithmDescriptors = {
   {
     hash: string | undefined
     keyAlgorithm: string
-    webCryptoAlgorithm: AlgorithmIdentifier | RsaPssParams
+    namedCurve: string | undefined
+    webCryptoAlgorithm: AlgorithmIdentifier | RsaPssParams | EcdsaParams
   }
 >
 
@@ -123,6 +138,8 @@ export async function sign(
     parameters,
     tag: options.tag,
   }
+  if (!hasValidComponents(input.components))
+    throw new Error('Covered components must be unique and must not include "@signature-params".')
   // Check the existing signatures first, so a request this refuses never reaches a remote signer.
   const headers = new Headers(request.headers)
   const inputs = parseHeaderDictionary(headers, SignatureHeaders.signatureInput)
@@ -152,9 +169,16 @@ export async function verify(
     keyResolver: KeyResolver
     maxAge: number
     nonceNamespace: string
+    /**
+     * Whether a nonce is single-use per key ID (`'key'`) or across every key in the namespace
+     * (`'namespace'`). @default 'key'
+     */
+    nonceScope?: 'key' | 'namespace' | undefined
     nonceStore: Store.AtomicStore
     requiredComponents: readonly string[]
     tag: string | readonly string[]
+    /** Algorithms this profile accepts. @default every algorithm in {@link Algorithms} */
+    algorithms?: readonly SignatureAlgorithm[] | undefined
     validate?: ((input: SignatureInput, request: Request) => string | undefined) | undefined
     validateKey?:
       | ((
@@ -171,6 +195,8 @@ export async function verify(
   if (!parsed.input || !parsed.signature)
     return { status: 'invalid', reason: 'The HTTP message signature is malformed.' }
   const { input, signature } = parsed
+  if (options.algorithms && !options.algorithms.includes(input.algorithm))
+    return { status: 'invalid', reason: 'The signature algorithm is not supported.' }
 
   if (!options.requiredComponents.every((component) => hasComponent(input.components, component)))
     return {
@@ -222,9 +248,11 @@ export async function verify(
   if (!valid) return { status: 'invalid', reason: 'The HTTP message signature is invalid.' }
   try {
     if (
-      !(await Store.tryClaim(
+      !(await claimNonce(
         options.nonceStore,
-        `${options.nonceNamespace}:${input.keyId}:${input.nonce}`,
+        options.nonceNamespace,
+        options.nonceScope,
+        input,
         input.expires * 1000,
       ))
     )
@@ -235,6 +263,29 @@ export async function verify(
   if (input.expires <= Math.floor(Date.now() / 1000))
     return { status: 'invalid', reason: 'The signature has expired.' }
   return { status: 'verified', input }
+}
+
+/**
+ * Claims a signature's nonce. A namespace-wide claim also claims the per-key ID entry, so a
+ * verifier that still claims per key (an earlier release, mid-deploy) refuses a nonce this one
+ * accepted, and this one refuses a nonce such a verifier accepted.
+ *
+ * The namespace-wide entry is claimed first, so of two concurrent copies only the one that wins
+ * it goes on to claim the per-key entry. Its nonce is percent-encoded, so the key has a single
+ * `:` and never equals a per-key entry (`<namespace>:<keyId>:<nonce>`).
+ */
+async function claimNonce(
+  store: Store.AtomicStore,
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+  expires: number,
+): Promise<boolean> {
+  const perKey = `${namespace}:${input.keyId}:${input.nonce}`
+  if (scope !== 'namespace') return Store.tryClaim(store, perKey, expires)
+  const shared = `${namespace}:${encodeURIComponent(input.nonce)}`
+  if (!(await Store.tryClaim(store, shared, expires))) return false
+  return Store.tryClaim(store, perKey, expires)
 }
 
 function parse(
@@ -294,6 +345,7 @@ function toSignatureInput(label: string, entry: unknown): SignatureInput | undef
     id: id as string,
     parameters,
   }))
+  if (!hasValidComponents(components)) return undefined
   const created = parameters.get('created')
   const expires = parameters.get('expires')
   const algorithm = parameters.get('alg')
@@ -331,14 +383,17 @@ function isSignatureAlgorithm(value: unknown): value is SignatureAlgorithm {
 }
 
 function keySupportsAlgorithm(key: CryptoKey, algorithm: SignatureAlgorithm): boolean {
-  const { hash, keyAlgorithm } = algorithmDescriptors[algorithm]
+  const { hash, keyAlgorithm, namedCurve } = algorithmDescriptors[algorithm]
   return (
     key.algorithm.name === keyAlgorithm &&
-    (!hash || (key.algorithm as RsaHashedKeyAlgorithm).hash.name === hash)
+    (!hash || (key.algorithm as RsaHashedKeyAlgorithm).hash.name === hash) &&
+    (!namedCurve || (key.algorithm as EcKeyAlgorithm).namedCurve === namedCurve)
   )
 }
 
-function webCryptoAlgorithm(algorithm: SignatureAlgorithm): AlgorithmIdentifier | RsaPssParams {
+function webCryptoAlgorithm(
+  algorithm: SignatureAlgorithm,
+): AlgorithmIdentifier | RsaPssParams | EcdsaParams {
   return algorithmDescriptors[algorithm].webCryptoAlgorithm
 }
 
@@ -417,6 +472,30 @@ function hasExpectedTag(entry: unknown, tags: ReadonlySet<string>): boolean {
   if (!isInnerList(value)) return false
   const tag = value[1].get('tag')
   return typeof tag === 'string' && tags.has(tag)
+}
+
+/**
+ * RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`.
+ *
+ * This runs before any key lookup, so it compares components by identifier and their one
+ * supported `key` parameter rather than serializing parameters. Components with any other
+ * parameters are refused here, as the signature base refuses them later.
+ */
+function hasValidComponents(components: readonly Component[]): boolean {
+  const seen = new Set<string>()
+  for (const { id, parameters } of components) {
+    if (id === Constants.components.signatureParams) return false
+    let identifier = id
+    if (parameters?.size) {
+      const key = parameters.get('key')
+      if (parameters.size !== 1 || typeof key !== 'string') return false
+      // Identifiers and keys are printable ASCII, so a newline separates them unambiguously.
+      identifier = `${id}\n${key}`
+    }
+    if (seen.has(identifier)) return false
+    seen.add(identifier)
+  }
+  return true
 }
 
 function serializeComponent(component: Component): string {

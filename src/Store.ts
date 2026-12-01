@@ -16,6 +16,15 @@
  */
 import { Json } from 'ox'
 
+import {
+  escape,
+  type Expiring,
+  isExpiring,
+  never,
+  type OwnExpiryOptions,
+  ownExpiry,
+  unwrap,
+} from './internal/expiring.js'
 import type { MaybePromise } from './internal/types.js'
 
 export type StoreItemMap = Record<string, unknown>
@@ -66,10 +75,37 @@ export type ReplayMarker = {
   owner?: string | undefined
 }
 
+/**
+ * Options for {@link StoreActions.put}.
+ *
+ * With `ttlMs`, reads return `null` once the value expires, as for a missing key, and
+ * {@link AtomicStore.update} and {@link tryClaim} see it as absent. A later `put` or `update`
+ * of the key replaces the value and its expiry.
+ *
+ * - {@link memory} drops the value at its expiry.
+ * - The other stores keep the value with its expiry, in an `mppx:expiring` record that older
+ *   mppx versions read as is. {@link cloudflare} also sets KV's `expirationTtl` (whole seconds,
+ *   at least 60), {@link upstash} passes `px` to `set`, and {@link redis} calls the client's
+ *   `psetex` when it has one, so the backend reclaims the value. {@link sql} writes the
+ *   expiry to its `expires` column, so you can sweep expired rows with
+ *   `DELETE FROM mppx_store WHERE expires <= <now in ms>`. {@link durableObject} keeps an expired
+ *   value until the key is written again. They store a value of that record's own shape
+ *   inside a record that never expires, so it reads back as written.
+ */
+export type PutOptions = {
+  /** Milliseconds until the value expires: a positive, finite number. Without it, the value never expires. */
+  ttlMs?: number | undefined
+}
+
 /** Base key-value actions available on every {@link Store}. */
 export type StoreActions<itemMap extends StoreItemMap = StoreItemMap> = {
   get: <key extends keyof itemMap & string>(key: key) => Promise<itemMap[key] | null>
-  put: <key extends keyof itemMap & string>(key: key, value: itemMap[key]) => Promise<void>
+  /** Writes `value` at `key`; with `options.ttlMs`, until it expires (see {@link PutOptions}). */
+  put: <key extends keyof itemMap & string>(
+    key: key,
+    value: itemMap[key],
+    options?: PutOptions | undefined,
+  ) => Promise<void>
   delete: <key extends keyof itemMap & string>(key: key) => Promise<void>
 }
 
@@ -187,6 +223,30 @@ function isReplayMarker(value: unknown): value is ReplayMarker {
     'type' in value &&
     value.type === 'mppx:replay'
   )
+}
+
+/**
+ * The value to store for a put with `options`, and when it expires (`undefined` for never): an
+ * {@link Expiring} record around it when it expires, unless the writer keeps its own expiry (see
+ * {@link ownExpiry}); otherwise the value, escaped when it has that record's shape.
+ */
+function toStored(
+  value: unknown,
+  options: PutOptions | undefined,
+): { expires: number | undefined; stored: unknown } {
+  const expires = expiresAt(options)
+  if (expires === undefined || (options as Partial<OwnExpiryOptions>)[ownExpiry] === true)
+    return { expires, stored: escape(value) }
+  return { expires, stored: { expires, type: 'mppx:expiring', value } satisfies Expiring }
+}
+
+/** When a value put with `options` expires, in Unix milliseconds, or `undefined` for never. */
+function expiresAt(options: PutOptions | undefined): number | undefined {
+  const ttlMs = options?.ttlMs
+  if (ttlMs === undefined) return undefined
+  if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0)
+    throw new Error(`Store.put: \`ttlMs\` must be a positive finite number, got ${ttlMs}.`)
+  return Date.now() + ttlMs
 }
 
 /**
@@ -427,8 +487,9 @@ function withKeyPrefix(store: Store | AtomicStore, keyPrefix = ''): Store | Atom
     async get(key: string) {
       return backing.get(prefixedKey(key)) as Promise<unknown>
     },
-    async put(key: string, value: unknown) {
-      await backing.put(prefixedKey(key), value)
+    async put(key: string, value: unknown, options?: PutOptions) {
+      if (options === undefined) await backing.put(prefixedKey(key), value)
+      else await backing.put(prefixedKey(key), value, options)
     },
     async delete(key: string) {
       await backing.delete(prefixedKey(key))
@@ -476,10 +537,10 @@ function wrapJsonUpdate(
   return {
     async update(key, fn) {
       return update(key, (current) => {
-        const parsed = current == null ? null : (Json.parse(current) as never)
+        const parsed = current == null ? null : (unwrap(Json.parse(current)) as never)
         const change = fn(parsed)
         if (change.op !== 'set') return change
-        return { ...change, value: Json.stringify(change.value) }
+        return { ...change, value: Json.stringify(escape(change.value)) }
       })
     },
   } satisfies AtomicActions
@@ -497,10 +558,15 @@ export function cloudflare(kv: cloudflare.Parameters, options?: cloudflare.Optio
       async get(key: string) {
         const raw = await kv.get(key)
         if (raw == null) return null as any
-        return Json.parse(raw as string)
+        return unwrap(Json.parse(raw as string))
       },
-      async put(key: string, value: unknown) {
-        await kv.put(key, Json.stringify(value))
+      async put(key: string, value: unknown, options?: PutOptions) {
+        const { expires, stored } = toStored(value, options)
+        if (expires === undefined) return kv.put(key, Json.stringify(stored))
+        // KV's own expiry is in whole seconds and at least 60: the record's expiry is exact.
+        await kv.put(key, Json.stringify(stored), {
+          expirationTtl: Math.max(60, Math.ceil(options!.ttlMs! / 1000)),
+        })
       },
       async delete(key: string) {
         await kv.delete(key)
@@ -519,7 +585,8 @@ export declare namespace cloudflare {
 
   export type Parameters = {
     get: (key: string) => Promise<unknown>
-    put: (key: string, value: string) => Promise<void>
+    /** Writes `value`; `options.expirationTtl` (seconds), for values put with {@link PutOptions.ttlMs}, lets KV reclaim them. */
+    put: (key: string, value: string, options?: { expirationTtl: number }) => Promise<void>
     delete: (key: string) => Promise<void>
     update?: <result>(
       key: string,
@@ -711,11 +778,12 @@ export function durableObject(
       async get(key: string) {
         const raw = await remote.get(key)
         if (raw == null) return null as any
-        return native ? raw : Json.parse(raw as string)
+        return unwrap(native ? raw : Json.parse(raw as string))
       },
-      async put(key: string, value: unknown) {
-        if (native) assertComparable(value)
-        await remote.put(key, native ? value : Json.stringify(value))
+      async put(key: string, value: unknown, options?: PutOptions) {
+        const { stored } = toStored(value, options)
+        if (native) assertComparable(stored)
+        await remote.put(key, native ? stored : Json.stringify(stored))
       },
       async delete(key: string) {
         // Callers release a claim by deleting its key (tempo charge does when a payment
@@ -726,13 +794,16 @@ export function durableObject(
       update<result>(key: string, fn: (current: unknown | null) => Change<unknown, result>) {
         return compareAndSwap<result, unknown>({
           // A native value is the compare-and-swap's expected value, so `fn` gets a copy.
-          decode: native ? (raw) => structuredClone(raw) : (raw) => Json.parse(raw as string),
+          decode: native
+            ? (raw) => unwrap(structuredClone(raw))
+            : (raw) => unwrap(Json.parse(raw as string)),
           encode: native
             ? (value) => {
-                assertComparable(value)
-                return value
+                const stored = escape(value)
+                assertComparable(stored)
+                return stored
               }
-            : (value) => Json.stringify(value),
+            : (value) => Json.stringify(escape(value)),
           fn,
           key,
           label: 'Durable Object store',
@@ -897,7 +968,8 @@ export class DurableObjectStore {
   /**
    * Called for every applied put, delete, swap and claim (except claims in replay shards,
    * which live in the shard's own table), after the storage write and before the
-   * response, with the decoded values (`null` when the key is absent). When the
+   * response, with the decoded values (`null` when the key is absent; a value put with
+   * {@link PutOptions.ttlMs} as the value itself, or `null` once it expired). When the
    * storage has `transaction()`, the write and this hook run in one transaction,
    * passed as `storage`: make the hook's writes and alarms
    * through it so they commit with the store's write, and throw to roll the
@@ -1081,7 +1153,7 @@ export class DurableObjectStore {
   ): Promise<boolean> {
     if (!Number.isFinite(expires) || expires <= Date.now()) return false
     const raw = await this.storeGet(key)
-    const current = decode(raw, encoding)
+    const current = unwrap(decode(raw, encoding))
     if (current !== null && (!isReplayMarker(current) || current.expires > Date.now())) return false
     const marker = {
       expires,
@@ -1196,7 +1268,12 @@ export class DurableObjectStore {
       const before = previous === undefined ? ((await target.get(key)) ?? null) : previous
       if (value === null) await target.delete(key)
       else await target.put(key, value)
-      await this.onWrite(key, decode(before, encoding), decode(value, encoding), target)
+      await this.onWrite(
+        key,
+        unwrap(decode(before, encoding)),
+        unwrap(decode(value, encoding)),
+        target,
+      )
     }
     if (storage.transaction) await storage.transaction(write)
     else await write(storage)
@@ -1373,10 +1450,11 @@ export function sql(driver: sql.Driver, options?: sql.Options): AtomicStore {
     return row ? (row.value as string) : null
   }
 
-  /** The `expires` column for a serialized value: the expiry of a replay marker, else null. */
+  /** The `expires` column for a serialized value: the expiry of a replay marker or an expiring value, else null. */
   const expiresOf = (raw: string) => {
     const value = Json.parse(raw)
-    return isReplayMarker(value) ? value.expires : null
+    if (isReplayMarker(value)) return value.expires
+    return isExpiring(value) && value.expires !== never ? value.expires : null
   }
 
   /** Writes `value` (or deletes, for `null`) only if the key still holds `expected`. */
@@ -1406,13 +1484,14 @@ export function sql(driver: sql.Driver, options?: sql.Options): AtomicStore {
       async get(key: string) {
         const raw = await read(key)
         if (raw == null) return null as any
-        return Json.parse(raw)
+        return unwrap(Json.parse(raw))
       },
-      async put(key: string, value: unknown) {
-        const raw = Json.stringify(value)
+      async put(key: string, value: unknown, options?: PutOptions) {
+        const { expires, stored } = toStored(value, options)
+        const raw = Json.stringify(stored)
         await query(
           `INSERT INTO ${table} (key, value, expires) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires = excluded.expires`,
-          [key, raw, expiresOf(raw)],
+          [key, raw, expires ?? expiresOf(raw)],
         )
       },
       async delete(key: string) {
@@ -1420,6 +1499,8 @@ export function sql(driver: sql.Driver, options?: sql.Options): AtomicStore {
       },
       update<result>(key: string, fn: (current: unknown | null) => Change<unknown, result>) {
         return compareAndSwap({
+          decode: (raw) => unwrap(Json.parse(raw)),
+          encode: (value) => Json.stringify(escape(value)),
           fn,
           key,
           label: 'SQL store',
@@ -1599,52 +1680,95 @@ export declare namespace d1 {
   }
 }
 
-/** In-memory store backed by a `Map`. JSON-roundtrips values to match production behavior. */
+/**
+ * In-memory store backed by a `Map`. JSON-roundtrips values to match production behavior.
+ *
+ * Replay claims are removed once they expire, so memory stays bounded by unexpired claims.
+ */
 export function memory(options?: memory.Options): AtomicStore {
   const store = new Map<string, string>()
+  // Expiry of every stored replay marker and value put with `ttlMs`, in the order the sweep visits them.
+  const claims = new Map<string, number>()
+
+  function set(key: string, value: unknown, expires?: number | undefined) {
+    store.set(key, Json.stringify(value))
+    claims.delete(key)
+    const marker = isReplayMarker(value) ? value.expires : undefined
+    const until =
+      expires === undefined || marker === undefined
+        ? (expires ?? marker)
+        : Math.min(expires, marker)
+    if (until !== undefined) claims.set(key, until)
+    sweep()
+  }
+
+  function remove(key: string) {
+    store.delete(key)
+    claims.delete(key)
+  }
+
+  function read(key: string): unknown {
+    const expires = claims.get(key)
+    if (expires !== undefined && expires <= Date.now()) remove(key)
+    const raw = store.get(key)
+    return raw === undefined ? null : Json.parse(raw)
+  }
+
+  // Each write visits more claims than it can add, so the sweep reaches every expired claim.
+  function sweep() {
+    const now = Date.now()
+    const batch: [string, number][] = []
+    for (const entry of claims) {
+      batch.push(entry)
+      if (batch.length === memorySweepSize) break
+    }
+    for (const [key, expires] of batch) {
+      claims.delete(key)
+      if (expires <= now) store.delete(key)
+      else claims.set(key, expires)
+    }
+  }
+
   return from(
     {
       async get(key: string) {
-        const raw = store.get(key)
-        if (raw === undefined) return null as any
-        return Json.parse(raw)
+        return read(key) as any
       },
-      async put(key: string, value: unknown) {
-        store.set(key, Json.stringify(value))
+      async put(key: string, value: unknown, options?: PutOptions) {
+        set(key, value, expiresAt(options))
       },
       async delete(key: string) {
-        store.delete(key)
+        remove(key)
       },
       async update<result>(key: string, fn: (current: unknown | null) => Change<unknown, result>) {
-        const current = store.has(key) ? (Json.parse(store.get(key)!) as never) : null
-        const change = fn(current)
-        if (change.op === 'set') store.set(key, Json.stringify(change.value))
-        if (change.op === 'delete') store.delete(key)
+        const change = fn(read(key) as never)
+        if (change.op === 'set') set(key, change.value)
+        if (change.op === 'delete') remove(key)
         return change.result
       },
       tryClaim(key: string, expires: number, owner?: string) {
         if (!Number.isFinite(expires) || expires <= Date.now()) return false
-        const current = store.has(key) ? Json.parse(store.get(key)!) : null
+        const current = read(key)
         if (current !== null && (!isReplayMarker(current) || current.expires > Date.now()))
           return false
-        store.set(
-          key,
-          Json.stringify({
-            expires,
-            ...(owner === undefined ? {} : { owner }),
-            type: 'mppx:replay',
-          }),
-        )
+        set(key, {
+          expires,
+          ...(owner === undefined ? {} : { owner }),
+          type: 'mppx:replay',
+        })
         return true
       },
       async releaseClaim(key: string, owner: string) {
-        const current = store.has(key) ? Json.parse(store.get(key)!) : null
-        if (isReplayMarker(current) && current.owner === owner) store.delete(key)
+        const current = read(key)
+        if (isReplayMarker(current) && current.owner === owner) remove(key)
       },
     },
     options,
   )
 }
+
+/** Replay claims {@link memory} checks for expiry on each write. */
+const memorySweepSize = 8
 
 export declare namespace memory {
   export type Options = {
@@ -1662,10 +1786,16 @@ export function redis(client: redis.Parameters, options?: redis.Options): Store 
       async get(key: string) {
         const raw = await client.get(key)
         if (raw == null) return null as any
-        return Json.parse(raw)
+        return unwrap(Json.parse(raw))
       },
-      async put(key: string, value: unknown) {
-        await client.set(key, Json.stringify(value))
+      async put(key: string, value: unknown, options?: PutOptions) {
+        const { expires, stored } = toStored(value, options)
+        const raw = Json.stringify(stored)
+        // One command sets the value and its expiry, so a concurrent write never takes on this
+        // expiry; a plain `SET` clears any expiry an earlier write left.
+        if (expires !== undefined && client.psetex)
+          await client.psetex(key, Math.ceil(options!.ttlMs!), raw)
+        else await client.set(key, raw)
       },
       async delete(key: string) {
         await client.del(key)
@@ -1686,6 +1816,12 @@ export declare namespace redis {
     get: (key: string) => Promise<string | null>
     set: (key: string, value: string) => Promise<unknown>
     del: (key: string) => Promise<unknown>
+    /**
+     * Sets a key's value with its expiry in milliseconds in one command (`PSETEX`), so Redis
+     * reclaims values put with {@link PutOptions.ttlMs}; ioredis has it as is, and node-redis as
+     * `pSetEx`. Without it, an expired value reads as missing but stays stored.
+     */
+    psetex?: ((key: string, milliseconds: number, value: string) => Promise<unknown>) | undefined
     update?: <result>(
       key: string,
       fn: (current: string | null) => Change<string, result>,
@@ -1704,17 +1840,23 @@ export function upstash(redis: upstash.Parameters, options?: upstash.Options): S
   return from(
     {
       async get(key: string) {
-        return (await redis.get(key)) as any
+        return unwrap(await redis.get(key)) as any
       },
-      async put(key: string, value: unknown) {
-        await redis.set(key, value)
+      async put(key: string, value: unknown, options?: PutOptions) {
+        const { expires, stored } = toStored(value, options)
+        if (expires === undefined) await redis.set(key, stored)
+        else await redis.set(key, stored, { px: Math.ceil(options!.ttlMs!) })
       },
       async delete(key: string) {
         await redis.del(key)
       },
       ...(redis.update
         ? {
-            update: redis.update as Update,
+            update: ((key: string, fn: (current: unknown) => Change<unknown, unknown>) =>
+              redis.update!(key, (current) => {
+                const change = fn(unwrap(current))
+                return change.op === 'set' ? { ...change, value: escape(change.value) } : change
+              })) as Update,
           }
         : {}),
     },
@@ -1730,7 +1872,8 @@ export declare namespace upstash {
 
   export type Parameters = {
     get: (key: string) => Promise<unknown>
-    set: (key: string, value: unknown) => Promise<unknown>
+    /** Writes `value`; `options.px` (milliseconds), for values put with {@link PutOptions.ttlMs}, lets Redis reclaim them. */
+    set: (key: string, value: unknown, options?: { px: number }) => Promise<unknown>
     del: (key: string) => Promise<unknown>
     update?: <result>(
       key: string,

@@ -9,6 +9,12 @@ test('default Store accepts any string key', () => {
   expectTypeOf(store.delete).parameter(0).toBeString()
 })
 
+test('put takes optional PutOptions', () => {
+  const store = {} as Store.Store
+  expectTypeOf(store.put).parameter(2).toEqualTypeOf<Store.PutOptions | undefined>()
+  expectTypeOf<Store.PutOptions>().toEqualTypeOf<{ ttlMs?: number | undefined }>()
+})
+
 test('default Store get returns unknown', async () => {
   const store = {} as Store.Store
   const value = await store.get('anything')

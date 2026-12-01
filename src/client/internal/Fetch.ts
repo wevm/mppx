@@ -7,6 +7,7 @@ import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
+import { exactText } from '../../internal/exactText.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
@@ -66,6 +67,48 @@ type PreparedCredential = {
 }
 
 let originalFetch: typeof globalThis.fetch | undefined
+
+/**
+ * Returns the hash of a payment the client broadcast itself for `credential`, read through the
+ * selected method or any installed method for the offer the credential pays.
+ */
+function getBroadcastHash(
+  methods: readonly Method.AnyClient[],
+  selected: Method.AnyClient,
+  credential: string,
+  paid: Challenge.Challenge,
+): string | undefined {
+  const own = MethodResponse.getBroadcastHash(selected, credential)
+  if (own) return own
+  for (const method of methods) {
+    if (method === selected || method.name !== paid.method || method.intent !== paid.intent)
+      continue
+    const hash = MethodResponse.getBroadcastHash(method, credential)
+    if (hash) return hash
+  }
+  return undefined
+}
+
+/**
+ * Releases the connection of a response the caller never receives: buffers its body within
+ * the paid-retry error bound when observers get it, and cancels it otherwise.
+ */
+async function releaseBody(response: Response, observed: boolean): Promise<Response> {
+  if (!observed) {
+    void response.body?.cancel().catch(() => {})
+    return response
+  }
+  try {
+    return await bufferErrorBody(response)
+  } catch {
+    void response.body?.cancel().catch(() => {})
+    return new Response(null, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    })
+  }
+}
 const eventObserverChecks = new WeakMap<object, (name: keyof ClientEventMap) => boolean>()
 
 /**
@@ -326,6 +369,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     init: from.RequestInit<methods> | undefined,
     canRefetch: boolean,
   ): Promise<Response> => {
+    // Sending FormData picks a new multipart boundary each time, so encode it once and send the
+    // same bytes on the paid retry.
+    if (typeof FormData !== 'undefined' && init?.body instanceof FormData)
+      init = await encodeFormData(input, init)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
     const paymentPreferences = resolvePaymentPreferences(callerHeaders, resolvedAcceptPayment)
@@ -386,6 +433,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let preparedCredential: PreparedCredential | undefined
     // Set when the paid request throws after the credential was sent.
     let outcomeUnknown: PaymentOutcomeUnknownError | undefined
+    // Set when a 402 answers a push payment the client already broadcast.
+    let pushedPayment: PaymentOutcomeUnknownError | undefined
 
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
@@ -428,6 +477,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               skippedChallengeCount(response),
             ),
           )
+        }
+        // A push payment moved funds before the server answered: paying the new Challenge
+        // would pay twice, so hand back its transaction hash to reconcile instead.
+        if (pushedPayment) {
+          response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
+          outcomeUnknown = pushedPayment
+          throw pushedPayment
         }
 
         const selectedChallenge = selected.challenge
@@ -647,6 +703,16 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response,
           transportRequest as never,
         )
+        // Read through the method of the offer the credential pays, which a handler's own
+        // credential can make another than the selected one.
+        const broadcastHash =
+          paymentRequired && getBroadcastHash(methods, selected.method, credential, paidChallenge)
+        if (broadcastHash)
+          pushedPayment = new PaymentOutcomeUnknownError({
+            challenge: paidChallenge,
+            credential,
+            transactionHash: broadcastHash,
+          })
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,
@@ -1269,10 +1335,27 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
       signal && copy.body
         ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
         : copy
-    return body.text().catch(() => undefined)
+    return body
+      .arrayBuffer()
+      .then(exactText)
+      .catch(() => undefined)
   } catch {
     return undefined
   }
+}
+
+/** Encodes a FormData body once, with the multipart `content-type` its bytes need. */
+async function encodeFormData<init extends RequestInit>(
+  input: RequestInfo | URL,
+  init: init,
+): Promise<init> {
+  const encoded = new Request('http://localhost', { body: init.body ?? null, method: 'POST' })
+  const headers = new Headers(
+    init.headers ?? (input instanceof Request ? input.headers : undefined),
+  )
+  const contentType = encoded.headers.get('content-type')
+  if (contentType && !headers.has('content-type')) headers.set('content-type', contentType)
+  return { ...init, body: await encoded.arrayBuffer(), headers }
 }
 
 function withCapturedBody<methods extends readonly Method.AnyClient[]>(

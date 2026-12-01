@@ -27,24 +27,46 @@ const client = createClient({ chain: tempoChain, transport: custom({ request: rp
 const config = { recipient, getClient: () => client } as const
 const secretKey = 'test-secret-key-test-secret-key-32'
 
-test.each([false, true])('proof replay preserves explicit store policy: %s', async (withStore) => {
-  const account = privateKeyToAccount(`0x${'01'.repeat(32)}`)
-  const proofClient = createClient({
-    chain: tempoChain,
-    transport: custom(
-      {
-        // The account has no config commitment (TIP-1113), which viem reads to accept a root
-        // key's signature. Every other call fails, as for an account without contract code.
-        request: async ({ method, params }) => {
-          const [call] = (params ?? []) as [{ data?: string; input?: string }?]
-          const data = call?.data ?? call?.input
-          if (method === 'eth_call' && data?.startsWith('0x5bd93359')) return `0x${'00'.repeat(32)}`
-          throw new Error('No contract signature')
-        },
+const proofAccount = privateKeyToAccount(`0x${'01'.repeat(32)}`)
+const proofClient = createClient({
+  chain: tempoChain,
+  transport: custom(
+    {
+      // The account has no config commitment (TIP-1113), which viem reads to accept a root
+      // key's signature. Every other call fails, as for an account without contract code.
+      request: async ({ method, params }) => {
+        const [call] = (params ?? []) as [{ data?: string; input?: string }?]
+        const data = call?.data ?? call?.input
+        if (method === 'eth_call' && data?.startsWith('0x5bd93359')) return `0x${'00'.repeat(32)}`
+        throw new Error('No contract signature')
       },
-      { retryCount: 0 },
-    ),
+    },
+    { retryCount: 0 },
+  ),
+})
+
+/** Signs a proof Credential for `challenge` with {@link proofAccount}, as an Authorization header. */
+async function proofAuthorization(challenge: Challenge.Challenge) {
+  const signature = await proofAccount.signTypedData({
+    domain: Proof.domain(4217),
+    types: Proof.types,
+    primaryType: 'Proof',
+    message: Proof.message({
+      account: proofAccount.address,
+      challengeId: challenge.id,
+      realm: challenge.realm,
+    }),
   })
+  return Credential.serialize(
+    Credential.from({
+      challenge,
+      payload: { signature, type: 'proof' },
+      source: `did:pkh:eip155:4217:${proofAccount.address}`,
+    }),
+  )
+}
+
+test.each([false, true])('proof replay is rejected with explicit store: %s', async (withStore) => {
   const server = Mppx.create({
     methods: [
       tempo({
@@ -59,26 +81,59 @@ test.each([false, true])('proof replay preserves explicit store policy: %s', asy
   const offered = await route(new Request('https://example.com'))
   if (offered.status !== 402) throw new Error('Expected payment offers')
   for (const challenge of Challenge.fromResponseList(offered.challenge)) {
-    const signature = await account.signTypedData({
-      domain: Proof.domain(4217),
-      types: Proof.types,
-      primaryType: 'Proof',
-      message: Proof.message({
-        account: account.address,
-        challengeId: challenge.id,
-        realm: challenge.realm,
-      }),
-    })
-    const authorization = Credential.serialize(
-      Credential.from({
-        challenge,
-        payload: { signature, type: 'proof' },
-        source: `did:pkh:eip155:4217:${account.address}`,
-      }),
-    )
+    const authorization = await proofAuthorization(challenge)
     const pay = () => route(new Request('https://example.com', { headers: { authorization } }))
     expect((await pay()).status).toBe(200)
-    expect((await pay()).status).toBe(withStore ? 402 : 200)
+    expect((await pay()).status).toBe(402)
+  }
+})
+
+test('proof whose Challenge expires before its claim is reported as expired', async () => {
+  const memory = Store.memory()
+  const store: Store.AtomicStore = {
+    ...memory,
+    // The Challenge expires after the expiry check and before the claim.
+    tryClaim(key, expires, owner) {
+      vi.spyOn(Date, 'now').mockReturnValue(expires)
+      return memory.tryClaim!(key, expires, owner)
+    },
+  }
+  try {
+    const server = Mppx.create({
+      methods: [tempo.charge({ ...config, getClient: () => proofClient, store })],
+      secretKey,
+    })
+    const route = server.charge({ amount: '0' })
+    const offered = await route(new Request('https://example.com'))
+    if (offered.status !== 402) throw new Error('Expected payment offers')
+    const [challenge] = Challenge.fromResponseList(offered.challenge)
+    const authorization = await proofAuthorization(challenge!)
+    const result = await route(new Request('https://example.com', { headers: { authorization } }))
+    if (result.status !== 402) throw new Error('Expected a payment error')
+    expect(((await result.challenge.json()) as { type: string }).type).toBe(
+      'https://paymentauth.org/problems/payment-expired',
+    )
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
+test.each([false, true])('sibling currency offers share one charge store', (common) => {
+  const charge = vi.spyOn(Charge, 'charge')
+  try {
+    for (const parameters of [config, { ...config, store: Store.memory() }]) {
+      charge.mockClear()
+      const methods = common ? tempo.common(parameters) : tempo.charge(parameters)
+      const stores = charge.mock.calls
+        .filter((_, index) => methods.includes(charge.mock.results[index]!.value))
+        .map(([parameters]) => parameters?.store)
+      expect(stores).toHaveLength(2)
+      expect(stores[0]).toBeDefined()
+      expect(stores[1]).toBe(stores[0])
+      if ('store' in parameters) expect(stores[0]).toBe(parameters.store)
+    }
+  } finally {
+    charge.mockRestore()
   }
 })
 
