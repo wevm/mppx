@@ -866,3 +866,80 @@ describe('stripe.charge with client', () => {
     expect(decoded.reference).toBe('pi_custom_ref')
   })
 })
+
+describe('stripe.charge challenge binding', () => {
+  async function present(options: {
+    issue: { metadata?: Record<string, string> | undefined; networkId: string }
+    route: { metadata?: Record<string, string> | undefined; networkId: string }
+  }) {
+    const { client, create } = createMockStripeClient()
+    const handler = (networkId: string) =>
+      Mppx.create({
+        methods: [stripe.charge({ client, networkId, paymentMethodTypes: ['card'] })],
+        realm,
+        secretKey,
+      })
+    const request = (metadata: Record<string, string> | undefined) => ({
+      amount: '1',
+      currency: 'usd',
+      decimals: 2,
+      ...(metadata !== undefined && { metadata }),
+    })
+
+    const issued = await handler(options.issue.networkId).charge(request(options.issue.metadata))(
+      new Request('https://example.com'),
+    )
+    if (issued.status !== 402) throw new Error()
+    const credential = Credential.from({
+      challenge: Challenge.fromResponse(issued.challenge),
+      payload: { spt: 'spt_test_token' },
+    })
+
+    const result = await handler(options.route.networkId).charge(request(options.route.metadata))(
+      new Request('https://example.com', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+    return { create, result }
+  }
+
+  test('rejects a Credential for a Challenge issued with another networkId', async () => {
+    const { create, result } = await present({
+      issue: { networkId: 'profile_other' },
+      route: { networkId: 'internal' },
+    })
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const body = (await result.challenge.json()) as { detail: string }
+    expect(body.detail).toContain("credential networkId does not match this route's requirements")
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'changed value', issue: { plan: 'free' }, route: { plan: 'pro' } },
+    { name: 'missing from the Challenge', issue: undefined, route: { plan: 'pro' } },
+    { name: 'missing from the route', issue: { plan: 'pro' }, route: undefined },
+  ])('rejects a Credential for a Challenge issued with other metadata ($name)', async (cases) => {
+    const { create, result } = await present({
+      issue: { metadata: cases.issue, networkId: 'internal' },
+      route: { metadata: cases.route, networkId: 'internal' },
+    })
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const body = (await result.challenge.json()) as { detail: string }
+    expect(body.detail).toContain("credential metadata does not match this route's requirements")
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  test('accepts a Credential whose Challenge metadata lists the same entries in another order', async () => {
+    const { create, result } = await present({
+      issue: { metadata: { order: 'order_123', plan: 'pro' }, networkId: 'internal' },
+      route: { metadata: { plan: 'pro', order: 'order_123' }, networkId: 'internal' },
+    })
+
+    expect(result.status).toBe(200)
+    expect(create).toHaveBeenCalledOnce()
+  })
+})
