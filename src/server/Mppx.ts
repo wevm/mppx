@@ -1201,10 +1201,6 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     const paymentCheck = identityRoute.payment
     const identityRequirements = paymentCheck?.requires ?? []
     const hasIdentity = identityRoute.request.length > 0 || paymentCheck !== undefined
-    const identityHeaders = IdentityServer.headersOf([...identityRoute.request, paymentCheck])
-    const identityReadsAuthorization =
-      identityRoute.request.some((verifier) => verifier.authorization) ||
-      paymentCheck?.authorization === true
     // A verifier that reads Authorization would lose its credential to the Payment Credential.
     if (
       (identityRoute.request.some((verifier) => verifier.authorization) ||
@@ -1249,7 +1245,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
       _digest: digest === true,
       _identity: hasIdentity,
-      _identityHeaders: identityHeaders,
+      _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
       _paymentCheck: paymentCheck,
       _stableBinding: stableBinding as never,
       _transport: transport,
@@ -1892,11 +1888,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
             challengeFromTransport,
             credential,
             identity: hasIdentity
-              ? identityScope(input as globalThis.Request, identityState, {
-                  authorization: identityReadsAuthorization,
-                  checks: [...identityRoute.request, paymentCheck],
-                  headers: identityHeaders.request,
-                })
+              ? identityScope(identityState, [...identityRoute.request, paymentCheck])
               : undefined,
             input: input as globalThis.Request,
           })
@@ -2559,21 +2551,16 @@ const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
  * the body stays available to the route.
  */
 /**
- * What a route's identity checks saw on `input`: the proofs they read and the values they
- * verified, so an Idempotency-Key answers only a request that proved the same identity. A value
- * that cannot be serialized is left to its proof.
+ * The values a route's identity checks verified, so an Idempotency-Key answers only a request
+ * that proved the same identity. Proofs themselves are left out, since a retry may send a fresh
+ * one (such as a single-use DPoP proof). A value that cannot be serialized is left out too.
  */
 function identityScope(
-  input: globalThis.Request,
   state: IdentityServer.State,
-  options: {
-    authorization: boolean
-    checks: readonly (Identity.Verifier | Identity.PaymentCheck | undefined)[]
-    headers: readonly string[]
-  },
+  checks: readonly (Identity.Verifier | Identity.PaymentCheck | undefined)[],
 ): unknown {
   const results = IdentityServer.results(state)
-  const values = options.checks.map((check) => {
+  return checks.map((check) => {
     if (!check) return null
     try {
       return Json.stringify(results.get(check) ?? null)
@@ -2581,11 +2568,6 @@ function identityScope(
       return null
     }
   })
-  return [
-    options.headers.map((name) => input.headers.get(name)),
-    options.authorization ? input.headers.get('authorization') : null,
-    values,
-  ]
 }
 
 async function computeBodyDigest(input: unknown): Promise<string | undefined> {
@@ -3538,7 +3520,9 @@ function composeHandlers(
     ]) {
       const result = await call(handler)
       transportResults.set(handler, result)
-      if (result.status === 200 || result.rejection) return result
+      // A stored response, or a 409, 413 or 422 for the Idempotency-Key, answers the request.
+      if (result.status === 200 || result.rejection || Idempotency.isAnswer(result.challenge))
+        return result
     }
 
     const transportCredentialHandler = selectedHandlers.find((handler) =>

@@ -41,7 +41,8 @@ export type Options = {
   /**
    * How long a key is held, in milliseconds: from the paid request's start until its response is
    * recorded, then from that record. A request whose response is never recorded (its handler
-   * threw, or its client stopped reading) holds the key for this long. @default 900_000
+   * threw, or its client stopped reading) holds the key for this long. Make it longer than the
+   * longest paid request: one still running after it no longer holds its key. @default 900_000
    */
   ttl?: number | undefined
 }
@@ -156,10 +157,12 @@ export async function from(
   if (!value) return undefined
   const body = bodyDigest ?? (await digestBody(input, options.maxRequestBodySize))
   if (body === null)
-    return problem(
-      413,
-      'Request too large',
-      'The request body is too large for a request with an Idempotency-Key.',
+    return answer(
+      problem(
+        413,
+        'Request too large',
+        'The request body is too large for a request with an Idempotency-Key.',
+      ),
     )
   const method = capturedRequest.method.toUpperCase()
   const url = capturedRequest.url.href
@@ -244,32 +247,34 @@ export function record<response>(
     )
   const chunks: Uint8Array[] = []
   let size = 0
-  // A stored response holds back its last chunk until its record is written, so a client that
-  // read the whole body (such as one that counts to Content-Length) finds the record on retry.
-  let held: Uint8Array | undefined
+  let written = false
+  const finish = async () => {
+    if (written) return
+    written = true
+    await write(claim, kept ? toRecord(claim, response, concat(chunks, size)) : delivered(claim))
+  }
+  // A client that counts to Content-Length holds the whole body before the stream ends, so the
+  // chunk that completes it is sent only once the record is written. Other chunks pass at once.
+  const length = Number(response.headers.get('content-length') ?? Number.NaN)
+  const declared = Number.isSafeInteger(length) && length > 0 ? length : undefined
   const body = response.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (held) controller.enqueue(held)
-        held = undefined
-        if (!kept) return controller.enqueue(chunk)
-        size += chunk.byteLength
-        if (size > claim.maxBodySize) {
-          kept = false
-          chunks.length = 0
-          return controller.enqueue(chunk)
-        }
-        // Copies, since the route's stream may reuse a chunk's buffer once it is read, and the
-        // reader may take the one it is sent.
-        chunks.push(chunk.slice())
-        held = chunk.slice()
+      async transform(chunk, controller) {
+        if (kept) {
+          size += chunk.byteLength
+          if (size > claim.maxBodySize) {
+            kept = false
+            chunks.length = 0
+          } else {
+            // A copy, since the route's stream or the reader may reuse the chunk's buffer.
+            chunks.push(chunk.slice())
+          }
+        } else size += chunk.byteLength
+        if (declared !== undefined && size >= declared) await finish()
+        controller.enqueue(chunk)
       },
-      async flush(controller) {
-        await write(
-          claim,
-          kept ? toRecord(claim, response, concat(chunks, size)) : delivered(claim),
-        )
-        if (held) controller.enqueue(held)
+      async flush() {
+        await finish()
       },
     }),
   )
@@ -334,6 +339,26 @@ function live(value: unknown): Record | undefined {
 
 /** The response for a duplicate of the request `current` records. */
 function respond(claim: Claim, current: Record): Response {
+  return answer(respondTo(claim, current))
+}
+
+/** Responses that answer a request for its Idempotency-Key, so no other offer takes it. */
+const answers = new WeakSet<Response>()
+
+function answer(response: Response): Response {
+  answers.add(response)
+  return response
+}
+
+/**
+ * Whether `response` answers a request for its `Idempotency-Key`: a stored response, or a `409`,
+ * `413` or `422`.
+ */
+export function isAnswer(response: unknown): boolean {
+  return response instanceof Response && answers.has(response)
+}
+
+function respondTo(claim: Claim, current: Record): Response {
   if (current.fingerprint !== claim.fingerprint)
     return problem(
       422,

@@ -423,6 +423,83 @@ describe('idempotency', () => {
     expect(runs).toBe(1)
   })
 
+  test('answers a retried x402 Credential on a composed route with the stored response', async () => {
+    const settlements: unknown[] = []
+    const facilitator = {
+      verify: async () => ({ isValid: true }),
+      async settle(paymentPayload: unknown) {
+        settlements.push(paymentPayload)
+        return { success: true, transaction: `0x${'1'.repeat(64)}`, network: 'eip155:8453' }
+      },
+    }
+    const methods = [
+      evm.charge({
+        currency: evm.assets.base.USDC,
+        recipient: '0x1111111111111111111111111111111111111111',
+        x402: { facilitator },
+      }),
+      evm.charge({
+        currency: evm.assets.base.USDC,
+        recipient: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+        x402: { facilitator },
+      }),
+    ] as const
+    const server = Mppx.create({ methods: [...methods], realm, secretKey })
+    const idempotency = { store: Store.memory() }
+    const route = server.compose(
+      [server.methods[0]!, { amount: '0.25', idempotency }],
+      [server.methods[1]!, { amount: '0.25', idempotency }],
+    )
+    const url = 'https://example.test/paid'
+    const offer = await route(new Request(url))
+    if (offer.status !== 402) throw new Error('expected a Challenge')
+    // The client pays the second offer.
+    const required = JSON.parse(
+      Buffer.from(offer.challenge.headers.get(Types.paymentRequiredHeader)!, 'base64').toString(),
+    )
+    required.accepts = required.accepts.filter(
+      (accept: { payTo: string }) => accept.payTo === '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+    )
+    const client = ClientMppx.create({
+      methods: [
+        clientEvm.charge({
+          account: privateKeyToAccount(
+            '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          ),
+          currencies: [clientEvm.assets.base.USDC],
+          networks: [8453],
+        }),
+      ],
+      polyfill: false,
+    })
+    const prepared = await client.preparePayment(
+      new Response(null, {
+        headers: {
+          [Types.paymentRequiredHeader]: Buffer.from(JSON.stringify(required)).toString('base64'),
+        },
+        status: 402,
+      }),
+    )
+    const signature = await prepared.createCredential()
+    let runs = 0
+    const send = async () => {
+      const result = await route(
+        new Request(url, {
+          headers: { 'Idempotency-Key': 'order-1', [Types.paymentSignatureHeader]: signature },
+        }),
+      )
+      if (result.status === 402) return result.challenge
+      runs++
+      return result.withReceipt(Response.json({ run: runs }))
+    }
+    expect(await (await send()).json()).toEqual({ run: 1 })
+    const duplicate = await send()
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({ run: 1 })
+    expect(settlements).toHaveLength(1)
+    expect(runs).toBe(1)
+  })
+
   test('frees the key after ttl', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const { mppx, runs, serve } = setup({ ttl: 1_000 })
@@ -534,6 +611,54 @@ describe('idempotency', () => {
     await (await send('alice')).text()
     expect(await (await send('alice')).json()).toEqual({ run: 1 })
     expect(await (await send('bob')).json()).toEqual({ run: 2 })
+  })
+
+  test('answers a retry that sends a fresh identity proof for the same identity', async () => {
+    const { mppx, serve } = setup(
+      {},
+      {
+        route: {
+          identity: [
+            {
+              headers: { request: ['X-Proof'] },
+              // Each proof is single use; it proves the user it names.
+              verify: (input: Request) => ({
+                status: 'valid',
+                value: input.headers.get('X-Proof')!.split(':')[0],
+              }),
+            },
+          ],
+        },
+      },
+    )
+    const challenge = await mppx.challenge.mock.charge(options)
+    const send = (proof: string) =>
+      serve(request({ challenge, headers: { 'X-Proof': proof }, key: 'order-1' }))
+    await (await send('alice:1')).text()
+    expect(await (await send('alice:2')).json()).toEqual({ run: 1 })
+  })
+
+  test('passes chunks of a stream without Content-Length at once', async () => {
+    const { mppx, serve } = setup()
+    const challenge = await mppx.challenge.mock.charge(options)
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const first = await serve(
+      request({ challenge, key: 'order-1' }),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              controller = c
+            },
+          }),
+        ),
+    )
+    controller.enqueue(new TextEncoder().encode('hello'))
+    const reader = first.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('hello')
+    controller.close()
+    expect((await reader.read()).done).toBe(true)
+    expect(await (await serve(request({ challenge, key: 'order-1' }))).text()).toBe('hello')
   })
 
   test('leaves a newer claim alone when an expired request finishes', async () => {
