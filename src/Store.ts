@@ -16,6 +16,7 @@
  */
 import { Json } from 'ox'
 
+import { type Expiring, isExpiring, unwrap } from './internal/expiring.js'
 import type { MaybePromise } from './internal/types.js'
 
 export type StoreItemMap = Record<string, unknown>
@@ -77,7 +78,7 @@ export type ReplayMarker = {
  * - The other stores keep the value with its expiry, in an `mppx:expiring` record that older
  *   mppx versions read as is. {@link cloudflare} also sets KV's `expirationTtl` (whole seconds,
  *   at least 60), {@link upstash} passes `px` to `set`, and {@link redis} calls the client's
- *   `pexpire` when it has one, so the backend reclaims the value. {@link sql} writes the
+ *   `psetex` when it has one, so the backend reclaims the value. {@link sql} writes the
  *   expiry to its `expires` column, so you can sweep expired rows with
  *   `DELETE FROM mppx_store WHERE expires <= <now in ms>`. {@link durableObject} keeps an expired
  *   value until the key is written again.
@@ -213,33 +214,6 @@ function isReplayMarker(value: unknown): value is ReplayMarker {
     'type' in value &&
     value.type === 'mppx:replay'
   )
-}
-
-/**
- * A value written with {@link PutOptions.ttlMs} by a store that keeps the expiry with the value:
- * the value and when it expires, in Unix milliseconds.
- */
-type Expiring = {
-  expires: number
-  type: 'mppx:expiring'
-  value: unknown
-}
-
-/** Whether `value` is an {@link Expiring} record. */
-function isExpiring(value: unknown): value is Expiring {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Partial<Expiring>).type === 'mppx:expiring' &&
-    typeof (value as Partial<Expiring>).expires === 'number' &&
-    'value' in value
-  )
-}
-
-/** A stored value as callers see it: an {@link Expiring} record's value, or `null` once it expired. */
-function unwrap(value: unknown): unknown {
-  if (!isExpiring(value)) return value
-  return value.expires > Date.now() ? value.value : null
 }
 
 /** The value to store: an {@link Expiring} record when it expires at `expires`, else the value itself. */
@@ -975,7 +949,8 @@ export class DurableObjectStore {
   /**
    * Called for every applied put, delete, swap and claim (except claims in replay shards,
    * which live in the shard's own table), after the storage write and before the
-   * response, with the decoded values (`null` when the key is absent). When the
+   * response, with the decoded values (`null` when the key is absent; a value put with
+   * {@link PutOptions.ttlMs} as the value itself, or `null` once it expired). When the
    * storage has `transaction()`, the write and this hook run in one transaction,
    * passed as `storage`: make the hook's writes and alarms
    * through it so they commit with the store's write, and throw to roll the
@@ -1274,7 +1249,12 @@ export class DurableObjectStore {
       const before = previous === undefined ? ((await target.get(key)) ?? null) : previous
       if (value === null) await target.delete(key)
       else await target.put(key, value)
-      await this.onWrite(key, decode(before, encoding), decode(value, encoding), target)
+      await this.onWrite(
+        key,
+        unwrap(decode(before, encoding)),
+        unwrap(decode(value, encoding)),
+        target,
+      )
     }
     if (storage.transaction) await storage.transaction(write)
     else await write(storage)
@@ -1788,9 +1768,12 @@ export function redis(client: redis.Parameters, options?: redis.Options): Store 
       },
       async put(key: string, value: unknown, options?: PutOptions) {
         const expires = expiresAt(options)
-        await client.set(key, Json.stringify(wrap(value, expires)))
-        if (expires !== undefined && client.pexpire)
-          await client.pexpire(key, Math.ceil(options!.ttlMs!))
+        const raw = Json.stringify(wrap(value, expires))
+        // One command sets the value and its expiry, so a concurrent write never takes on this
+        // expiry; a plain `SET` clears any expiry an earlier write left.
+        if (expires !== undefined && client.psetex)
+          await client.psetex(key, Math.ceil(options!.ttlMs!), raw)
+        else await client.set(key, raw)
       },
       async delete(key: string) {
         await client.del(key)
@@ -1812,11 +1795,11 @@ export declare namespace redis {
     set: (key: string, value: string) => Promise<unknown>
     del: (key: string) => Promise<unknown>
     /**
-     * Sets a key's expiry in milliseconds (`PEXPIRE`), so Redis reclaims values put with
-     * {@link PutOptions.ttlMs}; ioredis has it as is, and node-redis as `pExpire`. Without it, an
-     * expired value reads as missing but stays stored.
+     * Sets a key's value with its expiry in milliseconds in one command (`PSETEX`), so Redis
+     * reclaims values put with {@link PutOptions.ttlMs}; ioredis has it as is, and node-redis as
+     * `pSetEx`. Without it, an expired value reads as missing but stays stored.
      */
-    pexpire?: ((key: string, milliseconds: number) => Promise<unknown>) | undefined
+    psetex?: ((key: string, milliseconds: number, value: string) => Promise<unknown>) | undefined
     update?: <result>(
       key: string,
       fn: (current: string | null) => Change<string, result>,

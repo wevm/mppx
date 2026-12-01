@@ -305,15 +305,29 @@ describe('put with ttlMs sets the backend expiry', () => {
     ])
   })
 
-  test('redis calls pexpire when the client has it', async () => {
+  test('redis sets a value with its expiry in one psetex, and clears it with a plain set', async () => {
     const kv = fakeStringKv()
-    const pexpire = vi.fn(async () => 1)
-    const store = Store.redis({ get: kv.get, set: kv.put, del: kv.delete, pexpire })
+    const expiries = new Map<string, number>()
+    const set = vi.fn(async (key: string, value: string) => {
+      expiries.delete(key)
+      await kv.put(key, value)
+    })
+    const psetex = vi.fn(async (key: string, milliseconds: number, value: string) => {
+      expiries.set(key, milliseconds)
+      await kv.put(key, value)
+    })
+    const store = Store.redis({ get: kv.get, set, del: kv.delete, psetex })
     await store.put('a', 'value')
-    expect(pexpire).not.toHaveBeenCalled()
+    expect(psetex).not.toHaveBeenCalled()
     await store.put('b', 'value', { ttlMs: 1_499.5 })
-    expect(pexpire).toHaveBeenCalledWith('b', 1_500)
+    // One command: no separate expiry a concurrent write of the key could take on.
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(psetex).toHaveBeenCalledWith('b', 1_500, expect.any(String))
     expect(await store.get('b')).toBe('value')
+    // A later put without ttlMs drops the earlier expiry.
+    await store.put('b', 'newer')
+    expect(expiries.has('b')).toBe(false)
+    expect(await store.get('b')).toBe('newer')
   })
 
   test('upstash passes px to set', async () => {
