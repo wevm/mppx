@@ -3193,16 +3193,6 @@ function composeHandlers(
     throw new TypeError(
       'A composed route cannot pair offers with the same payment terms where only one has an identity payment check.',
     )
-  // Composed x402 offers share one PAYMENT-REQUIRED header, whose single `extensions.mppx` carries
-  // the body digest, so they must all bind the body or none of them.
-  const transportDigests = new Set(
-    handlers
-      .flatMap((handler) => getConfiguredOffers(handler as ConfiguredHandler))
-      .filter((offer) => offer._transport.matchCredential !== undefined)
-      .map((offer) => offer._digest === true),
-  )
-  if (transportDigests.size > 1)
-    throw new TypeError('x402 offers in a composed route must use the same `digest` setting.')
 
   const offerSelector = selectOffers
   const offerEntries = handlers.map((handler) => {
@@ -3804,17 +3794,36 @@ type ChallengeHeaderMerge = {
 
 function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly string[] {
   if (values.length === 0) return []
-  const [first, ...rest] = values.map((value) => x402_Header.decodePaymentRequired(value))
+  const [first, ...others] = values.map((value) => x402_Header.decodePaymentRequired(value))
   if (!first) throw new Error('Expected at least one x402 payment-required header.')
-  const incompatible = rest.some(
+  const compatible = (value: x402_Types.PaymentRequired) =>
+    isDeepStrictEqual(value.resource, first.resource) &&
+    isDeepStrictEqual(
+      withoutSiwx(value.extensions as Record<string, unknown> | undefined),
+      withoutSiwx(first.extensions as Record<string, unknown> | undefined),
+    )
+  const advertised = [first, ...others.filter(compatible)].flatMap((value) => value.accepts)
+  // A header whose requirements are all advertised already loses nothing when left out, such as a
+  // same-terms twin that differs only in its route binding.
+  const rest = others.filter(
     (value) =>
-      !isDeepStrictEqual(value.resource, first.resource) ||
-      !isDeepStrictEqual(
-        withoutSiwx(value.extensions as Record<string, unknown> | undefined),
-        withoutSiwx(first.extensions as Record<string, unknown> | undefined),
+      compatible(value) ||
+      !value.accepts.every((accepted) =>
+        advertised.some((other) => isDeepStrictEqual(other, accepted)),
       ),
   )
-  if (incompatible)
+  const incompatible = rest.filter((value) => !compatible(value))
+  // One header carries one `extensions.mppx`, so it cannot advertise offers that bind the request
+  // body together with offers that do not.
+  if (
+    incompatible.some(
+      (value) => (bodyDigestOf(value) === undefined) !== (bodyDigestOf(first) === undefined),
+    )
+  )
+    throw new TypeError(
+      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    )
+  if (incompatible.length > 0)
     return [
       x402_Header.encodePaymentRequired({
         ...first,
@@ -3855,6 +3864,12 @@ function mergeSiwx(
     for (const chain of extension.supportedChains)
       chains.set(`${chain.chainId}:${chain.type}`, chain)
   return { ...first, supportedChains: [...chains.values()] }
+}
+
+/** The body digest an x402 header's route binding (`extensions.mppx`) carries, if any. */
+function bodyDigestOf(value: x402_Types.PaymentRequired): unknown {
+  const binding = value.extensions?.mppx as { info?: { digest?: unknown } } | undefined
+  return binding?.info?.digest
 }
 
 function withoutSiwx(extensions: Record<string, unknown> | undefined) {
