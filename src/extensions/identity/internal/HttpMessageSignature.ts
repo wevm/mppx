@@ -1,3 +1,4 @@
+import { Base64 } from 'ox'
 import {
   isInnerList,
   parseDictionary,
@@ -8,7 +9,9 @@ import {
 } from 'structured-headers'
 import type { BareItem, Dictionary, InnerList, Item } from 'structured-headers'
 
+import { constantTimeEqual } from '../../../internal/constantTimeEqual.js'
 import type { MaybePromise } from '../../../internal/types.js'
+import * as RequestBody from '../../../server/internal/requestBody.js'
 import * as RequestLine from '../../../server/internal/requestLine.js'
 import * as Store from '../../../Store.js'
 import { Algorithms, Headers as SignatureHeaders } from '../Constants.js'
@@ -22,6 +25,8 @@ export const Constants = {
   components: {
     /** The target host and non-default port. */
     authority: '@authority',
+    /** The RFC 9530 `Content-Digest` request header, checked against the body. */
+    contentDigest: 'content-digest',
     /**
      * The case-sensitive HTTP request method. Verified as received where a Node adapter
      * (`Mppx.toNodeListener`, Express) passes it on; elsewhere as Fetch reports it, which
@@ -187,6 +192,8 @@ export async function verify(
   options: {
     keyResolver: KeyResolver
     maxAge: number
+    /** Seconds a signer's clock may differ from this one. @default 0 */
+    clockSkew?: number | undefined
     nonceNamespace: string
     /**
      * Whether a nonce is single-use per key ID (`'key'`) or across every key in the namespace
@@ -196,6 +203,8 @@ export async function verify(
     nonceStore: Store.AtomicStore
     requiredComponents: readonly string[]
     tag: string | readonly string[]
+    /** Rejects a request carrying more than one signature with an expected tag. @default false */
+    unique?: boolean | undefined
     /** Algorithms this profile accepts. @default every algorithm in {@link Algorithms} */
     algorithms?: readonly SignatureAlgorithm[] | undefined
     validate?: ((input: SignatureInput, request: Request) => string | undefined) | undefined
@@ -208,7 +217,7 @@ export async function verify(
       | undefined
   },
 ): Promise<VerificationResult> {
-  const parsed = parse(request, options.tag)
+  const parsed = parse(request, options.tag, options.unique ?? false)
   if (!parsed) return { status: 'absent' }
   if (parsed.reason) return { status: 'invalid', reason: parsed.reason }
   if (!parsed.input || !parsed.signature)
@@ -222,8 +231,13 @@ export async function verify(
       status: 'invalid',
       reason: 'The signature does not cover the required request components.',
     }
+  const skew = options.clockSkew ?? 0
   const now = Math.floor(Date.now() / 1000)
-  if (input.created > now || input.expires <= now || input.expires - input.created > options.maxAge)
+  if (
+    input.created > now + skew ||
+    input.expires <= now - skew ||
+    input.expires - input.created > options.maxAge
+  )
     return { status: 'invalid', reason: 'The signature is expired or has an invalid lifetime.' }
   if (options.validate) {
     const reason = options.validate(input, request)
@@ -265,21 +279,60 @@ export async function verify(
     valid = false
   }
   if (!valid) return { status: 'invalid', reason: 'The HTTP message signature is invalid.' }
+  const { nonceNamespace: namespace, nonceScope: scope, nonceStore: store } = options
+  let digests: readonly ExpectedDigest[] | undefined
+  if (hasComponent(input.components, Constants.components.contentDigest)) {
+    // A digest is checked only when the whole field is signed: covering one member (`;key=`)
+    // would let an unsigned member stand in for it.
+    if (!coversWholeField(input.components, Constants.components.contentDigest))
+      return {
+        status: 'invalid',
+        reason: 'The signature must cover the whole Content-Digest field.',
+      }
+    const parsedDigests = expectedDigests(request)
+    if (typeof parsedDigests === 'string') return { status: 'invalid', reason: parsedDigests }
+    digests = parsedDigests
+    // A body the server consumed or replaced cannot prove the digest: that is a server
+    // configuration error, so it is not answered as an invalid signature.
+    const unavailable =
+      RequestBody.unavailable(request) ??
+      (request.bodyUsed || request.body?.locked
+        ? 'The request body was already read before mppx.'
+        : undefined)
+    if (unavailable)
+      throw new TypeError(`A signature covering Content-Digest cannot be checked: ${unavailable}`)
+  }
+  // Held for as long as the skewed lifetime check could still accept the signature.
+  const expires = (input.expires + skew) * 1000
+  // With a store that releases owned claims, a digest-bound nonce is claimed before the body is
+  // read, so a spent or concurrently checked signature never buffers or hashes a body, and
+  // released when the body does not match, so a wrong body does not spend the nonce.
+  const owner = digests && canRelease(store) ? crypto.randomUUID() : undefined
+  if (digests && owner === undefined) {
+    // Only an early exit for a nonce already used: the claim below decides, so a failed read
+    // falls through to it.
+    try {
+      if (await isNonceClaimed(store, namespace, scope, input))
+        return { status: 'invalid', reason: 'The signature nonce has already been used.' }
+    } catch {}
+    const reason = await checkContentDigest(request, digests)
+    if (reason) return { status: 'invalid', reason }
+  }
   try {
-    if (
-      !(await claimNonce(
-        options.nonceStore,
-        options.nonceNamespace,
-        options.nonceScope,
-        input,
-        input.expires * 1000,
-      ))
-    )
+    if (!(await claimNonce(store, namespace, scope, input, expires, owner)))
       return { status: 'invalid', reason: 'The signature nonce has already been used.' }
   } catch {
+    if (owner !== undefined) await releaseNonce(store, namespace, scope, input, owner)
     return { status: 'unverified', reason: 'Replay protection is unavailable.' }
   }
-  if (input.expires <= Math.floor(Date.now() / 1000))
+  if (digests && owner !== undefined) {
+    const reason = await checkContentDigest(request, digests)
+    if (reason) {
+      await releaseNonce(store, namespace, scope, input, owner)
+      return { status: 'invalid', reason }
+    }
+  }
+  if (input.expires <= Math.floor(Date.now() / 1000) - skew)
     return { status: 'invalid', reason: 'The signature has expired.' }
   return { status: 'verified', input }
 }
@@ -299,17 +352,76 @@ async function claimNonce(
   scope: 'key' | 'namespace' | undefined,
   input: SignatureInput,
   expires: number,
+  owner?: string | undefined,
 ): Promise<boolean> {
+  for (const key of nonceKeys(namespace, scope, input))
+    if (!(await Store.tryClaim(store, key, expires, owner))) return false
+  return true
+}
+
+/**
+ * Releases a nonce's claims that `owner` holds, leaving any other claim. A release that fails
+ * leaves the nonce spent until it expires, which only refuses the signature.
+ */
+async function releaseNonce(
+  store: Store.AtomicStore,
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+  owner: string,
+): Promise<void> {
+  // Per-key entry first: while the namespace-wide one is held, no other copy can claim it.
+  for (const key of nonceKeys(namespace, scope, input).reverse())
+    await Store.releaseClaim(store, key, owner).catch(() => {})
+}
+
+/**
+ * Whether a store releases owned claims: it has an atomic `releaseClaim`, or claims through
+ * `update` (see {@link Store.tryClaim}).
+ */
+function canRelease(store: Store.AtomicStore): boolean {
+  return typeof store.releaseClaim === 'function' || typeof store.tryClaim !== 'function'
+}
+
+/** The store keys a nonce claims, in the order they are claimed. */
+function nonceKeys(
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+): string[] {
   const perKey = `${namespace}:${input.keyId}:${input.nonce}`
-  if (scope !== 'namespace') return Store.tryClaim(store, perKey, expires)
-  const shared = `${namespace}:${encodeURIComponent(input.nonce)}`
-  if (!(await Store.tryClaim(store, shared, expires))) return false
-  return Store.tryClaim(store, perKey, expires)
+  if (scope !== 'namespace') return [perKey]
+  return [`${namespace}:${encodeURIComponent(input.nonce)}`, perKey]
+}
+
+/**
+ * Whether a nonce is already claimed, read without claiming it. Only an early exit for stores
+ * that cannot release owned claims: the claim in {@link claimNonce} still decides. A store whose
+ * claims `get` cannot read reports `false`.
+ */
+async function isNonceClaimed(
+  store: Store.AtomicStore,
+  namespace: string,
+  scope: 'key' | 'namespace' | undefined,
+  input: SignatureInput,
+): Promise<boolean> {
+  for (const key of nonceKeys(namespace, scope, input)) {
+    const current = (await store.get(key)) as { expires?: unknown; type?: unknown } | null
+    if (current === null) continue
+    // Mirrors Store.tryClaim: an expired replay marker is free; any other value is taken.
+    const expired =
+      current?.type === 'mppx:replay' &&
+      typeof current.expires === 'number' &&
+      current.expires <= Date.now()
+    if (!expired) return true
+  }
+  return false
 }
 
 function parse(
   request: Request,
   expectedTag: string | readonly string[],
+  unique: boolean,
 ): { input?: SignatureInput; reason?: string; signature?: Uint8Array } | undefined {
   const inputHeader = request.headers.get(SignatureHeaders.signatureInput)
   const signatureHeader = request.headers.get(SignatureHeaders.signature)
@@ -327,6 +439,8 @@ function parse(
   if (!haveSameKeys(inputs, signatures))
     return { reason: 'Signature-Input and Signature do not contain the same labels.' }
   const tags = new Set(typeof expectedTag === 'string' ? [expectedTag] : expectedTag)
+  if (unique && [...inputs.values()].filter((entry) => hasExpectedTag(entry, tags)).length > 1)
+    return { reason: 'More than one matching HTTP message signature was provided.' }
   for (const [label, entry] of inputs) {
     if (!hasExpectedTag(entry, tags)) continue
     const input = toSignatureInput(label, entry)
@@ -518,6 +632,11 @@ function hasExpectedTag(entry: unknown, tags: ReadonlySet<string>): boolean {
   return typeof tag === 'string' && tags.has(tag)
 }
 
+/** Whether `id` is covered without parameters, so its whole field value is signed. */
+export function coversWholeField(components: readonly Component[], id: string): boolean {
+  return components.some((component) => component.id === id && !component.parameters?.size)
+}
+
 /**
  * RFC 9421 §2.5: each component is covered at most once, and never `@signature-params`.
  *
@@ -560,6 +679,71 @@ function parseHeaderDictionary(headers: Headers, name: string): Dictionary {
   } catch {
     throw new Error(`HTTP header "${name}" is not a structured dictionary.`)
   }
+}
+
+/** RFC 9530 digest algorithms this verifier checks, by their `Content-Digest` key. */
+const digestAlgorithms = { 'sha-256': 'SHA-256', 'sha-512': 'SHA-512' } as const
+
+/**
+ * Returns a request with an RFC 9530 `sha-256` `Content-Digest` of its body, so a signature can
+ * cover it. A request that already has the header is returned unchanged.
+ */
+export async function withContentDigest(request: Request): Promise<Request> {
+  if (request.headers.has('content-digest')) return request
+  if (request.bodyUsed || request.body?.locked)
+    throw new TypeError('Cannot digest a request whose body has already been read or is locked.')
+  const digest = await crypto.subtle.digest('SHA-256', await request.clone().arrayBuffer())
+  const headers = new Headers(request.headers)
+  headers.set('Content-Digest', `sha-256=:${Base64.fromBytes(new Uint8Array(digest))}:`)
+  return new Request(request, { headers })
+}
+
+/** A supported digest from a `Content-Digest` header, by its Web Crypto algorithm. */
+type ExpectedDigest = { algorithm: string; value: Uint8Array }
+
+/**
+ * Reads the supported digests of a request's `Content-Digest` header, without its body. Returns
+ * the reason the header cannot be checked when it is malformed or has no supported digest.
+ */
+function expectedDigests(request: Request): readonly ExpectedDigest[] | string {
+  let digests: Dictionary
+  try {
+    digests = parseDictionary(request.headers.get('content-digest') ?? '')
+  } catch {
+    return 'The Content-Digest header is malformed.'
+  }
+  const expected: ExpectedDigest[] = []
+  for (const [key, algorithm] of Object.entries(digestAlgorithms)) {
+    const member = digests.get(key)
+    if (!member) continue
+    if (isInnerList(member) || !(member[0] instanceof ArrayBuffer))
+      return 'The Content-Digest header is malformed.'
+    expected.push({ algorithm, value: new Uint8Array(member[0]) })
+  }
+  if (!expected.length) return 'The Content-Digest header has no supported digest.'
+  return expected
+}
+
+/**
+ * Checks a request body against the digests of its covered `Content-Digest`: every supported
+ * digest present must match. Returns the reason it fails, or `undefined`.
+ */
+async function checkContentDigest(
+  request: Request,
+  expected: readonly ExpectedDigest[],
+): Promise<string | undefined> {
+  let body: ArrayBuffer
+  try {
+    body = await request.clone().arrayBuffer()
+  } catch {
+    return 'The request body could not be read to check its Content-Digest.'
+  }
+  for (const { algorithm, value } of expected) {
+    const actual = new Uint8Array(await crypto.subtle.digest(algorithm, body))
+    if (!constantTimeEqual(Base64.fromBytes(actual), Base64.fromBytes(value)))
+      return 'The Content-Digest does not match the request body.'
+  }
+  return undefined
 }
 
 function encode(value: string): Uint8Array {

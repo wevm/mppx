@@ -4,6 +4,7 @@ import { finished } from 'node:stream/promises'
 
 import type { Request as ExpressRequest, Response as ExpressResponse } from 'express'
 
+import * as RequestBody from '../../server/internal/requestBody.js'
 import * as RequestLine from '../../server/internal/requestLine.js'
 import * as NodeListener from '../../server/NodeListener.js'
 import * as NodeRequest from './node.js'
@@ -49,14 +50,32 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
     throw new InvalidRequestTargetError('Unsupported request target protocol')
   url.pathname = target.pathname
   url.search = target.search
+  const body = rawBody(request) ?? request.body
   const converted = NodeRequest.toRequest({
-    body: rawBody(request) ?? request.body,
+    body,
     headers: request.headers,
     method: request.method,
     url: url.href,
   })
+  const reason = unavailableBody(request, body)
+  if (reason) RequestBody.markUnavailable(converted, reason)
   // Signatures over the method and target cover them as received, before Fetch normalized them.
   return RequestLine.attach(converted, { method: request.method, target: request.originalUrl })
+}
+
+/** Why the converted request does not carry the body as the client sent it, if it does not. */
+function unavailableBody(request: ExpressRequest, body: unknown): string | undefined {
+  const framed =
+    Number(request.get('content-length')) > 0 || request.get('transfer-encoding') !== undefined
+  if (request.method === 'GET' || request.method === 'HEAD')
+    return framed ? 'mppx does not read the body of a GET or HEAD request.' : undefined
+  if (body === undefined)
+    return framed
+      ? 'The request body was not read before mppx: keep its raw bytes with express.raw() or a body parser that sets req.rawBody.'
+      : undefined
+  if (!NodeRequest.isBodyInit(body))
+    return 'The request body reached mppx only as a parsed value: keep its raw bytes with express.raw() or a body parser that sets req.rawBody.'
+  return undefined
 }
 
 /**

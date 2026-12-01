@@ -1,6 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http'
 
 import * as Host from './internal/host.js'
+import * as RequestBody from './internal/requestBody.js'
 import * as RequestLine from './internal/requestLine.js'
 import * as NodeListener from './NodeListener.js'
 
@@ -157,6 +158,8 @@ export function fromNodeListener(
     throw error
   }
   if (bodyCompletion) bodyCompletions.set(request, bodyCompletion)
+  if (body && (method === 'GET' || method === 'HEAD'))
+    RequestBody.markUnavailable(request, 'mppx does not read the body of a GET or HEAD request.')
   // Signatures over the method and target cover them as received, before Fetch normalized them.
   if (req.method !== undefined && req.url !== undefined)
     RequestLine.attach(request, { method: req.method, target: req.url })
