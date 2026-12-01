@@ -37,7 +37,7 @@ import * as Attribution from '../Attribution.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
-import { defaultFeeTokens, resolveFeeToken } from '../internal/fee-token.js'
+import { defaultFeeTokens, resolveFeeToken, resolvePayerFeeToken } from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Simulation from '../internal/simulation.js'
@@ -355,19 +355,6 @@ export function charge(parameters: charge.Parameters = {}) {
       }
 
       const calls = machineTokenRoute?.calls ?? [...(swapCalls ?? []), ...transferCalls]
-      const allowedFeeTokens = defaultFeeTokens(chainId)
-      const explicitFeeToken = context?.feeToken ?? parameters.feeToken
-      const feeToken = explicitFeeToken
-        ? explicitFeeToken
-        : machineTokenRoute || isMachineTokenCurrency
-          ? await resolveFeeToken({
-              account: account.address,
-              allowedTokens: allowedFeeTokens,
-              candidateTokens: allowedFeeTokens,
-              client,
-              prioritizeCandidates: true,
-            })
-          : undefined
 
       const mode = (() => {
         const explicitMode = context?.mode ?? parameters.mode
@@ -391,6 +378,31 @@ export function charge(parameters: charge.Parameters = {}) {
         if (supportedModes.includes(preferredMode)) return preferredMode
         if (!supportedModes[0]) throw new Error('Challenge supports no payment mode.')
         return supportedModes[0]
+      })()
+
+      const feeToken = await (async () => {
+        const explicitFeeToken = context?.feeToken ?? parameters.feeToken
+        if (explicitFeeToken) return explicitFeeToken
+        if (machineTokenRoute || isMachineTokenCurrency) {
+          const allowedFeeTokens = defaultFeeTokens(chainId)
+          return resolveFeeToken({
+            account: account.address,
+            allowedTokens: allowedFeeTokens,
+            candidateTokens: allowedFeeTokens,
+            client,
+            prioritizeCandidates: true,
+          })
+        }
+        // The fee payer picks the fee token of a sponsored transaction. A wallet that sends the
+        // calls builds the transaction itself and sets its fee token, knowing the account's
+        // preference and key limits.
+        if (methodDetails?.feePayer === true) return undefined
+        if (mode === 'push' && account.type !== 'local') return undefined
+        // Without one the chain pays fees in the payment currency, which may not pay fees. A failed
+        // lookup leaves the choice to the chain, as before.
+        return resolvePayerFeeToken({ account: account.address, chainId, client, currency }).catch(
+          () => undefined,
+        )
       })()
 
       const validBefore = (() => {

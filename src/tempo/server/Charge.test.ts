@@ -27,7 +27,15 @@ import { Abis, Account, Actions, Addresses, Secp256k1, Tick, Transaction } from 
 import type { token as viem_token } from 'viem/tempo/actions'
 import { beforeAll, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
-import { accounts, asset, chain, client, fundAccount, http } from '~test/tempo/viem.js'
+import {
+  accounts,
+  asset,
+  chain,
+  client,
+  createTokenWithoutFeeLiquidity,
+  fundAccount,
+  http,
+} from '~test/tempo/viem.js'
 
 import * as Store from '../../Store.js'
 import * as Attribution from '../Attribution.js'
@@ -2988,6 +2996,59 @@ describe('tempo', () => {
 
       httpServer.close()
     })
+
+    test.each([
+      { name: 'can', payerHoldsPathUsd: false },
+      { name: 'cannot', payerHoldsPathUsd: true },
+    ] as const)(
+      'behavior: client sets a fee token when the payment currency $name pay fees',
+      async ({ payerHoldsPathUsd }) => {
+        const payer = privateKeyToAccount(generatePrivateKey())
+        const currency = payerHoldsPathUsd
+          ? await createTokenWithoutFeeLiquidity({ to: payer.address })
+          : asset
+        await fundAccount({
+          address: payer.address,
+          token: payerHoldsPathUsd ? Addresses.pathUsd : asset,
+        })
+        const currencyServer = Mppx_server.create({
+          methods: [
+            tempo_server.charge({ account: accounts[0], currency, getClient: () => client }),
+          ],
+          realm,
+          secretKey,
+        })
+        const mppx = Mppx_client.create({
+          polyfill: false,
+          methods: [tempo_client({ account: payer, getClient: () => client })],
+        })
+        const httpServer = await Http.createServer(async (req, res) => {
+          const result = await Mppx_server.toNodeListener(
+            currencyServer.charge({ amount: '1', currency, recipient: accounts[0].address }),
+          )(req, res)
+          if (result.status === 402) return
+          res.end('OK')
+        })
+
+        try {
+          const credential = await mppx.createCredential(await fetch(httpServer.url))
+          const { payload } = Credential.deserialize<{ signature: Hex.Hex; type: 'transaction' }>(
+            credential,
+          )
+          const transaction = TxEnvelopeTempo.deserialize(
+            payload.signature as TxEnvelopeTempo.Serialized,
+          )
+          expect(String(transaction.feeToken).toLowerCase()).toBe(
+            (payerHoldsPathUsd ? Addresses.pathUsd : asset).toLowerCase(),
+          )
+
+          const response = await fetch(httpServer.url, { headers: { Authorization: credential } })
+          expect(response.status).toBe(200)
+        } finally {
+          httpServer.close()
+        }
+      },
+    )
 
     test('behavior: overrides', async () => {
       const overrideRecipient = accounts[2].address

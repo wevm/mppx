@@ -14,7 +14,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { tempoLocalnet } from 'viem/chains'
 import { Abis, Account, Addresses, Secp256k1 } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
-import { afterEach, describe, expect, test, vi } from 'vp/test'
+import { afterEach, describe, expect, test } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
@@ -30,6 +30,20 @@ const recipient = '0x2222222222222222222222222222222222222222'
 const otherCurrency = '0x4444444444444444444444444444444444444444'
 
 type ChargeRequest = ReturnType<typeof Methods.charge.schema.request.parse>
+
+// Picking a payer's fee token reads the chain, which these tests stub; the localnet suites
+// (`fee-token.test.ts`, the server charge tests) cover the real choice.
+const resolvePayerFeeToken = vi.fn(
+  async (_parameters: object): Promise<Address | undefined> => undefined,
+)
+vi.mock('../internal/fee-token.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../internal/fee-token.js')>()),
+  // Called only during a test, after this module has initialized the mock.
+  resolvePayerFeeToken: (parameters: object) => resolvePayerFeeToken(parameters),
+}))
+afterEach(() => {
+  resolvePayerFeeToken.mockReset()
+})
 
 function createChallenge(
   overrides: Partial<Parameters<typeof Methods.charge.schema.request.parse>[0]> = {},
@@ -165,6 +179,128 @@ describe('tempo.charge client', () => {
       vi.doUnmock('viem/actions')
       vi.resetModules()
     }
+  })
+
+  describe('fee token of an unsponsored transaction', () => {
+    const chainId = 42431
+    const payerFeeToken = Addresses.pathUsd
+
+    async function pay(options: {
+      account?: typeof account | Address
+      challenge: Parameters<typeof createChallenge>[0]
+      feeToken?: Address
+    }) {
+      vi.resetModules()
+      const hash = `0x${'ab'.repeat(32)}`
+      const prepareTransactionRequest = vi.fn(async (_client: unknown, parameters: object) => ({
+        ...parameters,
+        gas: 100n,
+      }))
+      const sendCallsSync = vi.fn(async () => ({ receipts: [{ transactionHash: hash }] }))
+      const sendTransactionSync = vi.fn(async () => ({ transactionHash: hash }))
+      const signTransaction = vi.fn(async (_client: unknown, _parameters: object) => '0xdeadbeef')
+      vi.doMock('viem/actions', () => ({
+        prepareTransactionRequest,
+        sendCallsSync,
+        sendTransactionSync,
+        signTransaction,
+        signTypedData: vi.fn(),
+      }))
+      resolvePayerFeeToken.mockResolvedValue(payerFeeToken)
+      try {
+        const { charge: chargeWithMockedActions } = await import('./Charge.js')
+        const payer = options.account ?? account
+        const client = createClient({
+          account: payer,
+          chain: { ...tempoLocalnet, id: chainId },
+          transport: http('http://127.0.0.1'),
+        })
+        await chargeWithMockedActions({
+          account: payer,
+          ...(options.feeToken ? { feeToken: options.feeToken } : {}),
+          getClient: () => client,
+        }).createCredential({
+          challenge: createChallenge({ amount: '1', chainId, ...options.challenge }),
+          context: {},
+        })
+        return {
+          client,
+          prepareTransactionRequest,
+          sendCallsSync,
+          sendTransactionSync,
+          signTransaction,
+        }
+      } finally {
+        vi.doUnmock('viem/actions')
+        vi.resetModules()
+      }
+    }
+
+    test('sets the payer fee token on a pull transaction', async () => {
+      const { client, prepareTransactionRequest, signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(resolvePayerFeeToken).toHaveBeenCalledWith({
+        account: account.address,
+        chainId,
+        client,
+        currency,
+      })
+      expect(prepareTransactionRequest).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: payerFeeToken }),
+      )
+      expect(signTransaction).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: payerFeeToken }),
+      )
+    })
+
+    test('sets the payer fee token on a push transaction it signs', async () => {
+      const { client, sendTransactionSync } = await pay({ challenge: { supportedModes: ['push'] } })
+
+      expect(sendTransactionSync).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: payerFeeToken }),
+      )
+    })
+
+    test('leaves the fee token to a wallet that sends the calls', async () => {
+      const { sendCallsSync } = await pay({
+        account: account.address,
+        challenge: { supportedModes: ['push'] },
+      })
+
+      expect(resolvePayerFeeToken).not.toHaveBeenCalled()
+      expect(sendCallsSync).toHaveBeenCalledOnce()
+      expect(sendCallsSync).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ capabilities: expect.anything() }),
+      )
+    })
+
+    test('leaves the fee token of a sponsored transaction empty', async () => {
+      const { signTransaction } = await pay({
+        challenge: { feePayer: true, supportedModes: ['pull'] },
+      })
+
+      expect(resolvePayerFeeToken).not.toHaveBeenCalled()
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test('prefers the configured fee token', async () => {
+      const { signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+        feeToken: otherCurrency,
+      })
+
+      expect(resolvePayerFeeToken).not.toHaveBeenCalled()
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: otherCurrency }),
+      )
+    })
   })
 
   test('uses client chain ID when the challenge omits chainId', async () => {

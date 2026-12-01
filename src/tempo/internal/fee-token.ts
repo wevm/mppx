@@ -45,6 +45,75 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
 }
 
 /**
+ * Whether `token` can pay Tempo transaction fees: it is one of `feeTokens`, or the fee AMM
+ * holds liquidity to convert it into one of them. A USD stablecoin without that liquidity, such
+ * as OUSD or MACH, cannot pay fees.
+ */
+async function canPayFees(
+  client: Client,
+  token: Address,
+  feeTokens: readonly Address[],
+): Promise<boolean> {
+  if (feeTokens.some((feeToken) => TempoAddress.isEqual(feeToken, token))) return true
+  const pools = await Promise.all(
+    feeTokens.map((validatorToken) =>
+      Actions.amm
+        .getPool(client as never, { userToken: token, validatorToken })
+        .catch(() => undefined),
+    ),
+  )
+  return pools.some((pool) => pool !== undefined && pool.reserveValidatorToken > 0n)
+}
+
+/**
+ * Resolves the fee token for a transaction whose payer pays its own fees, which the Tempo charge
+ * spec requires it to set.
+ *
+ * Follows the chain's own order (the payer's fee-token preference, then the payment currency),
+ * then the stablecoins mppx supports for fees, and returns the first the payer holds that can pay
+ * fees. A fee token configured on the client's chain wins. Returns `undefined` when none
+ * qualifies, leaving the choice to the chain as before.
+ */
+export async function resolvePayerFeeToken(parameters: {
+  account: Address
+  chainId: number | undefined
+  client: Client
+  currency: Address
+}): Promise<Address | undefined> {
+  const { account, chainId, client, currency } = parameters
+  const chainFeeToken = (client.chain as { feeToken?: Address | bigint | undefined } | undefined)
+    ?.feeToken
+  if (chainFeeToken) return TokenId.toAddress(chainFeeToken)
+
+  const feeTokens = defaultFeeTokens(chainId)
+  const candidates: Address[] = []
+  pushUnique(candidates, currency)
+  for (const token of feeTokens) pushUnique(candidates, token)
+  const isUsable = async (token: Address) => {
+    const [funded, payable] = await Promise.all([
+      hasBalance(client, account, token),
+      canPayFees(client, token, feeTokens),
+    ])
+    return funded && payable
+  }
+
+  // Read the payer's preference alongside the candidates, so the common case costs one round
+  // trip. A read that fails counts as false, so the payment goes on without a fee token.
+  const [userToken, usable] = await Promise.all([
+    Actions.fee
+      .getUserToken(client as never, { account })
+      .then((token) => token?.address as Address | undefined)
+      .catch(() => undefined),
+    Promise.all(candidates.map(isUsable)),
+  ])
+  if (userToken) {
+    const index = candidates.findIndex((token) => TempoAddress.isEqual(token, userToken))
+    if (index === -1 ? await isUsable(userToken) : usable[index]) return userToken
+  }
+  return candidates[usable.indexOf(true)]
+}
+
+/**
  * Resolves a funded fee token from account, chain, and caller-supplied preferences.
  *
  * `prioritizeCandidates` checks candidate tokens before account and chain
