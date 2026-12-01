@@ -860,8 +860,11 @@ function paymentChunks(value: string): string[] {
 /**
  * Verifies that a challenge ID matches the expected HMAC for the given parameters.
  *
+ * Pass several secret keys to keep verifying Challenges issued under a previous key while
+ * rotating it: the Challenge is valid when its ID matches the HMAC under any of them.
+ *
  * @param challenge - The challenge to verify.
- * @param options - Options including the secret key.
+ * @param options - Options including the secret key or keys.
  * @returns True if the challenge ID is valid, false otherwise.
  *
  * @example
@@ -872,21 +875,28 @@ function paymentChunks(value: string): string[] {
  * ```
  */
 export function verify(challenge: Challenge, options: verify.Options): boolean {
-  let expectedId: string
+  // Every issued ID has the same length, so any other ID can't match and costs no further work.
+  if (challenge.id.length !== idLength) return false
+  const secretKeys = typeof options.secretKey === 'string' ? [options.secretKey] : options.secretKey
+  if (secretKeys.length === 0) return false
+  let input: Uint8Array
   try {
-    expectedId = computeId(challenge, options)
+    input = Bytes.fromString(idBindingInput(challenge))
   } catch (error) {
     // A challenge that selects an unsupported credential header was never issued by this server.
     if (error instanceof UnsupportedCredentialHeaderError) return false
     throw error
   }
-  return constantTimeEqual(challenge.id, expectedId)
+  // Build the binding input once and only recompute the HMAC for each key.
+  for (const secretKey of secretKeys)
+    if (constantTimeEqual(challenge.id, hmacId(input, secretKey))) return true
+  return false
 }
 
 export declare namespace verify {
   type Options = {
-    /** Secret key for HMAC-bound challenge ID verification. */
-    secretKey: string
+    /** Secret key for HMAC-bound challenge ID verification, or several keys during a rotation. */
+    secretKey: string | readonly string[]
   }
 }
 
@@ -988,10 +998,14 @@ function computeId(challenge: Omit<Challenge, 'id'>, options: { secretKey: strin
   // use an empty string when absent so the slot count is stable — this avoids
   // ambiguity between e.g. (expires set, no digest) vs (no expires, digest set)
   // and means adding a new optional field changes all HMACs exactly once.
-  const input = idBindingInput(challenge)
+  return hmacId(Bytes.fromString(idBindingInput(challenge)), options.secretKey)
+}
 
-  const key = Bytes.fromString(options.secretKey)
-  const data = Bytes.fromString(input)
-  const mac = Hash.hmac256(key, data, { as: 'Bytes' })
+/** Length of a challenge ID: an unpadded base64url HMAC-SHA256. */
+const idLength = 43
+
+/** HMAC-SHA256 of a challenge's binding input under one secret key, as unpadded base64url. */
+function hmacId(input: Uint8Array, secretKey: string): string {
+  const mac = Hash.hmac256(Bytes.fromString(secretKey), input, { as: 'Bytes' })
   return Base64.fromBytes(mac, { url: true, pad: false })
 }

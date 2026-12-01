@@ -566,9 +566,14 @@ export function create<
     requiresAuth,
     realm = Env.get('realm'),
     selectOffers,
-    secretKey = Env.get('secretKey'),
+    secretKey: secretKeyOption = Env.get('secretKey'),
     transport = Transport.http({ requiresAuth }) as transport,
   } = config
+  // Challenges are issued with the first key and verified against every key, so a rotated key
+  // keeps unexpired Challenges valid.
+  const secretKeys =
+    typeof secretKeyOption === 'string' ? [secretKeyOption] : [...(secretKeyOption ?? [])]
+  const secretKey = secretKeys[0]
   const credentialHeader = requiresAuth ? Constants.Headers.paymentAuthorization : undefined
   if ('attestation' in config)
     throw new TypeError(
@@ -585,7 +590,7 @@ export function create<
       'Missing secret key. Set the MPP_SECRET_KEY environment variable or pass `secretKey` to Mppx.create().',
     )
   }
-  SecretKey.assert(secretKey)
+  for (const key of secretKeys) SecretKey.assert(key)
   const methods = config.methods.flat() as unknown as FlattenMethods<methods>
   // Fail at startup rather than on every 402: a challenge can't carry these values. MCP
   // transports return the Challenge as JSON, so only a header-emitting transport needs the realm check.
@@ -641,6 +646,7 @@ export function create<
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
       secretKey,
+      secretKeys,
       stableBinding: mi.stableBinding as never,
       transport: (mi.transport ?? transport) as never,
       validate: mi.validate as never,
@@ -774,7 +780,7 @@ export function create<
       )
     }
 
-    if (!Challenge.verify(credential.challenge, { secretKey: secretKey! })) {
+    if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
       await fail(
         new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -1129,8 +1135,16 @@ export declare namespace create {
     requiresAuth?: transport extends Transport.Http ? boolean | undefined : never
     /** Server realm (e.g., hostname). Resolution order: explicit value > env vars (`MPP_REALM`, `FLY_APP_NAME`, `VERCEL_URL`, etc.) > request URL hostname > `"MPP Payment"`. */
     realm?: string | undefined
-    /** Secret key for HMAC-bound challenge IDs for stateless verification. Must be at least 32 bytes. Auto-detected from `MPP_SECRET_KEY` environment variable. */
-    secretKey?: string | undefined
+    /**
+     * Secret key for HMAC-bound challenge IDs for stateless verification. Must be at least 32 bytes. Auto-detected from `MPP_SECRET_KEY` environment variable.
+     *
+     * To rotate the key, pass an array with the new key first and the previous keys after it:
+     * Challenges are issued with the first key and verified against every key, so Challenges
+     * issued before the rotation stay valid until they expire.
+     *
+     * @example [newSecretKey, previousSecretKey]
+     */
+    secretKey?: string | readonly string[] | undefined
     /** Selects a subset of composed HTTP offers before challenges are issued. Authenticated Payment credentials bypass this hook; native transport credentials must remain eligible. */
     selectOffers?: transport extends Transport.Http
       ? SelectOffers<FlattenMethods<methods>> | undefined
@@ -1161,6 +1175,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     rebuildChallengeOnFailure,
     respond,
     secretKey,
+    secretKeys,
     broadcast,
     stableBinding,
     transport,
@@ -1323,6 +1338,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           options: { ...defaults, ...rest },
           realm: realm ?? new URL(input.url).hostname ?? 'MPP Payment',
           secretKey,
+          secretKeys,
         } as never)
         if (response) {
           if (response.status === 402) return { challenge: response, status: 402 }
@@ -1624,7 +1640,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // This is the authoritative binding per §5.1.2.1.1 of the spec
       // (https://paymentauth.org/draft-httpauth-payment-00.html#section-5.1.2.1.1).
       // No database lookup is needed; the HMAC is stateless verification.
-      if (!Challenge.verify(credential.challenge, { secretKey })) {
+      if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
           reason: 'challenge was not issued by this server',
@@ -2037,6 +2053,7 @@ declare namespace createMethodFn {
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>
     secretKey: string
+    secretKeys: readonly string[]
     stableBinding?: Method.StableBindingFn<method>
     transport: transport
     validate?: Method.ValidateFn<method>

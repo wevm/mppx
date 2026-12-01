@@ -360,7 +360,10 @@ export type PreflightFn<method extends Method> = (parameters: {
   input: globalThis.Request
   options: z.input<method['schema']['request']>
   realm: string
+  /** Secret key that issues Challenges. */
   secretKey: string
+  /** Every configured secret key, issuing key first: verify Challenges against all of them. */
+  secretKeys: readonly string[]
 }) => MaybePromise<globalThis.Response | undefined>
 
 /**
