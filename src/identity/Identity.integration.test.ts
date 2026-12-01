@@ -306,6 +306,14 @@ test('payment check: a failed check rejects with its fixed status and no fresh 4
 
     const sanctioned = await send(`${challenge.id}:sanctioned`)
     expect(sanctioned.status).toBe(403)
+    expect(sanctioned.headers.get('Content-Type')).toBe('application/problem+json')
+    expect(sanctioned.headers.has(MppConstants.Headers.wwwAuthenticate)).toBe(false)
+    expect(await sanctioned.json()).toEqual({
+      type: 'https://paymentauth.org/problems/access-denied',
+      title: 'Access Denied',
+      status: 403,
+      detail: 'Sanctioned subject. No payment was settled.',
+    })
     expect(settlements).toBe(before)
   } finally {
     seen.server.close()

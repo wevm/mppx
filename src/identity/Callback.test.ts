@@ -79,7 +79,13 @@ test("gates a paid route on the server's own identity lookup", async () => {
 
   const rejected = await fetch(server.url, { headers: { 'X-Api-Key': 'wrong' } })
   expect(rejected.status).toBe(403)
-  expect(await rejected.text()).toBe('Unknown API key.')
+  expect(rejected.headers.get('Content-Type')).toBe('application/problem+json')
+  expect(await rejected.json()).toEqual({
+    type: 'https://paymentauth.org/problems/access-denied',
+    title: 'Access Denied',
+    status: 403,
+    detail: 'Unknown API key. No payment was settled.',
+  })
 
   // Identity passes, so the route asks for payment.
   const verified = await fetch(server.url, { headers: { 'X-Api-Key': 'key-1' } })
