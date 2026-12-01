@@ -635,6 +635,7 @@ export function create<
       realm,
       events: serverEvents as never,
       preflight: mi.preflight as never,
+      rebuildChallengeOnFailure: mi.rebuildChallengeOnFailure,
       request: mi.request as never,
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
@@ -1156,6 +1157,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     method,
     preflight,
     realm,
+    rebuildChallengeOnFailure,
     respond,
     secretKey,
     broadcast,
@@ -1874,18 +1876,45 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           console.error('mppx: internal verification error', e)
         const error =
           e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
+        // Verify can retire what the request hook offered (a single-use recipient, a quote), so a
+        // method that opts in rebuilds the retry Challenge without the Credential, as a fresh 402
+        // would. Others reuse the original: their hooks can have side effects (minting keys).
+        // A rebuild that fails or outlasts `retryChallengeTimeoutMs` falls back to the original.
+        const retry =
+          rebuildChallengeOnFailure && parameters.request
+            ? await withRetryChallengeTimeout(
+                resolveRouteChallenge({
+                  capturedRequest,
+                  challengeNonce,
+                  credential: null,
+                  defaults,
+                  description,
+                  digest: bodyDigest,
+                  expires,
+                  header: credentialHeader,
+                  meta: challengeMeta,
+                  method,
+                  realm,
+                  request: parameters.request,
+                  routeRequest: rest,
+                  secretKey,
+                }),
+              )
+            : undefined
+        const retryChallenge = retry?.challenge ?? challenge
+        const retryRequest = retry?.parsedRequest ?? parsedRequest
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge: challenge,
+          retryChallenge,
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge,
+          challenge: retryChallenge,
           credential: parsedCredential,
-          request: parsedRequest,
+          request: retryRequest,
           error,
         })
         return { challenge: response, status: 402 }
@@ -2002,6 +2031,7 @@ declare namespace createMethodFn {
     events: ServerEventDispatcher<readonly [method], transport>
     preflight?: Method.PreflightFn<method>
     realm: string | undefined
+    rebuildChallengeOnFailure?: boolean | undefined
     request?: Method.RequestFn<method>
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>
@@ -2452,6 +2482,30 @@ function resolveRealmFromCapturedRequest(capturedRequest: Method.CapturedRequest
     `Could not auto-detect realm from request. Falling back to "${defaultRealm}". Set \`realm\` in Mppx.create() or the MPP_REALM env var.`,
   )
   return defaultRealm
+}
+
+/**
+ * Longest wait, in milliseconds, for a `rebuildChallengeOnFailure` rebuild of the retry Challenge.
+ * The failed-verify `402` and `payment.failed` wait on it, so a `request` hook that stays
+ * pending can delay them by at most this long before the original Challenge is used.
+ */
+const retryChallengeTimeoutMs = 2_000
+
+/** Resolves a retry Challenge rebuild, or `undefined` when it rejects or outlasts the bound. */
+async function withRetryChallengeTimeout<value>(
+  promise: Promise<value>,
+): Promise<value | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => resolve(undefined), retryChallengeTimeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 async function resolveRouteChallenge(parameters: {
