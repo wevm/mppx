@@ -142,7 +142,8 @@ export function from<
  * HTTP transport for server-side payment handling.
  *
  * - Reads credentials from the configured payment credential header
- * - Issues challenges via `WWW-Authenticate` header with 402 status
+ * - Issues challenges via `WWW-Authenticate` header with 402 status, with `Retry-After` when the
+ *   error sets `retryAfter`
  * - Attaches receipts via `Payment-Receipt` header
  */
 export function http(options: http.Options = {}): Http {
@@ -169,17 +170,7 @@ export function http(options: http.Options = {}): Http {
       const header = request.headers.get(credentialHeader)
       if (header && header.length > maxCredentialHeaderLength)
         throw new Credential.InvalidCredentialEncodingError()
-      const count = [Constants.Headers.authorization, Constants.Headers.paymentAuthorization]
-        .map((name) => request.headers.get(name))
-        .reduce(
-          (total, value) =>
-            total +
-            (value && value.length <= maxCredentialHeaderLength
-              ? countPaymentCredentials(value)
-              : 0),
-          0,
-        )
-      if (count > 1) throw new Errors.MultipleCredentialsError()
+      if (paymentCredentialCount(request.headers) > 1) throw new Errors.MultipleCredentialsError()
       if (!header) return null
       const payment = Credential.extractPaymentScheme(header)
       if (!payment) return null
@@ -214,6 +205,8 @@ export function http(options: http.Options = {}): Http {
         [Constants.Headers.wwwAuthenticate]: Challenge.serialize(challenge),
         'Cache-Control': 'no-store',
       }
+      // Tells the client when it may retry a temporary failure (core spec, Retry Behavior).
+      if (error?.retryAfter !== undefined) headers['Retry-After'] = String(error.retryAfter)
 
       const body = await (async () => {
         if (options.html && input.headers.get('Accept')?.includes('text/html')) {
@@ -274,6 +267,21 @@ export declare namespace http {
 
 /** Longest credential field value accepted (65536 octets); longer ones are malformed credentials. */
 const maxCredentialHeaderLength = 64 * 1024
+
+/**
+ * @internal Counts the Payment credentials across `Authorization` and `Payment-Authorization`,
+ * as {@link http} does before it reads one. Fields over 64 KiB count as none.
+ */
+export function paymentCredentialCount(headers: Headers): number {
+  return [Constants.Headers.authorization, Constants.Headers.paymentAuthorization]
+    .map((name) => headers.get(name))
+    .reduce(
+      (total, value) =>
+        total +
+        (value && value.length <= maxCredentialHeaderLength ? countPaymentCredentials(value) : 0),
+      0,
+    )
+}
 
 /**
  * Counts the Payment credentials (`Payment <token>`) in a comma-joined credential field value.

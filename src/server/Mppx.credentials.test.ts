@@ -1,3 +1,5 @@
+import * as http from 'node:http'
+
 import { BodyDigest, Challenge, Constants, Credential, Errors, Method, z } from 'mppx'
 import { Mppx as Mppx_client } from 'mppx/client'
 import { Mppx } from 'mppx/server'
@@ -61,6 +63,44 @@ test('more than one Payment credential gets 400 bad-request without a challenge'
     )
   }
   expect(verify).not.toHaveBeenCalled()
+})
+
+test('Mppx.toNodeListener answers repeated Authorization field lines with 400', async () => {
+  const { mppx, verify } = setup()
+  const listener = Mppx.toNodeListener(mppx.charge(options))
+  const server = await Http.createServer(async (req, res) => {
+    const result = await listener(req, res)
+    if (result.status === 402) return
+    res.end('OK')
+  })
+  try {
+    const challenge = await mppx.challenge.mock.charge(options)
+    const { hostname, port } = new URL(server.url)
+    // Fetch joins repeated lines into one value; Node sends each line as written.
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      http
+        .request(
+          {
+            headers: [
+              ['Authorization', authorization(challenge)],
+              ['Authorization', authorization(challenge)],
+            ].flat(),
+            hostname,
+            port,
+          },
+          (res) => {
+            res.resume()
+            resolve(res.statusCode)
+          },
+        )
+        .on('error', reject)
+        .end()
+    })
+    expect(status).toBe(400)
+    expect(verify).not.toHaveBeenCalled()
+  } finally {
+    server.close()
+  }
 })
 
 test('a credential in the field the challenge did not select is ignored', async () => {
