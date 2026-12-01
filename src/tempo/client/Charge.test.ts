@@ -243,10 +243,10 @@ describe('tempo.charge client', () => {
 
       expect(resolvePayerFeeToken).toHaveBeenCalledWith({
         account: account.address,
-        amount: 1_000_000n,
         chainId,
         client,
         currency,
+        debits: [{ amount: 1_000_000n, token: currency }],
       })
       expect(prepareTransactionRequest).toHaveBeenCalledWith(
         client,

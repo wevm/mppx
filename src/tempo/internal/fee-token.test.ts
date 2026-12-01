@@ -258,13 +258,31 @@ describe.runIf(isLocalnet)('resolvePayerFeeToken', () => {
 
     const feeToken = await resolvePayerFeeToken({
       account: account.address,
-      amount,
       chainId: chain.id,
       client,
       currency: asset,
+      debits: [{ amount, token: asset }],
     })
 
     expectAddress(feeToken, Addresses.pathUsd)
+  })
+
+  test('skips a token whose balance goes to a swap the transaction makes', async () => {
+    const account = testAccount()
+    const client = clientFor(account)
+    const currency = await createTokenWithoutFeeLiquidity({ to: account.address })
+    const balance = 1_000_000n
+    await transfer({ amount: balance, to: account.address, token: Addresses.pathUsd })
+
+    const feeToken = await resolvePayerFeeToken({
+      account: account.address,
+      chainId: chain.id,
+      client,
+      currency,
+      debits: [{ amount: balance, token: Addresses.pathUsd }],
+    })
+
+    expect(feeToken).toBeUndefined()
   })
 
   test('skips a token whose fee pool holds less than the fee', async () => {
@@ -330,6 +348,42 @@ describe.runIf(isLocalnet)('resolvePayerFeeToken', () => {
       chainId: chain.id,
       client,
       currency: asset,
+    })
+
+    expect(feeToken).toBeUndefined()
+  })
+
+  test('leaves the fee token to the chain when the preferred token balance cannot be read', async () => {
+    const account = testAccount()
+    await fundAccount({ address: account.address, token: asset })
+    await fundAccount({ address: account.address, token: Addresses.pathUsd })
+    await Actions.fee.setUserTokenSync(clientFor(account), {
+      feeToken: asset,
+      token: asset,
+    } as never)
+    const transport = http()({ chain })
+    const client = createClient({
+      account,
+      chain,
+      transport: custom({
+        async request(request: { method: string; params?: unknown }) {
+          const [call] = (request.params ?? []) as [{ data?: string; to?: string } | undefined]
+          if (
+            request.method === 'eth_call' &&
+            call?.to?.toLowerCase() === asset.toLowerCase() &&
+            call.data?.startsWith('0x70a08231')
+          )
+            throw new Error('balance unavailable')
+          return transport.request(request as never)
+        },
+      }),
+    })
+
+    const feeToken = await resolvePayerFeeToken({
+      account: account.address,
+      chainId: chain.id,
+      client,
+      currency: Addresses.pathUsd,
     })
 
     expect(feeToken).toBeUndefined()

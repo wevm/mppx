@@ -400,13 +400,22 @@ export function charge(parameters: charge.Parameters = {}) {
         if (mode === 'push' && account.type !== 'local') return undefined
         // Without one the chain pays fees in the payment currency, which may not pay fees. A failed
         // lookup leaves the choice to the chain, as before.
-        return resolvePayerFeeToken({
-          account: account.address,
-          amount: BigInt(amount),
-          chainId,
-          client,
-          currency,
-        }).catch(() => undefined)
+        try {
+          // The fee comes on top of what the calls debit: the charge and any swap input.
+          const swapDebit = AutoSwap.getDebit(swapCalls)
+          return await resolvePayerFeeToken({
+            account: account.address,
+            chainId,
+            client,
+            currency,
+            debits: [
+              { amount: BigInt(amount), token: currency },
+              ...(swapDebit ? [swapDebit] : []),
+            ],
+          })
+        } catch {
+          return undefined
+        }
       })()
 
       const validBefore = (() => {

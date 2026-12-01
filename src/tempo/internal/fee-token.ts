@@ -93,20 +93,21 @@ async function canPayFees(
  *
  * Follows the chain's own order (the payer's fee-token preference, then the payment currency),
  * then the stablecoins mppx supports for fees, and returns the first that can pay the fee of a
- * transaction within `gas` ({@link payerFeeGasBudget} by default): the payer holds that fee (on top of `amount` for
- * the payment currency), and the token is a fee token or the fee AMM holds that much liquidity
- * for it. A fee token configured on the client's chain wins. Returns `undefined` when none
- * qualifies or a lookup the choice depends on fails, leaving the choice to the chain as before.
+ * transaction within `gas` ({@link payerFeeGasBudget} by default): the payer holds that fee on top
+ * of what the transaction's calls debit in that token (`debits`), and the token is a fee token or
+ * the fee AMM holds that much liquidity for it. A fee token configured on the client's chain wins.
+ * Returns `undefined` when none qualifies or a lookup the choice depends on fails (the fee
+ * estimate, the payer's preference or its balance), leaving the choice to the chain as before.
  */
 export async function resolvePayerFeeToken(parameters: {
   account: Address
-  amount?: bigint | undefined
   chainId: number | undefined
   client: Client
   currency: Address
+  debits?: readonly { amount: bigint; token: Address }[] | undefined
   gas?: bigint | undefined
 }): Promise<Address | undefined> {
-  const { account, amount = 0n, chainId, client, currency, gas = payerFeeGasBudget } = parameters
+  const { account, chainId, client, currency, debits = [], gas = payerFeeGasBudget } = parameters
   const chainFeeToken = (client.chain as { feeToken?: Address | bigint | undefined } | undefined)
     ?.feeToken
   if (chainFeeToken) return TokenId.toAddress(chainFeeToken)
@@ -116,31 +117,36 @@ export async function resolvePayerFeeToken(parameters: {
   pushUnique(candidates, currency)
   for (const token of feeTokens) pushUnique(candidates, token)
 
-  // Without the fee estimate or the payer's preference, mppx cannot tell which token the chain
-  // would charge or whether a candidate covers the fee, so it leaves the choice to the chain.
-  // Both are read alongside the balances, so the common case costs one round trip.
+  // Without the fee estimate, mppx cannot tell whether a candidate covers the fee. It is read
+  // alongside the balances, so the common case costs one round trip.
   const feePromise = estimateFeesPerGas(client as never).then(({ maxFeePerGas }) =>
     maxFee({ gas, maxFeePerGas }),
   )
+  // Rejects when a read fails, so a caller can tell an unusable token from an unknown one.
   const isUsable = async (token: Address) => {
     const [balance, fee] = await Promise.all([getBalance(client, account, token), feePromise])
-    const required = fee + (TempoAddress.isEqual(token, currency) ? amount : 0n)
-    if (balance < required) return false
+    const debited = debits
+      .filter((debit) => TempoAddress.isEqual(debit.token, token))
+      .reduce((total, debit) => total + debit.amount, 0n)
+    if (balance < fee + debited) return false
     return canPayFees(client, token, feeTokens, fee)
   }
 
   try {
+    // Without the payer's preference, mppx cannot tell which token the chain would charge.
     const [userToken, usable] = await Promise.all([
       Actions.fee
         .getUserToken(client as never, { account })
         .then((token) => token?.address as Address | undefined),
-      Promise.all(candidates.map((token) => isUsable(token).catch(() => false))),
+      Promise.all(candidates.map((token) => isUsable(token).catch(() => undefined))),
       feePromise,
     ])
     if (userToken) {
       const index = candidates.findIndex((token) => TempoAddress.isEqual(token, userToken))
-      if (index === -1 ? await isUsable(userToken).catch(() => false) : usable[index])
-        return userToken
+      const preferred = index === -1 ? await isUsable(userToken) : usable[index]
+      // A preference whose balance could not be read may still pay: leave it to the chain.
+      if (preferred === undefined) return undefined
+      if (preferred) return userToken
     }
     return candidates[usable.indexOf(true)]
   } catch {
