@@ -29,6 +29,7 @@ import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
+import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
 import * as SecretKey from './internal/SecretKey.js'
 import * as NodeListener from './NodeListener.js'
@@ -3808,13 +3809,16 @@ async function selectOfferHandlers(parameters: {
 /** Clones a request for offer hooks, falling back to a bodyless metadata copy. */
 function cloneOfferInput(input: Request): Request {
   try {
-    return input.clone()
+    return RequestLine.copy(input, input.clone())
   } catch {
-    return new globalThis.Request(input.url, {
-      headers: new Headers(input.headers),
-      method: input.method,
-      signal: input.signal,
-    })
+    return RequestLine.copy(
+      input,
+      new globalThis.Request(input.url, {
+        headers: new Headers(input.headers),
+        method: input.method,
+        signal: input.signal,
+      }),
+    )
   }
 }
 
@@ -4002,7 +4006,9 @@ export function toNodeListener(
         ? await new globalThis.Response(incoming.body).arrayBuffer().catch(() => undefined)
         : undefined
       await Request.waitForBody(incoming)
-      result = await handler(body ? new globalThis.Request(incoming, { body }) : incoming)
+      result = await handler(
+        body ? RequestLine.copy(incoming, new globalThis.Request(incoming, { body })) : incoming,
+      )
     } catch (error) {
       if (
         !(error instanceof Request.RequestBodyTooLargeError) &&

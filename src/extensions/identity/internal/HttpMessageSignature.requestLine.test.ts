@@ -1,15 +1,20 @@
 import * as http from 'node:http'
 
+import { serve } from '@hono/node-server'
 import express from 'express'
+import { Hono } from 'hono'
 import { Method, Store, z } from 'mppx'
 import { Mppx as Mppx_express } from 'mppx/express'
 import * as Tap from 'mppx/extensions/identity/tap'
+import { Mppx as Mppx_hono } from 'mppx/hono'
 import { Mppx } from 'mppx/server'
 import { afterEach, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { keyPair } from '~test/Identity.js'
 
+import * as Replay from '../../../proxy/internal/Replay.js'
 import * as RequestLine from '../../../server/internal/requestLine.js'
+import * as ServerRequest from '../../../server/Request.js'
 
 const secretKey = 'test-secret-key-test-secret-key-32'
 const realm = 'example.test'
@@ -110,35 +115,96 @@ function method() {
   )
 }
 
-/** Sends `target` byte for byte: Fetch would percent-encode it first. */
-function send(origin: string, target: string, headers: Record<string, string>) {
+/** Sends `target` byte for byte, with `body` when given: Fetch would percent-encode it first. */
+function send(
+  origin: string,
+  target: string,
+  headers: Record<string, string>,
+  body?: string | undefined,
+) {
   const { host, hostname, port } = new URL(origin)
   return new Promise<number>((resolve, reject) => {
     const request = http.request(
-      { headers: { ...headers, host }, hostname, method: 'GET', path: target, port },
+      {
+        headers: {
+          ...headers,
+          ...(body === undefined
+            ? {}
+            : { 'content-length': String(Buffer.byteLength(body)), 'content-type': 'text/plain' }),
+          host,
+        },
+        hostname,
+        method: body === undefined ? 'GET' : 'POST',
+        path: target,
+        port,
+      },
       (response) => {
         response.resume()
         resolve(response.statusCode!)
       },
     )
     request.on('error', reject)
-    request.end()
+    request.end(body)
   })
 }
 
-/** A signature over the target as sent passes identity (402); one over Fetch's spelling does not. */
-async function expectRawTarget(origin: string, keys: CryptoKeyPair) {
+/**
+ * A signature over the target as sent passes identity (402); one over Fetch's spelling does not.
+ * With `body`, the request is a POST carrying it.
+ */
+async function expectRawTarget(origin: string, keys: CryptoKeyPair, body?: string | undefined) {
   const authority = new URL(origin).host
-  const sign = (query: string) =>
-    signature(keys, { authority, method: 'GET', path: '/resource', query })
-  expect(await send(origin, rawTarget, await sign("?q='a'&b=%2f"))).toBe(402)
-  expect(await send(origin, rawTarget, await sign(normalizedQuery))).toBe(401)
+  const method = body === undefined ? 'GET' : 'POST'
+  const sign = (query: string) => signature(keys, { authority, method, path: '/resource', query })
+  expect(await send(origin, rawTarget, await sign("?q='a'&b=%2f"), body)).toBe(402)
+  expect(await send(origin, rawTarget, await sign(normalizedQuery), body)).toBe(401)
 }
 
-test('Mppx.toNodeListener verifies @query over the target as sent', async () => {
+/** The opposite: behind an adapter that only sees Fetch's Request, its spelling is what verifies. */
+async function expectFetchTarget(origin: string, keys: CryptoKeyPair, body?: string | undefined) {
+  const authority = new URL(origin).host
+  const method = body === undefined ? 'GET' : 'POST'
+  const sign = (query: string) => signature(keys, { authority, method, path: '/resource', query })
+  expect(await send(origin, rawTarget, await sign(normalizedQuery), body)).toBe(402)
+  expect(await send(origin, rawTarget, await sign("?q='a'&b=%2f"), body)).toBe(401)
+}
+
+test('copies a request line onto a rebuilt request', () => {
+  const from = RequestLine.attach(new Request('https://merchant.example/resource'), {
+    method: 'GET',
+    target: rawTarget,
+  })
+  const to = new Request(from)
+  expect(RequestLine.get(to)).toBeUndefined()
+  expect(RequestLine.copy(from, to)).toBe(to)
+  expect(RequestLine.get(to)).toEqual(RequestLine.get(from))
+  // Copying from a request without a line leaves the target's own.
+  expect(RequestLine.get(RequestLine.copy(new Request(to), to))).toEqual(RequestLine.get(from))
+})
+
+test('Replay.withBody keeps the request line', () => {
+  const request = RequestLine.attach(
+    new Request('https://merchant.example/resource', { body: 'payload', method: 'POST' }),
+    { method: 'POST', target: rawTarget },
+  )
+  const replayed = Replay.withBody(request, new TextEncoder().encode('payload'))
+  expect(replayed).not.toBe(request)
+  expect(RequestLine.get(replayed)).toEqual(RequestLine.get(request))
+})
+
+test.each([
+  ['without a body', undefined, false],
+  ['with a body', 'payload', false],
+  ['with a body bound by digest', 'payload', true],
+])('Mppx.toNodeListener verifies @query over the target as sent %s', async (_, body, digest) => {
   const keys = await keyPair()
   const mppx = Mppx.create({ methods: [method()], realm, secretKey })
-  const handler = mppx.charge({ amount: '1', currency: 'USD', identity: [verifier(keys)] })
+  const handler = mppx.charge({
+    amount: '1',
+    currency: 'USD',
+    ...(digest ? { digest: true } : {}),
+    identity: [verifier(keys)],
+  })
   const toListener = (host: string) => Mppx.toNodeListener(handler, { allowedHosts: [host] })
   let listener: ReturnType<typeof toListener> | undefined
   const server = await Http.createServer(async (req, res) => {
@@ -148,10 +214,60 @@ test('Mppx.toNodeListener verifies @query over the target as sent', async () => 
   })
   servers.push(server)
   listener = toListener(new URL(server.url).host)
-  await expectRawTarget(server.url, keys)
+  await expectRawTarget(server.url, keys, body)
 })
 
-test('express verifies @query over the target as sent', async () => {
+test.each([
+  ['without a body', undefined],
+  ['with a body', 'payload'],
+])('Request.toNodeListener verifies @query over the target as sent %s', async (_, body) => {
+  const keys = await keyPair()
+  const mppx = Mppx.create({ methods: [method()], realm, secretKey })
+  const handler = mppx.charge({ amount: '1', currency: 'USD', identity: [verifier(keys)] })
+  let listener: ReturnType<typeof ServerRequest.toNodeListener> | undefined
+  const server = await Http.createServer((req, res) => listener!(req, res))
+  servers.push(server)
+  listener = ServerRequest.toNodeListener(
+    async (request) => {
+      const result = await handler(request)
+      return result.status === 402 ? result.challenge : new Response(null)
+    },
+    { allowedHosts: [new URL(server.url).host] },
+  )
+  await expectRawTarget(server.url, keys, body)
+})
+
+test.each([
+  ['without a body', undefined],
+  ['with a body', 'payload'],
+])('hono verifies @query as Fetch spells it %s', async (_, body) => {
+  const keys = await keyPair()
+  const mppx = Mppx_hono.create({ methods: [method()], realm, secretKey })
+  const app = new Hono()
+  app.on(
+    ['GET', 'POST'],
+    '/resource',
+    mppx.charge({ amount: '1', currency: 'USD', identity: [verifier(keys)] }),
+    (c) => c.body(null),
+  )
+  const server = await new Promise<Http.TestServer>((resolve) => {
+    const listening = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 }, (info) =>
+      resolve(
+        Http.wrapServer(listening as unknown as http.Server, {
+          port: info.port,
+          url: `http://127.0.0.1:${info.port}`,
+        }),
+      ),
+    )
+  })
+  servers.push(server)
+  await expectFetchTarget(server.url, keys, body)
+})
+
+test.each([
+  ['without a body', undefined],
+  ['with a body', 'payload'],
+])('express verifies @query over the target as sent %s', async (_, body) => {
   const keys = await keyPair()
   const app = express()
   const server = await new Promise<Http.TestServer>((resolve) => {
@@ -167,12 +283,13 @@ test('express verifies @query over the target as sent', async () => {
     realm,
     secretKey,
   })
-  app.get(
+  app.all(
     '/resource',
+    express.text(),
     mppx.charge({ amount: '1', currency: 'USD', identity: [verifier(keys)] }),
     (_req, res) => {
       res.end()
     },
   )
-  await expectRawTarget(server.url, keys)
+  await expectRawTarget(server.url, keys, body)
 })

@@ -28,6 +28,16 @@ export function attach(request: Request, line: RequestLine): Request {
   return request
 }
 
+/**
+ * Attaches the request line received for `from` to `to`, a copy of the same request (such as one
+ * rebuilt to replay its buffered body), and returns `to`.
+ */
+export function copy(from: Request, to: Request): Request {
+  const line = requestLines.get(from)
+  if (line) requestLines.set(to, line)
+  return to
+}
+
 /** Returns the received method, path and query (with its `?`, or `?` when absent), if attached. */
 export function get(request: Request): { method: string; path: string; query: string } | undefined {
   const line = requestLines.get(request)
