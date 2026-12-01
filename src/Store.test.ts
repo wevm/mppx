@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { PGlite } from '@electric-sql/pglite'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
+import { type OwnExpiryOptions, ownExpiry } from './internal/expiring.js'
 import * as Store from './Store.js'
 
 const nested = {
@@ -202,6 +203,221 @@ describe.each([
     await store.put('k', 'first')
     await store.put('k', 'second')
     expect(await store.get('k')).toBe('second')
+  })
+
+  describe('put with ttlMs', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    test('reads as missing once the value expires', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const store = create()
+      await store.put('k', nested, { ttlMs: 1_000 })
+      expect(await store.get('k')).toEqual(nested)
+      vi.setSystemTime(Date.now() + 999)
+      expect(await store.get('k')).toEqual(nested)
+      vi.setSystemTime(Date.now() + 1)
+      expect(await store.get('k')).toBeNull()
+    })
+
+    test('a later put without ttlMs replaces the expiry', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const store = create()
+      await store.put('k', 'first', { ttlMs: 1_000 })
+      await store.put('k', 'second')
+      vi.setSystemTime(Date.now() + 60_000)
+      expect(await store.get('k')).toBe('second')
+    })
+
+    test('update sees an expired value as missing and a live one as its value', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const created = create()
+      if (!('update' in created)) return
+      const store = created as Store.AtomicStore
+      await store.put('k', { count: 1 }, { ttlMs: 1_000 })
+      expect(await store.update('k', (current) => ({ op: 'noop', result: current }))).toEqual({
+        count: 1,
+      })
+      vi.setSystemTime(Date.now() + 1_000)
+      const result = await store.update('k', (current) => ({
+        op: 'set',
+        value: { count: 2 },
+        result: current,
+      }))
+      expect(result).toBeNull()
+      vi.setSystemTime(Date.now() + 60_000)
+      expect(await store.get('k')).toEqual({ count: 2 })
+    })
+
+    test('rejects a ttlMs that is not a positive finite number', async () => {
+      const store = create()
+      for (const ttlMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+        await expect(store.put('k', 'value', { ttlMs })).rejects.toThrow('`ttlMs` must be')
+      expect(await store.get('k')).toBeNull()
+    })
+
+    test('a value shaped like an expiring record reads back as written', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const store = create()
+      const expired = { expires: 0, type: 'mppx:expiring', value: 'inner' }
+      const live = { expires: Date.now() + 60_000, type: 'mppx:expiring', value: 'inner' }
+      await store.put('expired', expired)
+      await store.put('live', live)
+      await store.put('ttl', expired, { ttlMs: 1_000 })
+      expect(await store.get('expired')).toEqual(expired)
+      expect(await store.get('live')).toEqual(live)
+      expect(await store.get('ttl')).toEqual(expired)
+      vi.setSystemTime(Date.now() + 1_000)
+      expect(await store.get('ttl')).toBeNull()
+      expect(await store.get('expired')).toEqual(expired)
+    })
+  })
+})
+
+describe.each([
+  { label: 'memory', create: () => Store.memory() },
+  { label: 'cloudflare (update)', create: () => Store.cloudflare(fakeStringKv()) },
+  { label: 'durableObject', create: () => Store.durableObject(fakeDurableObjectNamespace()) },
+  {
+    label: 'durableObject (rpc, native)',
+    create: () =>
+      Store.durableObject(fakeDurableObjectNamespace(), { encoding: 'native', transport: 'rpc' }),
+  },
+  { label: 'postgres', create: () => pgliteStore() },
+  { label: 'sqlite', create: () => Store.sqlite(new DatabaseSync(':memory:')) },
+  {
+    label: 'upstash (update)',
+    create: () => Store.upstash(fakeUnknownKv()),
+  },
+])('$label update of a value shaped like an expiring record', ({ create }) => {
+  test('reads and writes it as written', async () => {
+    const store = create()
+    const value = { expires: 0, type: 'mppx:expiring', value: 'inner' }
+    await store.update('k', () => ({ op: 'set', result: undefined, value }))
+    expect(await store.get('k')).toEqual(value)
+    expect(await store.update('k', (current) => ({ op: 'noop', result: current }))).toEqual(value)
+    await store.put('p', value)
+    expect(await store.update('p', (current) => ({ op: 'noop', result: current }))).toEqual(value)
+  })
+})
+
+describe.each([
+  { label: 'memory', create: () => Store.memory() },
+  { label: 'cloudflare (update)', create: () => Store.cloudflare(fakeStringKv()) },
+  { label: 'durableObject', create: () => Store.durableObject(fakeDurableObjectNamespace()) },
+  {
+    label: 'durableObject (rpc, native)',
+    create: () =>
+      Store.durableObject(fakeDurableObjectNamespace(), { encoding: 'native', transport: 'rpc' }),
+  },
+  { label: 'postgres', create: () => pgliteStore() },
+  { label: 'sqlite', create: () => Store.sqlite(new DatabaseSync(':memory:')) },
+  {
+    label: 'upstash (update)',
+    create: () => Store.upstash(fakeUnknownKv()),
+  },
+])('$label tryClaim after put with ttlMs', ({ create }) => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('claims a key only once its value expired', async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const store = create()
+    await store.put('k', 'value', { ttlMs: 1_000 })
+    expect(await Store.tryClaim(store, 'k', Date.now() + 60_000)).toBe(false)
+    vi.setSystemTime(Date.now() + 1_000)
+    const expires = Date.now() + 60_000
+    expect(await Store.tryClaim(store, 'k', expires)).toBe(true)
+    expect(await store.get('k')).toEqual({ expires, type: 'mppx:replay' })
+  })
+})
+
+describe('put with ttlMs sets the backend expiry', () => {
+  test('cloudflare passes expirationTtl in whole seconds, at least 60', async () => {
+    const kv = fakeStringKv()
+    const put = vi.spyOn(kv, 'put')
+    const store = Store.cloudflare(kv)
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_500 })
+    await store.put('c', 'value', { ttlMs: 90_001 })
+    expect(put.mock.calls.map((call) => call.slice(2))).toEqual([
+      [],
+      [{ expirationTtl: 60 }],
+      [{ expirationTtl: 91 }],
+    ])
+  })
+
+  test('redis sets a value with its expiry in one psetex, and clears it with a plain set', async () => {
+    const kv = fakeStringKv()
+    const expiries = new Map<string, number>()
+    const set = vi.fn(async (key: string, value: string) => {
+      expiries.delete(key)
+      await kv.put(key, value)
+    })
+    const psetex = vi.fn(async (key: string, milliseconds: number, value: string) => {
+      expiries.set(key, milliseconds)
+      await kv.put(key, value)
+    })
+    const store = Store.redis({ get: kv.get, set, del: kv.delete, psetex })
+    await store.put('a', 'value')
+    expect(psetex).not.toHaveBeenCalled()
+    await store.put('b', 'value', { ttlMs: 1_499.5 })
+    // One command: no separate expiry a concurrent write of the key could take on.
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(psetex).toHaveBeenCalledWith('b', 1_500, expect.any(String))
+    expect(await store.get('b')).toBe('value')
+    // A later put without ttlMs drops the earlier expiry.
+    await store.put('b', 'newer')
+    expect(expiries.has('b')).toBe(false)
+    expect(await store.get('b')).toBe('newer')
+  })
+
+  test('upstash passes px to set', async () => {
+    const kv = fakeUnknownKv()
+    const set = vi.spyOn(kv, 'set')
+    const store = Store.upstash(kv)
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_500 })
+    expect(set.mock.calls.map((call) => call.slice(2))).toEqual([[], [{ px: 1_500 }]])
+    expect(await store.get('b')).toBe('value')
+  })
+
+  test('sql writes the expiry to the expires column, so expired rows can be swept', async () => {
+    const database = new DatabaseSync(':memory:')
+    const store = Store.sqlite(database)
+    const now = Date.now()
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_000 })
+    const rows = database.prepare('SELECT key, expires FROM mppx_store ORDER BY key').all() as {
+      key: string
+      expires: number | null
+    }[]
+    expect(rows[0]).toEqual({ key: 'a', expires: null })
+    expect(rows[1]!.expires).toBeGreaterThanOrEqual(now + 1_000)
+    database.prepare('DELETE FROM mppx_store WHERE expires <= ?').run(rows[1]!.expires)
+    expect(await store.get('a')).toBe('value')
+    expect(database.prepare('SELECT key FROM mppx_store').all()).toEqual([{ key: 'a' }])
+  })
+
+  test('sql leaves the expires column empty for a value shaped like an expiring record', async () => {
+    const database = new DatabaseSync(':memory:')
+    const store = Store.sqlite(database)
+    await store.put('a', { expires: 0, type: 'mppx:expiring', value: 'inner' })
+    expect(database.prepare('SELECT expires FROM mppx_store').all()).toEqual([{ expires: null }])
+  })
+
+  test('keyPrefix passes the options on', async () => {
+    const backing = Store.memory()
+    const put = vi.spyOn(backing, 'put')
+    const store = Store.from(backing, { keyPrefix: 'tenant:' })
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_000 })
+    expect(put.mock.calls).toEqual([
+      ['tenant:a', 'value'],
+      ['tenant:b', 'value', { ttlMs: 1_000 }],
+    ])
   })
 })
 
@@ -1355,5 +1571,57 @@ describe('sql compare-and-swap', () => {
       'sqlite',
       async (text, params) => db.prepare(text).all(...(params as never[])) as Store.sql.Row[],
     )
+  })
+})
+
+describe('put with ttlMs from a writer that keeps its own expiry', () => {
+  const record = { expires: 1, type: 'mppx:settled' }
+  const options: OwnExpiryOptions = { [ownExpiry]: true, ttlMs: 90_000 }
+
+  test('cloudflare stores the value as written, with expirationTtl', async () => {
+    const kv = fakeStringKv()
+    const put = vi.spyOn(kv, 'put')
+    await Store.cloudflare(kv).put('k', record, options)
+    expect(put.mock.calls).toEqual([['k', JSON.stringify(record), { expirationTtl: 90 }]])
+  })
+
+  test('redis stores the value as written, with psetex', async () => {
+    const kv = fakeStringKv()
+    const psetex = vi.fn(async (key: string, _milliseconds: number, value: string) => {
+      await kv.put(key, value)
+    })
+    await Store.redis({ get: kv.get, set: kv.put, del: kv.delete, psetex }).put(
+      'k',
+      record,
+      options,
+    )
+    expect(psetex.mock.calls).toEqual([['k', 90_000, JSON.stringify(record)]])
+  })
+
+  test('upstash stores the value as written, with px', async () => {
+    const kv = fakeUnknownKv()
+    const set = vi.spyOn(kv, 'set')
+    await Store.upstash(kv).put('k', record, options)
+    expect(set.mock.calls).toEqual([['k', record, { px: 90_000 }]])
+  })
+
+  test('sql stores the value as written, with its expiry in the expires column', async () => {
+    const database = new DatabaseSync(':memory:')
+    const before = Date.now()
+    await Store.sqlite(database).put('k', record, options)
+    const [row] = database.prepare('SELECT value, expires FROM mppx_store').all() as {
+      expires: number
+      value: string
+    }[]
+    expect(JSON.parse(row!.value)).toEqual(record)
+    expect(row!.expires).toBeGreaterThanOrEqual(before + 90_000)
+  })
+
+  test('durableObject stores the value as written', async () => {
+    const namespace = fakeDurableObjectNamespace()
+    const store = Store.durableObject(namespace, { encoding: 'native', transport: 'rpc' })
+    await store.put('k', record, options)
+    // A reader that predates ttlMs reads the stored value itself.
+    expect(await namespace.get(namespace.idFromName('k')).storeGet('k')).toEqual(record)
   })
 })
