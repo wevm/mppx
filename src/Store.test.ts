@@ -203,6 +203,157 @@ describe.each([
     await store.put('k', 'second')
     expect(await store.get('k')).toBe('second')
   })
+
+  describe('put with ttlMs', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    test('reads as missing once the value expires', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const store = create()
+      await store.put('k', nested, { ttlMs: 1_000 })
+      expect(await store.get('k')).toEqual(nested)
+      vi.setSystemTime(Date.now() + 999)
+      expect(await store.get('k')).toEqual(nested)
+      vi.setSystemTime(Date.now() + 1)
+      expect(await store.get('k')).toBeNull()
+    })
+
+    test('a later put without ttlMs replaces the expiry', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const store = create()
+      await store.put('k', 'first', { ttlMs: 1_000 })
+      await store.put('k', 'second')
+      vi.setSystemTime(Date.now() + 60_000)
+      expect(await store.get('k')).toBe('second')
+    })
+
+    test('update sees an expired value as missing and a live one as its value', async () => {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      const created = create()
+      if (!('update' in created)) return
+      const store = created as Store.AtomicStore
+      await store.put('k', { count: 1 }, { ttlMs: 1_000 })
+      expect(await store.update('k', (current) => ({ op: 'noop', result: current }))).toEqual({
+        count: 1,
+      })
+      vi.setSystemTime(Date.now() + 1_000)
+      const result = await store.update('k', (current) => ({
+        op: 'set',
+        value: { count: 2 },
+        result: current,
+      }))
+      expect(result).toBeNull()
+      vi.setSystemTime(Date.now() + 60_000)
+      expect(await store.get('k')).toEqual({ count: 2 })
+    })
+
+    test('rejects a ttlMs that is not a positive finite number', async () => {
+      const store = create()
+      for (const ttlMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+        await expect(store.put('k', 'value', { ttlMs })).rejects.toThrow('`ttlMs` must be')
+      expect(await store.get('k')).toBeNull()
+    })
+  })
+})
+
+describe.each([
+  { label: 'memory', create: () => Store.memory() },
+  { label: 'cloudflare (update)', create: () => Store.cloudflare(fakeStringKv()) },
+  { label: 'durableObject', create: () => Store.durableObject(fakeDurableObjectNamespace()) },
+  {
+    label: 'durableObject (rpc, native)',
+    create: () =>
+      Store.durableObject(fakeDurableObjectNamespace(), { encoding: 'native', transport: 'rpc' }),
+  },
+  { label: 'postgres', create: () => pgliteStore() },
+  { label: 'sqlite', create: () => Store.sqlite(new DatabaseSync(':memory:')) },
+  {
+    label: 'upstash (update)',
+    create: () => Store.upstash(fakeUnknownKv()),
+  },
+])('$label tryClaim after put with ttlMs', ({ create }) => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('claims a key only once its value expired', async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const store = create()
+    await store.put('k', 'value', { ttlMs: 1_000 })
+    expect(await Store.tryClaim(store, 'k', Date.now() + 60_000)).toBe(false)
+    vi.setSystemTime(Date.now() + 1_000)
+    const expires = Date.now() + 60_000
+    expect(await Store.tryClaim(store, 'k', expires)).toBe(true)
+    expect(await store.get('k')).toEqual({ expires, type: 'mppx:replay' })
+  })
+})
+
+describe('put with ttlMs sets the backend expiry', () => {
+  test('cloudflare passes expirationTtl in whole seconds, at least 60', async () => {
+    const kv = fakeStringKv()
+    const put = vi.spyOn(kv, 'put')
+    const store = Store.cloudflare(kv)
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_500 })
+    await store.put('c', 'value', { ttlMs: 90_001 })
+    expect(put.mock.calls.map((call) => call.slice(2))).toEqual([
+      [],
+      [{ expirationTtl: 60 }],
+      [{ expirationTtl: 91 }],
+    ])
+  })
+
+  test('redis calls pexpire when the client has it', async () => {
+    const kv = fakeStringKv()
+    const pexpire = vi.fn(async () => 1)
+    const store = Store.redis({ get: kv.get, set: kv.put, del: kv.delete, pexpire })
+    await store.put('a', 'value')
+    expect(pexpire).not.toHaveBeenCalled()
+    await store.put('b', 'value', { ttlMs: 1_499.5 })
+    expect(pexpire).toHaveBeenCalledWith('b', 1_500)
+    expect(await store.get('b')).toBe('value')
+  })
+
+  test('upstash passes px to set', async () => {
+    const kv = fakeUnknownKv()
+    const set = vi.spyOn(kv, 'set')
+    const store = Store.upstash(kv)
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_500 })
+    expect(set.mock.calls.map((call) => call.slice(2))).toEqual([[], [{ px: 1_500 }]])
+    expect(await store.get('b')).toBe('value')
+  })
+
+  test('sql writes the expiry to the expires column, so expired rows can be swept', async () => {
+    const database = new DatabaseSync(':memory:')
+    const store = Store.sqlite(database)
+    const now = Date.now()
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_000 })
+    const rows = database.prepare('SELECT key, expires FROM mppx_store ORDER BY key').all() as {
+      key: string
+      expires: number | null
+    }[]
+    expect(rows[0]).toEqual({ key: 'a', expires: null })
+    expect(rows[1]!.expires).toBeGreaterThanOrEqual(now + 1_000)
+    database.prepare('DELETE FROM mppx_store WHERE expires <= ?').run(rows[1]!.expires)
+    expect(await store.get('a')).toBe('value')
+    expect(database.prepare('SELECT key FROM mppx_store').all()).toEqual([{ key: 'a' }])
+  })
+
+  test('keyPrefix passes the options on', async () => {
+    const backing = Store.memory()
+    const put = vi.spyOn(backing, 'put')
+    const store = Store.from(backing, { keyPrefix: 'tenant:' })
+    await store.put('a', 'value')
+    await store.put('b', 'value', { ttlMs: 1_000 })
+    expect(put.mock.calls).toEqual([
+      ['tenant:a', 'value'],
+      ['tenant:b', 'value', { ttlMs: 1_000 }],
+    ])
+  })
 })
 
 describe('keyPrefix', () => {

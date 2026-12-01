@@ -952,6 +952,24 @@ describe('a credential sent again after its payment settled', () => {
     expect(await store.get(key)).toBeNull()
   })
 
+  test('writes the record to expire with its recovery window', async () => {
+    const store = Store.memory()
+    const put = vi.spyOn(store, 'put')
+    const { pay } = await setup({ sponsored: false, store })
+    const before = Date.now()
+    expect((await pay()).status).toBe(200)
+    const after = Date.now()
+    const [key, value, options] = put.mock.calls.find(([key]) =>
+      String(key).startsWith('mppx:charge:settled:'),
+    )!
+    const { expires } = value as { expires: number }
+    expect(options!.ttlMs).toBeGreaterThanOrEqual(expires - after)
+    expect(options!.ttlMs).toBeLessThanOrEqual(expires - before)
+    // The store drops it at its expiry, without a later replay reading it.
+    vi.useFakeTimers({ now: expires, toFake: ['Date'] })
+    expect(await store.get(key)).toBeNull()
+  })
+
   test('does not recover it after the grace window', async () => {
     const { challenge, pay } = await setup({ sponsored: false })
     expect((await pay()).status).toBe(200)

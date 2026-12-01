@@ -113,9 +113,10 @@ export function channels(
 
   const store: Store.AtomicStore = {
     ...base,
-    async put(key, value) {
+    async put(key, value, options) {
       const previous = await base.get(key)
-      await base.put(key, value)
+      if (options === undefined) await base.put(key, value)
+      else await base.put(key, value, options)
       await sync(previous, value)
     },
     async delete(key) {

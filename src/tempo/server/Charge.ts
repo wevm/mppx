@@ -2045,8 +2045,8 @@ async function isOwnBroadcast(
 /**
  * The Receipt of a settled payment, kept through its challenge's expiry plus the longest grace
  * any server grants, so that the same Credential sent again for the same request recovers it once.
- * It is deleted when that replay uses it or when it is read after it expired; a store with no
- * expiry of its own keeps one that is never read again.
+ * It is written with that expiry as its `ttlMs`, so the store reclaims it where it can, and is
+ * deleted when that replay uses it or when it is read after it expired.
  */
 type SettledMarker = {
   challengeId: string
@@ -2110,7 +2110,10 @@ async function saveSettled(
     request: getRequestDigest(capturedRequest),
     type: 'mppx:settled',
   }
-  await store.put(getSettledStoreKey(credential), value).catch(() => {})
+  const ttlMs = value.expires - Date.now()
+  // Past its expiry the record could never be used.
+  if (!(ttlMs > 0)) return
+  await store.put(getSettledStoreKey(credential), value, { ttlMs }).catch(() => {})
 }
 
 /**
