@@ -7,6 +7,7 @@ import * as PaymentReplay from '../internal/PaymentReplay.js'
 import * as Scope from '../server/internal/scope.js'
 import * as Mppx from '../server/Mppx.js'
 import * as Request from '../server/Request.js'
+import * as Transport from '../server/Transport.js'
 import {
   captureRequestBodyProbe,
   isSessionContentRequest,
@@ -208,8 +209,13 @@ export function create(config: create.Config): Proxy {
     let replayBody: Uint8Array | undefined
     let replayKey: string | undefined
     // Identity and session routes retain their normal verification and metered delivery.
+    // A request with more than one Payment credential is a bad request: its handler answers it
+    // with 400, never with the delivery one of those credentials paid for.
     const credential =
-      replay && !fallbackMatch && !requiresFreshVerification(handler, selected?.challenge)
+      replay &&
+      !fallbackMatch &&
+      !requiresFreshVerification(handler, selected?.challenge) &&
+      Transport.paymentCredentialCount(request.headers) <= 1
         ? paymentCredential
         : undefined
     if (replay && credential) {
