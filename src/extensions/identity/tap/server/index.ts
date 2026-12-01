@@ -16,6 +16,13 @@ import type * as Types from '../Types.js'
  * A request carrying more than one TAP signature is rejected, since it is ambiguous which one
  * identifies the agent.
  *
+ * A signature covering `content-digest` is checked against the raw body bytes and `@query`
+ * against the request target, so a framework adapter must hand mppx both as the client sent them:
+ * on Express keep the raw body (`express.raw()` or a body parser's `verify` callback that sets
+ * `req.rawBody`), and on Elysia set the route's `parse: 'none'`. A parsed body serialized again
+ * does not match its digest. Node adapters (`Mppx.toNodeListener`, Express) refuse signed
+ * requests unless `allowedHosts` names the hosts a signature's `@authority` may be.
+ *
  * @example
  * ```ts
  * const tap = Tap.Server.verifier({

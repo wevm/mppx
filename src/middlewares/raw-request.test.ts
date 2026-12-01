@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto'
 
 import { Elysia } from 'elysia'
 import express from 'express'
-import { BodyDigest, Challenge, Credential, Method, z } from 'mppx'
+import { BodyDigest, Challenge, Credential, Method, Store, z } from 'mppx'
 import { Mppx as Mppx_elysia } from 'mppx/elysia'
 import { Mppx as Mppx_express } from 'mppx/express'
+import * as Tap from 'mppx/extensions/identity/tap'
 import type * as Identity from 'mppx/identity'
 import { Mppx } from 'mppx/server'
 import { afterEach, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
+import { keyPair } from '~test/Identity.js'
 
 const secretKey = 'test-secret-key-test-secret-key-32'
 const realm = 'example.test'
@@ -200,4 +202,153 @@ test('Mppx.toNodeListener: the handler gets the raw body and query', async () =>
   })
   servers.push(server)
   await expectSignedFlow(server.url.replace(/\/$/, ''), verify)
+})
+
+/** A TAP prover and verifier that sign and require `@query` and `content-digest`. */
+async function tap() {
+  const keys = await keyPair()
+  const prover = Tap.Client.prover({
+    components: ['@method', '@query', 'content-digest'],
+    intent: Tap.Constants.intents.payment,
+    key: keys,
+    keyId: 'agent',
+    scope: '*',
+  })
+  const verifier = Tap.Server.verifier({
+    keyResolver: () => keys.publicKey,
+    nonceStore: Store.memory(),
+    requiredComponents: { payment: ['@query', 'content-digest'] },
+  })
+  return { prover, verifier }
+}
+
+/** Sends a request TAP-signed over `path` and `body`, with a fresh nonce for each call. */
+async function tapSend(
+  prover: Identity.Prover,
+  origin: string,
+  handle: (input: string, init: RequestInit) => Promise<Response>,
+  options: { authorization?: string; body?: string; target?: string } = {},
+) {
+  const signed = await prover.prove(
+    new Request(`${origin}${path}`, {
+      body,
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    }),
+    { created: Math.floor(Date.now() / 1_000), nonce: crypto.randomUUID() },
+  )
+  const headers = new Headers(signed.headers)
+  if (options.authorization) headers.set('authorization', options.authorization)
+  return handle(`${origin}${options.target ?? path}`, {
+    body: options.body ?? body,
+    headers,
+    method: 'POST',
+  })
+}
+
+/** Runs a TAP-signed 402 then paid flow, and checks the signature binds the query and body. */
+async function expectTapFlow(
+  prover: Identity.Prover,
+  origin: string,
+  verify: ReturnType<typeof vi.fn>,
+  handle: (input: string, init: RequestInit) => Promise<Response> = fetch,
+) {
+  // A query or body other than the one signed does not verify.
+  expect((await tapSend(prover, origin, handle, { target: '/paid?a=%20one&b=2' })).status).toBe(401)
+  expect((await tapSend(prover, origin, handle, { body: '{"prompt":"hello"}' })).status).toBe(401)
+
+  const issued = await tapSend(prover, origin, handle)
+  expect(issued.status).toBe(402)
+  const challenge = Challenge.fromResponse(issued)
+  const authorization = Credential.serialize({ challenge, payload: { token: 'valid' } })
+  const paid = await tapSend(prover, origin, handle, { authorization })
+  expect(paid.status).toBe(200)
+  expect(paid.headers.has('Payment-Receipt')).toBe(true)
+  expect(verify).toHaveBeenCalledTimes(1)
+}
+
+/** An Express app for TAP: it listens first, since signed requests need `allowedHosts`. */
+async function tapExpress(method: ReturnType<typeof methods>['method']) {
+  const app = express()
+  const server = await listen(app)
+  const mppx = Mppx_express.create({
+    allowedHosts: [new URL(server.url).host],
+    methods: [method],
+    realm,
+    secretKey,
+  })
+  return { app, mppx, server }
+}
+
+test('tap: express with a body parser verify callback verifies @query and Content-Digest', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tap()
+  const { app, mppx, server } = await tapExpress(method)
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        ;(req as { rawBody?: Buffer }).rawBody = buf
+      },
+    }),
+  )
+  app.post('/paid', mppx.charge({ ...routeOptions, identity: [verifier] }), (req, res) => {
+    res.json(req.body)
+  })
+  await expectTapFlow(prover, server.url, verify)
+})
+
+test('tap: express.raw() verifies @query and Content-Digest', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tap()
+  const { app, mppx, server } = await tapExpress(method)
+  app.post(
+    '/paid',
+    express.raw({ type: '*/*' }),
+    mppx.charge({ ...routeOptions, identity: [verifier] }),
+    (_req, res) => {
+      res.json({})
+    },
+  )
+  await expectTapFlow(prover, server.url, verify)
+})
+
+test('tap: express refuses a Content-Digest over a parsed body without raw bytes', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tap()
+  const { app, mppx, server } = await tapExpress(method)
+  app.use(express.json())
+  app.post('/paid', mppx.charge({ ...routeOptions, identity: [verifier] }), (_req, res) => {
+    res.json({})
+  })
+  expect((await tapSend(prover, server.url, fetch)).status).toBe(401)
+  expect(verify).not.toHaveBeenCalled()
+})
+
+test("tap: elysia with parse: 'none' verifies @query and Content-Digest", async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tap()
+  const mppx = Mppx_elysia.create({ methods: [method], realm, secretKey })
+  const app = new Elysia().guard(mppx.charge({ ...routeOptions, identity: [verifier] }), (app) =>
+    app.post('/paid', async ({ request }) => JSON.parse(await request.text()), { parse: 'none' }),
+  )
+  await expectTapFlow(prover, 'http://localhost', verify, (input, init) =>
+    app.handle(new Request(input, init)),
+  )
+})
+
+test('tap: Mppx.toNodeListener verifies @query and Content-Digest', async () => {
+  const { method, verify } = methods()
+  const { prover, verifier } = await tap()
+  const mppx = Mppx.create({ methods: [method], realm, secretKey })
+  const handler = mppx.charge({ ...routeOptions, identity: [verifier] })
+  const toListener = (host: string) => Mppx.toNodeListener(handler, { allowedHosts: [host] })
+  let listener: ReturnType<typeof toListener> | undefined
+  const server = await Http.createServer(async (req, res) => {
+    const result = await listener!(req, res)
+    if (result.status === 402) return
+    res.end()
+  })
+  servers.push(server)
+  listener = toListener(new URL(server.url).host)
+  await expectTapFlow(prover, server.url.replace(/\/$/, ''), verify)
 })
