@@ -1,5 +1,5 @@
 import { Method, z } from 'mppx'
-import { Mppx, Store, stripe, tempo, Transport } from 'mppx/server'
+import { Mppx, stripe, tempo, Transport } from 'mppx/server'
 import { assertType, describe, expectTypeOf, test } from 'vp/test'
 
 import type * as Identity from '../identity/Types.js'
@@ -278,25 +278,6 @@ describe('Mppx type tests', () => {
     })
     // @ts-expect-error identity applies to HTTP routes only.
     mcp.charge({ amount: '1', identity: [verifier] })
-  })
-
-  test('accepts idempotency per HTTP route', () => {
-    const mppx = Mppx.create({ methods: [alphaMethod], realm, secretKey })
-    type Options = Parameters<(typeof mppx)['charge']>[0]
-    expectTypeOf<Mppx.IdempotencyOptions | undefined>().toEqualTypeOf<Options['idempotency']>()
-    const terms = { amount: '1', currency: '0x', decimals: 6, recipient: '0x' }
-    expectTypeOf(
-      mppx.charge({ ...terms, idempotency: { store: Store.memory(), ttl: 60_000 } }),
-    ).toBeFunction()
-
-    const mcp = Mppx.create({
-      methods: [alphaMethod],
-      realm,
-      secretKey,
-      transport: Transport.mcp(),
-    })
-    // @ts-expect-error idempotency applies to HTTP routes only.
-    mcp.charge({ ...terms, idempotency: { store: Store.memory() } })
   })
 
   test('keeps method options on multi-method intents with uninferable options', () => {
