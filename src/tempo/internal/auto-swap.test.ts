@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 import { describe, expect, test, vi } from 'vp/test'
 
-import { defaultCurrencies, getDebit, InsufficientFundsError, resolve } from './auto-swap.js'
+import { defaultCurrencies, InsufficientFundsError, resolve } from './auto-swap.js'
 
 describe('defaultCurrencies', () => {
   test('default', () => {
@@ -136,27 +136,6 @@ describe('resolve with fallback: false', () => {
       slippage: 1,
       tokenIn: defaultCurrencies,
     })
-  })
-})
-
-describe('getDebit', () => {
-  test('returns the input token and amount the swap approves', () => {
-    const token = '0x3333333333333333333333333333333333333333' as Address
-    expect(
-      getDebit([
-        {
-          args: ['0x4444444444444444444444444444444444444444', 1_010_000n],
-          functionName: 'approve',
-          to: token,
-        },
-        { functionName: 'buy' },
-      ]),
-    ).toEqual({ amount: 1_010_000n, token })
-  })
-
-  test('returns undefined without a swap', () => {
-    expect(getDebit(undefined)).toBeUndefined()
-    expect(getDebit([{ functionName: 'buy' }])).toBeUndefined()
   })
 })
 

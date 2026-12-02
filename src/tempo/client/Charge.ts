@@ -38,7 +38,7 @@ import * as TempoAccount from '../internal/account.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
-import { defaultFeeTokens, resolveFeeToken, resolvePayerFeeToken } from '../internal/fee-token.js'
+import { defaultFeeTokens, payerFeeToken, resolveFeeToken } from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Simulation from '../internal/simulation.js'
@@ -404,24 +404,8 @@ export function charge(parameters: charge.Parameters = {}) {
         // chain (the payer's preference, then the payment currency), as before. The `feeToken`
         // option sets one the key can spend.
         if (TempoAccount.isAccessKeyAccount(account)) return undefined
-        // Without one the chain pays fees in the payment currency, which may not pay fees. A failed
-        // lookup leaves the choice to the chain, as before.
-        try {
-          // The fee comes on top of what the calls debit: the charge and any swap input.
-          const swapDebit = AutoSwap.getDebit(swapCalls)
-          return await resolvePayerFeeToken({
-            account: account.address,
-            chainId,
-            client,
-            currency,
-            debits: [
-              { amount: BigInt(amount), token: currency },
-              ...(swapDebit ? [swapDebit] : []),
-            ],
-          })
-        } catch {
-          return undefined
-        }
+        // Without one the chain picks the payer's preference, then the payment currency.
+        return payerFeeToken({ chainId, client, currency })
       })()
 
       const validBefore = (() => {

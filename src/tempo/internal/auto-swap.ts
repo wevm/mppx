@@ -118,21 +118,6 @@ export async function findCalls(
   throw new InsufficientFundsError({ currency: tokenOut })
 }
 
-/**
- * Returns the most input token the swap `calls` from {@link findCalls} can debit: the amount they
- * approve the stablecoin DEX to spend. `undefined` when there is no swap.
- */
-export function getDebit(
-  calls: findCalls.ReturnType,
-): { amount: bigint; token: Address } | undefined {
-  const approve = calls?.[0] as
-    | { args?: readonly unknown[]; functionName?: string; to?: Address }
-    | undefined
-  if (approve?.functionName !== 'approve' || !approve.to) return undefined
-  const amount = approve.args?.[1]
-  return typeof amount === 'bigint' ? { amount, token: approve.to } : undefined
-}
-
 export declare namespace findCalls {
   type Parameters = {
     /** Address of the account to check balances for. */

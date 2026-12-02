@@ -100,36 +100,6 @@ export async function fundAccount(parameters: { address: Hex.Hex; token: Hex.Hex
   })
 }
 
-/**
- * Creates a USD stablecoin with no fee AMM liquidity and mints it to `to`. Like OUSD or MACH,
- * it can pay for a charge but not for transaction fees.
- */
-export async function createTokenWithoutFeeLiquidity(parameters: { to: Hex.Hex }) {
-  const { token } = await Actions.token.createSync(client, {
-    account: accounts[0],
-    admin: accounts[0].address,
-    chain,
-    currency: 'USD',
-    name: 'No Fee Liquidity USD',
-    symbol: 'NOFEEUSD',
-  })
-  await Actions.token.grantRolesSync(client, {
-    account: accounts[0],
-    chain,
-    roles: ['issuer'],
-    to: accounts[0].address,
-    token,
-  })
-  await Actions.token.mintSync(client, {
-    account: accounts[0],
-    amount: 10000000000n,
-    chain,
-    to: parameters.to,
-    token,
-  })
-  return token
-}
-
 type FixedArray<
   type,
   count extends number,
