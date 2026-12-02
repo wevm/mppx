@@ -175,6 +175,14 @@ describe('requireHttps', () => {
     ).toBe(200)
   })
 
+  test('McpClient.wrap refuses a client without a transport', async () => {
+    const s = setup()
+    await expect(s.mcp(undefined).callTool({ name: 'paid' })).rejects.toThrow(
+      'requireHttps needs a client with a transport',
+    )
+    expect(s.createCredential).not.toHaveBeenCalled()
+  })
+
   test('refuses a relative URL outside a browser', async () => {
     const s = setup()
     await expect(Fetch.from({ ...s, requireHttps: true })('/paid')).rejects.toThrow(

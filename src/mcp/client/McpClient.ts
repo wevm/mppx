@@ -140,7 +140,7 @@ export declare namespace wrap {
      * Throws instead of paying when the client's transport sends to a plain `http:` or `ws:` URL, as the
      * MCP SDK's Streamable HTTP, SSE and WebSocket transports do for an `http:` or `ws:` endpoint. Loopback hosts
      * (`localhost`, `127.0.0.0/8`, `::1`) and transports without a URL (such as stdio) stay
-     * allowed.
+     * allowed; a client without a `transport` (a `callTool`-only object) is refused.
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined
@@ -366,9 +366,14 @@ function createPaymentAwareCallTool<methods extends Methods>(
 /**
  * The URL the client's transport sends to: the MCP SDK's Streamable HTTP, SSE and WebSocket
  * client transports keep it in `_url`. `undefined` for transports without one, such as stdio.
+ * Throws for a client without a transport, whose endpoint can't be checked.
  */
 function transportUrl(client: unknown): URL | undefined {
   const transport = (client as { transport?: unknown } | undefined)?.transport
+  if (!transport)
+    throw new Error(
+      'McpClient.wrap: requireHttps needs a client with a transport (such as the MCP SDK Client) to check its endpoint.',
+    )
   const url = (transport as { _url?: unknown } | undefined)?._url
   return url instanceof URL ? url : undefined
 }
