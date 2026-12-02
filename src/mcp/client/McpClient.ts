@@ -87,7 +87,7 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
   const target = client as client & { [MPPX_MCP_CLIENT_WRAPPER]?: Client['callTool'] }
   const originalCallTool = target[MPPX_MCP_CLIENT_WRAPPER] ?? target.callTool
   const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config, () =>
-    transportUrl(client),
+    assertSecureTransport(client),
   )
 
   Object.defineProperty(target, MPPX_MCP_CLIENT_WRAPPER, {
@@ -139,8 +139,10 @@ export declare namespace wrap {
     /**
      * Throws instead of paying when the client's transport sends to a plain `http:` or `ws:` URL, as the
      * MCP SDK's Streamable HTTP, SSE and WebSocket transports do for an `http:` or `ws:` endpoint. Loopback hosts
-     * (`localhost`, `127.0.0.0/8`, `::1`) and transports without a URL (such as stdio) stay
-     * allowed; a client without a `transport` (a `callTool`-only object) is refused.
+     * (`localhost`, `127.0.0.0/8`, `::1`) and the stdio and in-memory transports stay allowed.
+     * Also refuses to pay when the client can't see where a Challenge came from: an HTTP transport with
+     * `redirectPolicy: 'follow'` (or from an MCP SDK without redirect policies), any other transport,
+     * and a client without a `transport` (a `callTool`-only object).
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined
@@ -226,7 +228,7 @@ type CallToolCall = {
 function createPaymentAwareCallTool<methods extends Methods>(
   callTool: Client['callTool'],
   config: wrap.Config<methods>,
-  getTransportUrl: () => URL | undefined,
+  assertTransport: () => void,
 ): (params: CallToolParams, call: CallToolCall) => Promise<CallToolResult> {
   const methods = config.methods.flat() as unknown as FlattenMethods<methods>
   const requireHttps = config.requireHttps ?? Https.required()
@@ -242,10 +244,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
     attemptsRemaining = maxPaymentAttempts,
   ): Promise<CallToolResult> => {
     // Refused before a Challenge is selected, so nothing is signed or paid.
-    if (requireHttps) {
-      const url = getTransportUrl()
-      if (url) Https.assertSecureUrl(url)
-    }
+    if (requireHttps) assertTransport()
     const challenges = usableChallenges(paymentRequired.challenges)
     const candidates = AcceptPayment.selectChallengeCandidates(
       challenges,
@@ -364,18 +363,39 @@ function createPaymentAwareCallTool<methods extends Methods>(
 }
 
 /**
- * The URL the client's transport sends to: the MCP SDK's Streamable HTTP, SSE and WebSocket
- * client transports keep it in `_url`. `undefined` for transports without one, such as stdio.
- * Throws for a client without a transport, whose endpoint can't be checked.
+ * Throws unless every message on the client's transport, Challenges included, arrives from an
+ * HTTPS or loopback endpoint. The MCP SDK's transports are recognized by their fields:
+ *
+ * - WebSocket (`_url` is `ws:` or `wss:`): a WebSocket doesn't follow redirects, so `_url` is checked.
+ * - Streamable HTTP and SSE (`_url` is `http:` or `https:`): only with the SDK's default
+ *   `redirectPolicy: 'same-origin'` (`_followRedirects` is `false`), which never leaves `_url`'s
+ *   origin or turns `https:` into `http:`, so `_url` is checked. With `redirectPolicy: 'follow'`,
+ *   or an SDK without redirect policies, a response may come from wherever a redirect led, which
+ *   the client can't see, so it is refused.
+ * - stdio (`_serverParams`) and in-memory (`_otherTransport`) transports stay local.
+ *
+ * Any other transport, and a client without one, is refused: its endpoint can't be checked.
  */
-function transportUrl(client: unknown): URL | undefined {
+function assertSecureTransport(client: unknown): void {
   const transport = (client as { transport?: unknown } | undefined)?.transport
-  if (!transport)
+  if (!transport || typeof transport !== 'object')
     throw new Error(
       'McpClient.wrap: requireHttps needs a client with a transport (such as the MCP SDK Client) to check its endpoint.',
     )
-  const url = (transport as { _url?: unknown } | undefined)?._url
-  return url instanceof URL ? url : undefined
+  const { _followRedirects, _url } = transport as { _followRedirects?: unknown; _url?: unknown }
+  if (_url instanceof URL) {
+    if (_url.protocol === 'ws:' || _url.protocol === 'wss:') return Https.assertSecureUrl(_url)
+    if (_url.protocol === 'http:' || _url.protocol === 'https:') {
+      if (_followRedirects !== false)
+        throw new Error(
+          "McpClient.wrap: requireHttps needs the MCP SDK's redirectPolicy 'same-origin' (the default) to check where the transport's responses come from.",
+        )
+      return Https.assertSecureUrl(_url)
+    }
+  } else if ('_serverParams' in transport || '_otherTransport' in transport) return
+  throw new Error(
+    "McpClient.wrap: requireHttps supports the MCP SDK Streamable HTTP, SSE, WebSocket, stdio and in-memory transports; this transport's endpoint can't be checked.",
+  )
 }
 
 function getPaymentRequiredMeta(

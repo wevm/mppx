@@ -1,6 +1,9 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/websocket.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import { Challenge, Credential, Mcp as core_Mcp, Method, z } from 'mppx'
 import { Mppx } from 'mppx/client'
@@ -126,6 +129,11 @@ const paths: readonly [string, (s: Setup, url: string) => Promise<unknown>, bool
     true,
   ],
   [
+    'McpClient.wrap (SSE transport)',
+    (s, url) => s.mcp(new SSEClientTransport(new URL(url))).callTool({ name: 'paid' }),
+    true,
+  ],
+  [
     'McpClient.wrap (WebSocket transport)',
     (s, url) =>
       s
@@ -192,6 +200,51 @@ describe('requireHttps', () => {
     expect(
       (await Fetch.from({ ...s, requireHttps: false })('http://example.test/paid')).status,
     ).toBe(200)
+  })
+
+  test.each([
+    [
+      'Streamable HTTP following redirects off the origin',
+      new StreamableHTTPClientTransport(new URL('https://example.test/mcp'), {
+        redirectPolicy: 'follow',
+      }),
+      "needs the MCP SDK's redirectPolicy 'same-origin'",
+    ],
+    [
+      'SSE following redirects off the origin',
+      new SSEClientTransport(new URL('https://example.test/mcp'), { redirectPolicy: 'follow' }),
+      "needs the MCP SDK's redirectPolicy 'same-origin'",
+    ],
+    [
+      'an HTTP transport without a redirect policy',
+      { _url: new URL('https://example.test/mcp') },
+      "needs the MCP SDK's redirectPolicy 'same-origin'",
+    ],
+    [
+      'an unrecognized transport',
+      { endpoint: 'http://example.test/mcp', send: () => {} },
+      "this transport's endpoint can't be checked",
+    ],
+    [
+      'a transport with a URL of another scheme',
+      { _url: new URL('custom://example.test/mcp') },
+      "this transport's endpoint can't be checked",
+    ],
+  ])(
+    'McpClient.wrap refuses %s, whose Challenges may arrive from anywhere',
+    async (_, transport, message) => {
+      const s = setup()
+      await expect(s.mcp(transport).callTool({ name: 'paid' })).rejects.toThrow(message)
+      expect(s.createCredential).not.toHaveBeenCalled()
+    },
+  )
+
+  test('McpClient.wrap pays over local stdio and in-memory transports', async () => {
+    for (const transport of [
+      new StdioClientTransport({ command: 'mcp-server' }),
+      InMemoryTransport.createLinkedPair()[0],
+    ])
+      await expect(setup().mcp(transport).callTool({ name: 'paid' })).resolves.toBeDefined()
   })
 
   test('McpClient.wrap refuses a client without a transport', async () => {

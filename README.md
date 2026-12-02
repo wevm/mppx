@@ -86,6 +86,8 @@ const res = await fetch('https://mpp.dev/api/ping/paid')
 
 The specification requires TLS for Payment flows. Set `MPP_REQUIRE_HTTPS=1` (or pass `requireHttps: true` to `Mppx.create`) to enforce it: servers answer plain HTTP requests with `400` instead of a Challenge, and clients throw instead of sending a Credential to an `http:` URL. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed, and servers behind a TLS-terminating proxy read the first value of its `X-Forwarded-Proto` header. Plain HTTP is allowed by default.
 
+`McpClient.wrap` pays in this mode only over the MCP SDK's stdio, in-memory and WebSocket transports, and its Streamable HTTP and SSE transports with the default `redirectPolicy: 'same-origin'`: it refuses any transport where it can't tell which URL a Challenge arrived from.
+
 ## Examples
 
 | Example                                                | Description                                          |
