@@ -1,6 +1,7 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/websocket.js'
 import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import { Challenge, Credential, Mcp as core_Mcp, Method, z } from 'mppx'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
@@ -51,6 +52,10 @@ describe('McpClient.wrap requireHttps', () => {
   test.each([
     ['Streamable HTTP', (url: string) => new StreamableHTTPClientTransport(new URL(url))],
     ['SSE', (url: string) => new SSEClientTransport(new URL(url))],
+    [
+      'WebSocket',
+      (url: string) => new WebSocketClientTransport(new URL(url.replace(/^http/, 'ws'))),
+    ],
   ])(
     'refuses to pay over a plain HTTP %s transport, before creating a Credential',
     async (_, transport) => {
@@ -69,8 +74,13 @@ describe('McpClient.wrap requireHttps', () => {
     'https://mcp.example.test/mcp',
     'http://localhost:3000/mcp',
     'http://127.0.0.1:3000/mcp',
+    'wss://mcp.example.test/mcp',
+    'ws://localhost:3000/mcp',
   ])('pays over %s', async (url) => {
-    const { createCredential, mcp } = setup(new StreamableHTTPClientTransport(new URL(url)), {
+    const transport = url.startsWith('ws')
+      ? new WebSocketClientTransport(new URL(url))
+      : new StreamableHTTPClientTransport(new URL(url))
+    const { createCredential, mcp } = setup(transport, {
       requireHttps: true,
     })
     const result = await mcp.callTool({ name: 'paid_tool' })
