@@ -58,7 +58,7 @@ class UnsupportedCredentialHeaderError extends Error {
 export const Schema = z.object({
   /** Optional human-readable description of the payment. */
   description: z.optional(z.string()),
-  /** Optional digest of the request body (format: "sha-256=base64hash"). */
+  /** Optional digest of the request body (RFC 9530 format: "sha-256=:base64hash:"). */
   digest: z.optional(z.string().check(z.regex(/^sha-256=/, 'Invalid digest format'))),
   /** Optional expiration timestamp (ISO 8601). */
   expires: z.optional(z.datetime()),
