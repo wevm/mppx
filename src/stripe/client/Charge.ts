@@ -18,6 +18,9 @@ import * as Methods from '../Methods.js'
  * Optionally accepts a `client` (a Stripe.js instance from `@stripe/stripe-js`)
  * which is forwarded to the `createToken` callback for use with Elements.
  *
+ * A wallet that already holds an SPT can pass `spt` instead of `createToken`
+ * and `paymentMethod`: a string, or a callback given the challenge's terms.
+ *
  * @example
  * ```ts
  * import { loadStripe } from '@stripe/stripe-js'
@@ -37,10 +40,15 @@ import * as Methods from '../Methods.js'
  *     return spt
  *   },
  * })
+ *
+ * // With an SPT the wallet already holds
+ * const charge = stripe.charge({ spt: async ({ challenge }) => getSpt(challenge) })
  * ```
  */
 export function charge(parameters: charge.Parameters) {
-  const { client, createToken, externalId, paymentMethod: defaultPaymentMethod } = parameters
+  const { client, createToken, externalId, paymentMethod: defaultPaymentMethod, spt } = parameters
+  if (spt === undefined && createToken === undefined)
+    throw new Error('stripe.charge() requires either `createToken` or `spt`')
 
   return Method.toClient(Methods.charge, {
     context: z.object({
@@ -48,11 +56,6 @@ export function charge(parameters: charge.Parameters) {
     }),
 
     async createCredential({ challenge, context }) {
-      const paymentMethod = context?.paymentMethod ?? defaultPaymentMethod
-      if (!paymentMethod) {
-        throw new Error('paymentMethod is required (pass via context or parameters)')
-      }
-
       const amount = challenge.request.amount as string
       const currency = challenge.request.currency as string
       const requestExternalId =
@@ -72,23 +75,25 @@ export function charge(parameters: charge.Parameters) {
         ? Math.floor(new Date(challenge.expires).getTime() / 1000)
         : Math.floor(Date.now() / 1000) + 3600
 
-      const spt = await createToken({
-        amount,
-        challenge,
-        client,
-        currency,
-        expiresAt,
-        metadata,
-        networkId,
-        paymentMethod,
-      })
+      const terms = { amount, challenge, currency, expiresAt, metadata, networkId }
+      let token: string
+      if (spt !== undefined) {
+        token = typeof spt === 'string' ? spt : await spt(terms)
+      } else {
+        const paymentMethod = context?.paymentMethod ?? defaultPaymentMethod
+        if (!paymentMethod) {
+          throw new Error('paymentMethod is required (pass via context or parameters)')
+        }
+        token = await createToken!({ ...terms, client, paymentMethod })
+      }
+      if (typeof token !== 'string' || token === '') throw new Error('An SPT is required to pay')
 
       const payloadExternalId = requestExternalId ?? externalId
 
       return Credential.serialize({
         challenge,
         payload: {
-          spt,
+          spt: token,
           ...(payloadExternalId !== undefined ? { externalId: payloadExternalId } : {}),
         },
       })
@@ -97,7 +102,9 @@ export function charge(parameters: charge.Parameters) {
 }
 
 export declare namespace charge {
-  type Parameters = {
+  type Parameters = TokenParameters | SptParameters
+
+  type TokenParameters = {
     /** Stripe.js instance from `@stripe/stripe-js`. Forwarded to `createToken` for use with Elements. */
     client?: StripeJs | undefined
     /** Called when a Stripe challenge is received. Create an SPT to retry. */
@@ -106,7 +113,22 @@ export declare namespace charge {
     externalId?: string | undefined
     /** Default payment method ID. Overridden by `context.paymentMethod`. */
     paymentMethod?: string | undefined
+    spt?: undefined
   }
+
+  /** For a wallet that already holds an SPT, such as one issued after the user approved the payment. */
+  type SptParameters = {
+    client?: undefined
+    createToken?: undefined
+    /** Optional fallback external reference ID. A request-bound externalId is echoed and takes precedence. */
+    externalId?: string | undefined
+    paymentMethod?: undefined
+    /** The SPT to pay with, or a callback that returns it for the challenge's terms. */
+    spt: string | ((parameters: SptTerms) => string | Promise<string>)
+  }
+
+  /** The challenge's payment terms, given to an `spt` callback. */
+  type SptTerms = Omit<OnChallengeParameters, 'client' | 'paymentMethod'>
 
   type OnChallengeParameters = {
     /** Payment amount (in smallest currency unit). */

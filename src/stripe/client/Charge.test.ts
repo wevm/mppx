@@ -203,3 +203,67 @@ describe('stripe.charge client param', () => {
     expect(receivedClient).toBe(mockClient)
   })
 })
+
+describe('stripe.charge spt param', () => {
+  test('default: pays with a held SPT string', async () => {
+    const charge = stripe.charge({ spt: 'spt_held_123' })
+
+    const challenge = await createChallenge({ externalId: 'order_456' })
+    const credential = await charge.createCredential({ challenge, context: {} })
+
+    expect(Credential.deserialize(credential).payload).toEqual({
+      externalId: 'order_456',
+      spt: 'spt_held_123',
+    })
+  })
+
+  test('behavior: spt callback receives the challenge terms', async () => {
+    let received: Record<string, unknown> | undefined
+    const charge = stripe.charge({
+      spt: async (terms) => {
+        received = terms as unknown as Record<string, unknown>
+        return 'spt_held_123'
+      },
+    })
+
+    const challenge = await createChallenge()
+    const credential = await charge.createCredential({ challenge, context: {} })
+
+    expect(Credential.deserialize(credential).payload).toEqual({ spt: 'spt_held_123' })
+    expect(received!.amount).toBe('10000')
+    expect(received!.currency).toBe('usd')
+    expect(received!.networkId).toBe('internal')
+    expect(received!.challenge).toBe(challenge)
+    expect(typeof received!.expiresAt).toBe('number')
+    expect(received).not.toHaveProperty('paymentMethod')
+  })
+
+  test('behavior: needs no paymentMethod', async () => {
+    const mppx = Mppx.create({
+      methods: [stripe.charge({ spt: () => 'spt_held_123' })],
+      polyfill: false,
+    })
+
+    const challenge = await createChallenge()
+    const credential = await mppx.createCredential(
+      new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+      }),
+    )
+
+    expect(Credential.deserialize(credential).payload).toEqual({ spt: 'spt_held_123' })
+  })
+
+  test('error: rejects an empty SPT', async () => {
+    const charge = stripe.charge({ spt: async () => '' })
+    const challenge = await createChallenge()
+    await expect(charge.createCredential({ challenge, context: {} })).rejects.toThrow(
+      'An SPT is required to pay',
+    )
+  })
+
+  test('error: requires createToken or spt', () => {
+    expect(() => stripe.charge({} as never)).toThrow('requires either `createToken` or `spt`')
+  })
+})
