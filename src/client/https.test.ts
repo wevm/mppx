@@ -1,0 +1,199 @@
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/websocket.js'
+import { McpError } from '@modelcontextprotocol/sdk/types.js'
+import { Challenge, Credential, Mcp as core_Mcp, Method, z } from 'mppx'
+import { Mppx } from 'mppx/client'
+import { afterEach, describe, expect, test, vi } from 'vp/test'
+
+import * as McpClient from '../mcp/client/McpClient.js'
+import { sessionManager } from '../tempo/session/client/SessionManager.js'
+import * as Fetch from './internal/Fetch.js'
+
+const mock = Method.from({
+  name: 'mock',
+  intent: 'charge',
+  schema: {
+    credential: { payload: z.object({ token: z.string() }) },
+    request: z.object({ amount: z.string(), currency: z.string() }),
+  },
+})
+
+const challenge = Challenge.from({
+  id: 'challenge-id',
+  intent: 'charge',
+  method: 'mock',
+  realm: 'example.test',
+  request: { amount: '1', currency: 'USD' },
+})
+
+const challengeHeaders = { 'WWW-Authenticate': Challenge.serialize(challenge) }
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+function setup() {
+  const createCredential = vi.fn(async () =>
+    Credential.serialize({ challenge, payload: { token: 'paid' } }),
+  )
+  const sent: string[] = []
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    sent.push(input instanceof Request ? input.url : String(input))
+    if (new Headers(init?.headers).has('Authorization')) return new Response('paid')
+    return new Response(null, { status: 402, headers: challengeHeaders })
+  }) as unknown as typeof globalThis.fetch
+  const methods = [Method.toClient(mock, { createCredential })] as const
+  const mcp = (transport: unknown) =>
+    McpClient.wrap(
+      {
+        transport,
+        callTool: async (params: { _meta?: Record<string, unknown> }) => {
+          if (!params._meta?.[core_Mcp.credentialMetaKey])
+            throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+              challenges: [challenge],
+              httpStatus: 402,
+            })
+          return { content: [] }
+        },
+      } as unknown as Pick<Client, 'callTool'>,
+      { methods, requireHttps: true },
+    )
+  return { createCredential, fetch, methods, mcp, sent }
+}
+
+function challengeResponse(url: string) {
+  const response = new Response(null, { status: 402, headers: challengeHeaders })
+  Object.defineProperty(response, 'url', { value: url })
+  return response
+}
+
+type Setup = ReturnType<typeof setup>
+
+/** Every client path that attaches a Credential, called with an `http:`-style URL. */
+const paths: readonly [string, (s: Setup, url: string) => Promise<unknown>, boolean][] = [
+  ['Fetch.from', (s, url) => Fetch.from({ ...s, requireHttps: true })(url), true],
+  [
+    'Fetch.from rewrapping an HTTPS-only fetch',
+    (s, url) =>
+      Fetch.from({
+        fetch: Fetch.from({ ...s, requireHttps: true }),
+        methods: s.methods,
+        requireHttps: false,
+      })(url),
+    true,
+  ],
+  [
+    'Mppx.fetch',
+    (s, url) => Mppx.create({ ...s, polyfill: false, requireHttps: true }).fetch(url),
+    true,
+  ],
+  [
+    'Mppx.prepareRequest',
+    (s, url) => Mppx.create({ ...s, polyfill: false, requireHttps: true }).prepareRequest(url),
+    true,
+  ],
+  [
+    'Mppx.createCredential',
+    (s, url) =>
+      Mppx.create({ ...s, polyfill: false, requireHttps: true }).createCredential(
+        challengeResponse(url),
+      ),
+    true,
+  ],
+  [
+    'McpClient.wrap (HTTP transport)',
+    (s, url) => s.mcp(new StreamableHTTPClientTransport(new URL(url))).callTool({ name: 'paid' }),
+    true,
+  ],
+  [
+    'McpClient.wrap (WebSocket transport)',
+    (s, url) =>
+      s
+        .mcp(new WebSocketClientTransport(new URL(url.replace(/^http/, 'ws'))))
+        .callTool({ name: 'paid' }),
+    true,
+  ],
+  [
+    'SessionManager.fetch (with bootstrap)',
+    (s, url) =>
+      sessionManager({
+        account: '0x0000000000000000000000000000000000000001',
+        bootstrap: true,
+        fetch: s.fetch,
+        requireHttps: true,
+      }).fetch(url),
+    false,
+  ],
+  [
+    'SessionManager.ws',
+    (s, url) =>
+      sessionManager({
+        account: '0x0000000000000000000000000000000000000001',
+        bootstrap: true,
+        fetch: s.fetch,
+        requireHttps: true,
+        webSocket: vi.fn() as never,
+      }).ws(url.replace(/^http/, 'ws')),
+    false,
+  ],
+]
+
+describe('requireHttps', () => {
+  test.each(paths)('%s: refuses plain HTTP before creating a Credential', async (_, pay) => {
+    const s = setup()
+    await expect(pay(s, 'http://example.test/paid')).rejects.toThrow(
+      /^Refusing to send a payment credential to (http|ws):\/\/example\.test: HTTPS is required\.$/,
+    )
+    expect(s.createCredential).not.toHaveBeenCalled()
+  })
+
+  test.each(paths.filter(([, , pays]) => pays))(
+    '%s: pays HTTPS and loopback URLs',
+    async (_, pay) => {
+      for (const url of [
+        'https://example.test/paid',
+        'http://localhost:3000/paid',
+        'http://127.0.0.1:3000/paid',
+        'http://[::1]:3000/paid',
+      ]) {
+        await expect(pay(setup(), url)).resolves.toBeDefined()
+      }
+    },
+  )
+
+  test('is off by default, on with MPP_REQUIRE_HTTPS=1, and requireHttps: false overrides it', async () => {
+    const s = setup()
+    expect((await Fetch.from(s)('http://example.test/paid')).status).toBe(200)
+    vi.stubEnv('MPP_REQUIRE_HTTPS', '1')
+    await expect(Fetch.from(s)('http://example.test/paid')).rejects.toThrow('HTTPS is required')
+    await expect(
+      Mppx.create({ ...s, polyfill: false }).fetch('http://example.test/paid'),
+    ).rejects.toThrow('HTTPS is required')
+    expect(
+      (await Fetch.from({ ...s, requireHttps: false })('http://example.test/paid')).status,
+    ).toBe(200)
+  })
+
+  test('refuses a relative URL outside a browser', async () => {
+    const s = setup()
+    await expect(Fetch.from({ ...s, requireHttps: true })('/paid')).rejects.toThrow(
+      'Refusing to send a payment credential to "/paid": HTTPS is required.',
+    )
+    expect(s.createCredential).not.toHaveBeenCalled()
+  })
+
+  test('prepareRequest refuses a Challenge reached through a plain HTTP redirect', async () => {
+    const s = setup()
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (new URL(new Request(input).url).pathname === '/start')
+        return new Response(null, { status: 302, headers: { Location: 'https://payee.test/paid' } })
+      return new Response(null, { status: 402, headers: challengeHeaders })
+    }) as unknown as typeof globalThis.fetch
+    const mppx = Mppx.create({ fetch, methods: s.methods, polyfill: false, requireHttps: true })
+    await expect(mppx.prepareRequest('http://example.test/start')).rejects.toThrow(
+      'Refusing to send a payment credential to http://example.test: HTTPS is required.',
+    )
+    expect(s.createCredential).not.toHaveBeenCalled()
+  })
+})

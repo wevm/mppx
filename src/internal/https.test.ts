@@ -7,36 +7,37 @@ afterEach(() => {
 })
 
 describe('Https.required', () => {
-  test('is off when MPP_REQUIRE_HTTPS is unset', () => {
-    vi.stubEnv('MPP_REQUIRE_HTTPS', '')
-    expect(Https.required()).toBe(false)
-  })
-
-  test.each(['1', 'true', 'TRUE', ' true '])('is on for MPP_REQUIRE_HTTPS=%j', (value) => {
+  test.each([
+    ['', false],
+    ['0', false],
+    ['false', false],
+    ['yes', false],
+    ['1', true],
+    ['true', true],
+    [' TRUE ', true],
+  ])('MPP_REQUIRE_HTTPS=%j: %s', (value, required) => {
     vi.stubEnv('MPP_REQUIRE_HTTPS', value)
-    expect(Https.required()).toBe(true)
-  })
-
-  test.each(['0', 'false', 'yes'])('is off for MPP_REQUIRE_HTTPS=%j', (value) => {
-    vi.stubEnv('MPP_REQUIRE_HTTPS', value)
-    expect(Https.required()).toBe(false)
+    expect(Https.required()).toBe(required)
   })
 })
 
-describe('Https.allows', () => {
+describe('Https.assertSecureUrl', () => {
   test.each([
     ['https://example.com/paid', true],
+    ['wss://example.com/paid', true],
     ['http://example.com/paid', false],
+    ['ws://example.com/paid', false],
+    ['/paid', false],
     ['http://localhost:3000/paid', true],
-    ['http://LOCALHOST/paid', true],
-    ['http://127.0.0.1:8080/paid', true],
+    ['ws://LOCALHOST/paid', true],
     ['http://127.10.0.1/paid', true],
     ['http://[::1]:8080/paid', true],
     ['http://128.0.0.1/paid', false],
     ['http://localhost.example.com/paid', false],
     ['http://127.0.0.1.example.com/paid', false],
   ])('%s: %s', (url, allowed) => {
-    expect(Https.allows(new URL(url))).toBe(allowed)
+    if (allowed) expect(() => Https.assertSecureUrl(url)).not.toThrow()
+    else expect(() => Https.assertSecureUrl(url)).toThrow('HTTPS is required')
   })
 })
 
@@ -47,44 +48,14 @@ describe('Https.allowsRequest', () => {
     ['http://localhost:3000/paid', {}, true],
     ['http://example.com/paid', { 'X-Forwarded-Proto': 'https' }, true],
     ['http://example.com/paid', { 'X-Forwarded-Proto': 'HTTPS, http' }, true],
-    ['http://example.com/paid', { 'X-Forwarded-Proto': 'http' }, false],
-    ['http://example.com/paid', { Forwarded: 'for=192.0.2.60;proto=https;by=203.0.113.43' }, true],
-    ['http://example.com/paid', { Forwarded: 'Proto="https"' }, true],
-    ['http://example.com/paid', { Forwarded: 'proto=http, proto=https' }, false],
-    // Forwarded takes precedence over X-Forwarded-Proto.
-    ['http://example.com/paid', { Forwarded: 'proto=http', 'X-Forwarded-Proto': 'https' }, false],
-    // A proxy on loopback forwarding a plain HTTP request from another host.
-    [
-      'http://127.0.0.1:3000/paid',
-      { 'X-Forwarded-Proto': 'http', 'X-Forwarded-Host': 'example.com' },
-      false,
-    ],
-    ['http://127.0.0.1:3000/paid', { Forwarded: 'proto=http;host=example.com' }, false],
-    ['http://127.0.0.1:3000/paid', { Forwarded: 'proto=http;host="localhost:8080"' }, true],
+    ['http://example.com/paid', { 'X-Forwarded-Proto': 'http, https' }, false],
+    // A proxy on loopback forwarding a plain HTTP request.
+    ['http://127.0.0.1:3000/paid', { 'X-Forwarded-Proto': 'http' }, false],
     ['https://example.com/paid', { 'X-Forwarded-Proto': 'http' }, false],
-    // The first of a repeated parameter wins.
-    ['http://example.com/paid', { Forwarded: 'proto=https;proto=http' }, true],
+    // Only X-Forwarded-Proto is read.
+    ['http://example.com/paid', { Forwarded: 'proto=https' }, false],
   ])('%s with %j: %s', (url, headers, allowed) => {
     expect(Https.allowsRequest(new Request(url, { headers }))).toBe(allowed)
-  })
-
-  test('reads the Forwarded header once, and parses only its first element', () => {
-    const tail = ',for=192.0.2.60'.repeat(1_000)
-    const request = new Request('http://example.com/paid', {
-      headers: {
-        Forwarded: `proto=http;host=example.com${tail}`,
-        'X-Forwarded-Proto': `http${tail}`,
-      },
-    })
-    const get = vi.spyOn(request.headers, 'get')
-    const split = vi.spyOn(String.prototype, 'split')
-    try {
-      expect(Https.allowsRequest(request)).toBe(false)
-      expect(get.mock.calls.filter(([name]) => name.toLowerCase() === 'forwarded')).toHaveLength(1)
-      expect(split.mock.contexts.some((value) => String(value).includes(tail))).toBe(false)
-    } finally {
-      split.mockRestore()
-    }
   })
 })
 

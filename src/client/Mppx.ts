@@ -312,12 +312,9 @@ export function create<
   ): Promise<PreparedPayment<FlattenMethods<methods>, transport>> {
     // Refused before a Challenge is selected, so nothing is signed: the Response's own URL, and
     // its request's when given, must not be plain HTTP.
-    if (requireHttps) {
-      const insecure = [(response as { url?: unknown })?.url, requestUrlOf(options?.request)]
-        .map((url) => absoluteUrl(url))
-        .find((url) => url !== undefined && !Https.allows(url))
-      if (insecure) throw Https.error(insecure)
-    }
+    if (requireHttps)
+      for (const url of [(response as { url?: unknown })?.url, requestUrlOf(options?.request)])
+        if (url) Https.assertSecureUrl(String(url))
     const eventResponse = snapshotResponse(response)
     const challenges = await transport.getChallenges(response as never, options?.request as never)
     const challengeSnapshots = Object.freeze(
@@ -518,15 +515,12 @@ export function create<
     }
     // Refused before any credential is created, so nothing is signed or paid. Every hop counts:
     // a redirect answered over plain HTTP could have been rewritten to choose the payee.
-    if (requireHttps) {
-      const insecure = [
+    if (requireHttps)
+      for (const url of [
         ...preparedHttp.redirects.map((redirect) => redirect.from),
         preparedHttp.replayRequest.url,
-      ]
-        .map((url) => new URL(url))
-        .find((url) => !Https.allows(url))
-      if (insecure) throw Https.error(insecure)
-    }
+      ])
+        Https.assertSecureUrl(url)
 
     const payment = (await preparePayment(preparedHttp.response as never, {
       ...paymentOptions,
@@ -1106,15 +1100,4 @@ function resolveResponseUrl(response: unknown): URL | undefined {
 function requestUrlOf(request: unknown): unknown {
   if (request instanceof URL || typeof request === 'string') return request
   return (request as { url?: unknown } | undefined)?.url
-}
-
-/** `value` as an absolute URL, or `undefined` when it is empty, relative or not a URL. */
-function absoluteUrl(value: unknown): URL | undefined {
-  if (value instanceof URL) return value
-  if (typeof value !== 'string' || !value) return undefined
-  try {
-    return new URL(value)
-  } catch {
-    return undefined
-  }
 }

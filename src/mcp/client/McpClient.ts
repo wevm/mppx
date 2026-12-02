@@ -244,7 +244,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
     // Refused before a Challenge is selected, so nothing is signed or paid.
     if (requireHttps) {
       const url = getTransportUrl()
-      if (url && !Https.allows(url)) throw Https.error(url)
+      if (url) Https.assertSecureUrl(url)
     }
     const challenges = usableChallenges(paymentRequired.challenges)
     const candidates = AcceptPayment.selectChallengeCandidates(
@@ -370,12 +370,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
 function transportUrl(client: unknown): URL | undefined {
   const transport = (client as { transport?: unknown } | undefined)?.transport
   const url = (transport as { _url?: unknown } | undefined)?._url
-  if (!(url instanceof URL)) return undefined
-  // A plain WebSocket endpoint (as the SDK's WebSocket transport uses) is checked as plain HTTP.
-  if (url.protocol !== 'ws:') return url
-  const http = new URL(url.href)
-  http.protocol = 'http:'
-  return http
+  return url instanceof URL ? url : undefined
 }
 
 function getPaymentRequiredMeta(

@@ -1135,9 +1135,9 @@ export declare namespace create {
     /** Array of configured methods. @example [tempo()] */
     methods: methods
     /**
-     * Refuses to issue Challenges to HTTP requests that didn't arrive over HTTPS, answering 400
-     * instead. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed, and a
-     * TLS-terminating proxy's `Forwarded` or `X-Forwarded-Proto` header counts as HTTPS.
+     * Answers 400 instead of issuing a Challenge or accepting a Credential when the request didn't
+     * arrive over HTTPS. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed. Behind a
+     * TLS-terminating proxy, have it set `X-Forwarded-Proto`: its first value then decides.
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined

@@ -31,6 +31,8 @@ const MPPX_FETCH_WRAPPER = Symbol.for('mppx.fetch.wrapper')
 const MPPX_FETCH_IDENTITY = Symbol.for('mppx.fetch.identity')
 /** Spending options of an mppx fetch wrapper, kept when that wrapper is wrapped again. */
 const MPPX_FETCH_SPEND = Symbol.for('mppx.fetch.spend')
+/** Set on an mppx fetch wrapper in HTTPS-only mode, kept when that wrapper is wrapped again. */
+const MPPX_FETCH_HTTPS = Symbol.for('mppx.fetch.requireHttps')
 /** Per-request payment opt-out preserved by forwarding fetch layers. @internal */
 export const skipPayment = Symbol.for('mppx.fetch.skipPayment')
 /**
@@ -51,6 +53,7 @@ type WrappedFetch = typeof globalThis.fetch & {
   [MPPX_FETCH_WRAPPER]?: typeof globalThis.fetch
   [MPPX_FETCH_IDENTITY]?: IdentityClient.Client | undefined
   [MPPX_FETCH_SPEND]?: SpendGate.Config | undefined
+  [MPPX_FETCH_HTTPS]?: boolean | undefined
 }
 
 /** Credential state retained between payment retries until its method settles it. */
@@ -332,10 +335,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     methods,
     onChallenge,
     orderChallenges,
-    requireHttps = Https.required(),
     transport = Transport.http(),
     trustedTempoProofRealms,
   } = config
+  // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
+  const requireHttps =
+    (config.requireHttps ?? Https.required()) || Boolean((fetch as WrappedFetch)[MPPX_FETCH_HTTPS])
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   // Only an explicitly passed mppx fetch hands down its provers; the global fetch never does.
   const identity = config.identity ?? (config.fetch && identityOf(config.fetch))
@@ -510,7 +515,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         const paymentInput =
           requireHttps && retryInput instanceof URL ? new URL(retryInput.href) : retryInput
         // Refused before any credential is created, so nothing is signed or paid.
-        if (requireHttps) assertHttps(paymentInput)
+        if (requireHttps)
+          Https.assertSecureUrl(paymentInput instanceof Request ? paymentInput.url : paymentInput)
         ProofRealm.assert(
           selectedChallenge,
           () => resolveRequestUrl(paymentInput),
@@ -844,6 +850,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
   if (identity) (wrappedFetch as WrappedFetch)[MPPX_FETCH_IDENTITY] = identity
   if (SpendGate.configured(spendConfig))
     (wrappedFetch as WrappedFetch)[MPPX_FETCH_SPEND] = spendConfig
+  if (requireHttps) (wrappedFetch as WrappedFetch)[MPPX_FETCH_HTTPS] = true
   return wrappedFetch as from.Fetch<methods>
 }
 
@@ -1538,20 +1545,6 @@ function resolveRequestUrl(input: RequestInfo | URL): URL {
   if (input instanceof URL) return input
   if (input instanceof Request) return new URL(input.url)
   return new URL(input, isBrowser() ? globalThis.location.href : undefined)
-}
-
-/**
- * Throws unless a Credential may go to `input` when HTTPS is required. A relative URL outside a
- * browser has no scheme to check, so it is refused too.
- */
-function assertHttps(input: RequestInfo | URL): void {
-  let url: URL
-  try {
-    url = resolveRequestUrl(input)
-  } catch {
-    throw Https.error(input instanceof Request ? input.url : String(input))
-  }
-  if (!Https.allows(url)) throw Https.error(url)
 }
 
 /** The request's origin, or `undefined` for a relative URL outside a browser. */

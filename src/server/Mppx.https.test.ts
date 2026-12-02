@@ -84,7 +84,7 @@ describe('requireHttps', () => {
     ['http://127.0.0.1:3000/paid', {}],
     ['http://[::1]:3000/paid', {}],
     ['http://example.test/paid', { 'X-Forwarded-Proto': 'https' }],
-    ['http://example.test/paid', { Forwarded: 'for=192.0.2.60;proto=https' }],
+    ['http://example.test/paid', { 'X-Forwarded-Proto': 'HTTPS, http' }],
   ])('issues a Challenge to %s with %j', async (url, headers) => {
     const { mppx } = setup({ requireHttps: true })
     const result = await mppx.alpha.charge(options)(new Request(url, { headers }))
