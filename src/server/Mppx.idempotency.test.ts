@@ -34,8 +34,14 @@ function setup(
   const handler = mppx.charge({ ...options, ...(idempotency !== undefined && { idempotency }) })
   let runs = 0
   // Runs the route like a framework middleware: a non-200 result is sent as is.
-  const fetch = async (headers: Record<string, string>, target = url, body = 'paid') => {
-    const result = await handler(new Request(target, { body: 'x', headers, method: 'POST' }))
+  const fetch = async (
+    headers: Record<string, string>,
+    target = url,
+    body = 'paid',
+    method = 'POST',
+  ) => {
+    const init = method === 'GET' ? { headers } : { body: 'x', headers, method }
+    const result = await handler(new Request(target, init))
     if (result.status === 402) return result.challenge
     runs++
     return result.withReceipt(new Response(body))
@@ -72,7 +78,11 @@ test('off by default and without the header', async () => {
   const authorization = await on.credential()
   await on.fetch({ Authorization: authorization })
   await on.fetch({ Authorization: authorization })
-  expect(on.verify).toHaveBeenCalledTimes(2)
+  // GET is idempotent already, so the header is ignored there.
+  const get = { Authorization: authorization, 'Idempotency-Key': 'a' }
+  await on.fetch(get, url, 'paid', 'GET')
+  await on.fetch(get, url, 'paid', 'GET')
+  expect(on.verify).toHaveBeenCalledTimes(4)
 })
 
 test('422 for the same key with another Credential or URL', async () => {

@@ -3002,7 +3002,7 @@ declare namespace MethodFn {
     /** Optional server-defined correlation data serialized as `opaque`. `_mpp_nonce` is reserved for a fresh server-generated issuance nonce, and `_mppx_expiry_grace` marks a challenge whose method accepts some credentials after it expires; clients MUST echo opaque unchanged. */
     meta?: Record<string, string> | undefined
     /**
-     * Honors `Idempotency-Key` on paid HTTP requests: a duplicate with the same key and
+     * Honors `Idempotency-Key` on paid POST, PUT, PATCH and DELETE requests: a duplicate with the same key and
      * Credential gets the stored response without settling or running the handler again, `409`
      * while the first is in progress, and `422` when the key was used with another Credential or
      * URL. Keys are scoped to the route's method and path. Has no effect on routes with identity,

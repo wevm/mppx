@@ -6,6 +6,9 @@ import * as Store from '../../Store.js'
 /** Request header that names a paid request a client may retry. */
 export const header = 'Idempotency-Key'
 
+/** Methods idempotency applies to. */
+const methods = new Set(['DELETE', 'PATCH', 'POST', 'PUT'])
+
 /** Longest `Idempotency-Key` value accepted, in characters. */
 export const maxKeyLength = 255
 
@@ -52,7 +55,7 @@ export function resolve(option: boolean | Options | undefined): Config | undefin
 }
 
 /**
- * Runs a paid HTTP request at most once per `Idempotency-Key` and route (method and path).
+ * Runs a paid POST, PUT, PATCH or DELETE request at most once per `Idempotency-Key` and route (method and path).
  *
  * The first request claims the key before payment. A duplicate with the same Credential and
  * request line gets the stored response; it gets `409` while the first is in progress or when
@@ -66,6 +69,8 @@ export async function run<result extends Result>(
   credentialHeader: string,
   fn: () => Promise<result>,
 ): Promise<result> {
+  // Only non-idempotent methods: GET and HEAD retries are already safe.
+  if (!methods.has(input.method)) return fn()
   const key = input.headers.get(header)
   const authorization = input.headers.get(credentialHeader)
   const payment = authorization === null ? null : Credential.extractPaymentScheme(authorization)
@@ -90,6 +95,8 @@ export async function run<result extends Result>(
     const value: Entry = { expires: Date.now() + ttlMs, fingerprint, owner }
     return { op: 'set', value, result: null }
   })
+  // Written again with the backend's expiry, so a claim that is never completed is reclaimed.
+  if (!found) await store.put(id, { expires: Date.now() + ttlMs, fingerprint, owner }, { ttlMs })
   if (found) {
     if (found.fingerprint !== fingerprint)
       return problem(422, `${header} was already used with a different request.`) as never
@@ -161,7 +168,8 @@ export async function run<result extends Result>(
         }
         size += value.byteLength
         if (size > maxBodyBytes) chunks = undefined
-        chunks?.push(value)
+        // Copied: a producer may reuse the buffer it enqueued.
+        chunks?.push(value.slice())
         controller.enqueue(value)
       },
       cancel(reason) {
