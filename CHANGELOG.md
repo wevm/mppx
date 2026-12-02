@@ -1,5 +1,13 @@
 # mppx
 
+## 0.22.5
+
+### Patch Changes
+
+- 0190109: Added `Challenge.isSamePayment(approved, next)`, which says whether a freshly issued challenge asks for the payment a payer approved, ignoring the `id`, `expires`, issuance-only metadata (such as `_mpp_nonce`) and Tempo session snapshots that change on every issuance. The `mppx` CLI's approval check now uses it.
+- bdd9fc2: Added an `spt` option to the Stripe `charge` client for wallets that already hold a Shared Payment Token: pass the token, or a callback that returns it for the challenge's terms, instead of `createToken` and `paymentMethod`.
+- ae50fea: Updated the development dependency tar to 8.0.4.
+
 ## 0.22.4
 
 ### Patch Changes
