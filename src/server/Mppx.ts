@@ -28,6 +28,7 @@ import * as Mcp from '../Mcp.js'
 import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
+import * as Store from '../Store.js'
 import * as z from '../zod.js'
 import * as Idempotency from './internal/idempotency.js'
 import * as RequestLine from './internal/requestLine.js'
@@ -1183,10 +1184,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     validate,
     verify,
   } = parameters
+  // One default idempotency store per server and Method, since middlewares build routes per request.
+  let idempotencyStore: Store.AtomicStore | undefined
 
   return (routeOptions) => {
-    const { identity, idempotency, ...options } = routeOptions as typeof routeOptions & {
-      idempotency?: boolean | Idempotency.Options | undefined
+    const { identity, ...options } = routeOptions as typeof routeOptions & {
       identity?: Identity.Route | undefined
     }
     const identityRoute = IdentityServer.route(identity)
@@ -1215,10 +1217,15 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         `Payment-stage identity is not supported on ${method.name}/${method.intent} routes with the HTML checkout.`,
       )
     const { description, meta, scope, ...rest } = options
-    // Idempotency covers the core HTTP charge path only: routes with identity, session
-    // (preflight or management responses) or non-HTTP transports run without it.
+    // As with `digest`, a value that isn't the route option is a custom Method's request input.
+    const idempotency = Idempotency.isOption(rest.idempotency) ? rest.idempotency : undefined
+    if (idempotency !== undefined) delete rest.idempotency
+    // Idempotency covers the core HTTP charge path only: routes with identity, sessions
+    // (preflight or management responses) and other transports (x402, MCP) run without it.
     const idempotencyConfig =
-      hasIdentity || preflight || respond ? undefined : Idempotency.resolve(idempotency)
+      hasIdentity || preflight || respond || transport.name !== 'http'
+        ? undefined
+        : Idempotency.resolve(idempotency, () => (idempotencyStore ??= Store.memory()))
     // A boolean `digest` is the route option; any other value is a custom Method's own `digest`
     // request input, which stays in the request.
     const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
@@ -1989,7 +1996,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
             ? Idempotency.run(
                 idempotencyConfig,
                 input,
-                credentialHeader ?? Constants.Headers.authorization,
+                internal.credentialHeaders as readonly string[],
                 () => handler(input, context),
               )
             : handler(input, context)
@@ -3001,18 +3008,10 @@ declare namespace MethodFn {
     expires?: z.DatetimeInput | undefined
     /** Optional server-defined correlation data serialized as `opaque`. `_mpp_nonce` is reserved for a fresh server-generated issuance nonce, and `_mppx_expiry_grace` marks a challenge whose method accepts some credentials after it expires; clients MUST echo opaque unchanged. */
     meta?: Record<string, string> | undefined
-    /**
-     * Honors `Idempotency-Key` on paid POST, PUT, PATCH and DELETE requests: a duplicate with the same key and
-     * Credential gets the stored response without settling or running the handler again, `409`
-     * while the first is in progress, and `422` when the key was used with another Credential or
-     * URL. Keys are scoped to the route's method and path. Has no effect on routes with identity,
-     * sessions, x402 Credentials or non-HTTP transports.
-     * @default false
-     */
-    idempotency?: boolean | IdempotencyOptions | undefined
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
   } & RouteDigest<z.input<method['schema']['request']>> &
+    RouteIdempotency<z.input<method['schema']['request']>> &
     Method.WithDefaults<z.input<method['schema']['request']>, defaults>
 
   /**
@@ -3030,6 +3029,24 @@ declare namespace MethodFn {
          * @default false
          */
         digest?: boolean | undefined
+      }
+
+  /**
+   * The route's `idempotency` option, unless the Method's request defines its own input of that name.
+   * @internal
+   */
+  export type RouteIdempotency<request> = 'idempotency' extends keyof request
+    ? {}
+    : {
+        /**
+         * Honors `Idempotency-Key` on paid POST, PUT, PATCH and DELETE HTTP requests: a duplicate
+         * with the same key, Credential and URL gets the stored response without settling or
+         * running the handler again, `409` while the first is in progress, and `422` when the key
+         * was used with another request. Keys are scoped to the route's method, path and Challenge.
+         * Has no effect on routes with identity, sessions, x402 or non-HTTP transports.
+         * @default false
+         */
+        idempotency?: boolean | IdempotencyOptions | undefined
       }
 
   export type Response<transport extends Transport.AnyTransport = Transport.Http> =

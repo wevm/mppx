@@ -1,4 +1,4 @@
-import { Base64, Bytes, Hash, Hex } from 'ox'
+import { Base64, Hash, Hex } from 'ox'
 
 import * as Credential from '../../Credential.js'
 import * as Store from '../../Store.js'
@@ -9,6 +9,9 @@ export const header = 'Idempotency-Key'
 /** Methods idempotency applies to. */
 const methods = new Set(['DELETE', 'PATCH', 'POST', 'PUT'])
 
+/** x402 payment headers: requests carrying them run without idempotency. */
+const x402Headers = ['PAYMENT-SIGNATURE', 'X-PAYMENT']
+
 /** Longest `Idempotency-Key` value accepted, in characters. */
 export const maxKeyLength = 255
 
@@ -16,7 +19,7 @@ export const maxKeyLength = 255
 export type Options = {
   /** Largest response body stored for replay, in bytes. A duplicate of a larger response gets `409`. @default 1048576 */
   maxBodyBytes?: number | undefined
-  /** Store for the key records. Share an atomic store across instances. @default Store.memory() */
+  /** Store for the key records. Share an atomic store across instances. @default one `Store.memory()` per server and Method */
   store?: Store.AtomicStore | undefined
   /** How long a key's record lasts, in milliseconds. @default 900000 (15 minutes) */
   ttlMs?: number | undefined
@@ -40,11 +43,14 @@ type Entry = {
 type Result = { status: number; withReceipt?: ((response?: any) => any) | undefined }
 
 /** Resolves a route's `idempotency` option, or returns `undefined` when it is off. */
-export function resolve(option: boolean | Options | undefined): Config | undefined {
+export function resolve(
+  option: boolean | Options | undefined,
+  defaultStore: () => Store.AtomicStore,
+): Config | undefined {
   if (!option) return undefined
   const {
     maxBodyBytes = 1024 * 1024,
-    store = Store.memory(),
+    store = defaultStore(),
     ttlMs = 15 * 60 * 1000,
   } = option === true ? {} : option
   if (!(Number.isSafeInteger(maxBodyBytes) && maxBodyBytes >= 0))
@@ -55,28 +61,36 @@ export function resolve(option: boolean | Options | undefined): Config | undefin
 }
 
 /**
- * Runs a paid POST, PUT, PATCH or DELETE request at most once per `Idempotency-Key` and route (method and path).
+ * Runs a paid POST, PUT, PATCH or DELETE request at most once per `Idempotency-Key`, route
+ * (method and path) and Challenge.
  *
- * The first request claims the key before payment. A duplicate with the same Credential and
- * request line gets the stored response; it gets `409` while the first is in progress or when
- * its response was not stored, and `422` when the key was used with another Credential or URL.
+ * The first request claims the key before payment. A duplicate with the same Credential, URL and
+ * application credentials gets the stored response; it gets `409` while the first is in progress
+ * or when its response was not stored, and `422` when the key was used with another request.
  * The claim is released when the first request ends without a paid result, so a retry can pay.
  * Requests without the header or without a Payment Credential run as usual.
  */
 export async function run<result extends Result>(
   config: Config,
   input: Request,
-  credentialHeader: string,
+  credentialHeaders: readonly string[],
   fn: () => Promise<result>,
 ): Promise<result> {
   // Only non-idempotent methods: GET and HEAD retries are already safe.
   if (!methods.has(input.method)) return fn()
   const key = input.headers.get(header)
-  const authorization = input.headers.get(credentialHeader)
-  const payment = authorization === null ? null : Credential.extractPaymentScheme(authorization)
-  if (key === null || payment === null) return fn()
+  if (key === null || x402Headers.some((name) => input.headers.has(name))) return fn()
+  // Exactly one Payment Credential; the route itself rejects none or several.
+  const payments = credentialHeaders.flatMap((name) =>
+    (input.headers.get(name) ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => /^Payment\s+/i.test(value)),
+  )
+  if (payments.length !== 1) return fn()
+  let credential: Credential.Credential
   try {
-    Credential.deserialize(payment)
+    credential = Credential.deserialize(payments[0]!)
   } catch {
     return fn()
   }
@@ -85,8 +99,18 @@ export async function run<result extends Result>(
 
   const { maxBodyBytes, store, ttlMs } = config
   const url = new URL(input.url)
-  const id = `mppx:idempotency:${hash(`${input.method} ${url.pathname}\n${key}`)}`
-  const fingerprint = hash(`${input.method} ${url.pathname}${url.search}\n${payment}`)
+  // Scoped to the Challenge, so another payer's request with the same key is not refused.
+  const id = `mppx:idempotency:${hash(JSON.stringify([input.method, url.pathname, credential.challenge.id, key]))}`
+  const fingerprint = hash(
+    JSON.stringify([
+      url.search,
+      canonical(credential.payload),
+      credential.source ?? null,
+      // Application credentials, so a replay needs the ones the first request had.
+      credentialHeaders.includes('Authorization') ? null : input.headers.get('Authorization'),
+      input.headers.get('Cookie'),
+    ]),
+  )
   const owner = crypto.randomUUID()
 
   const found = await store.update(id, (current) => {
@@ -133,7 +157,13 @@ export async function run<result extends Result>(
     return result
   }
 
-  const save = (response: Response, body: Uint8Array) => {
+  const save = async (response: Response, chunks: readonly Uint8Array[]) => {
+    const body = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0))
+    let offset = 0
+    for (const chunk of chunks) {
+      body.set(chunk, offset)
+      offset += chunk.byteLength
+    }
     const value: Entry = {
       expires: Date.now() + ttlMs,
       fingerprint,
@@ -162,14 +192,14 @@ export async function run<result extends Result>(
         const { done, value } = await reader.read()
         if (done) {
           // Stored before the body ends, so a client that read all of it finds the record.
-          if (chunks) await save(response, Bytes.concat(...chunks)).catch(() => {})
+          if (chunks) await save(response, chunks).catch(() => {})
           controller.close()
           return
         }
         size += value.byteLength
         if (size > maxBodyBytes) chunks = undefined
         // Copied: a producer may reuse the buffer it enqueued.
-        chunks?.push(value.slice())
+        if (value.byteLength > 0) chunks?.push(value.slice())
         controller.enqueue(value)
       },
       cancel(reason) {
@@ -190,6 +220,24 @@ export async function run<result extends Result>(
       return wrapped instanceof Promise ? wrapped.then(record) : record(wrapped)
     },
   }
+}
+
+/** Whether a route option named `idempotency` is this module's, not a Method's own request input. */
+export function isOption(value: unknown): value is boolean | Options {
+  if (typeof value === 'boolean') return true
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return Object.keys(value).every((key) => ['maxBodyBytes', 'store', 'ttlMs'].includes(key))
+}
+
+/** Sorts object members, so a payload with reordered members fingerprints the same. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (typeof value !== 'object' || value === null) return value
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
+  )
 }
 
 function hash(value: string): string {

@@ -31,7 +31,6 @@ function setup(
     { verify: verify as never },
   )
   const mppx = Mppx.create({ methods: [method], realm: 'example.test', secretKey })
-  const handler = mppx.charge({ ...options, ...(idempotency !== undefined && { idempotency }) })
   let runs = 0
   // Runs the route like a framework middleware: a non-200 result is sent as is.
   const fetch = async (
@@ -41,17 +40,17 @@ function setup(
     method = 'POST',
   ) => {
     const init = method === 'GET' ? { headers } : { body: 'x', headers, method }
+    // Built per request, as the middlewares do: the default store is shared.
+    const handler = mppx.charge({ ...options, ...(idempotency !== undefined && { idempotency }) })
     const result = await handler(new Request(target, init))
     if (result.status === 402) return result.challenge
     runs++
     return result.withReceipt(new Response(body))
   }
-  const credential = async () =>
-    Credential.serialize({
-      challenge: await mppx.challenge.mock.charge(options),
-      payload: { token: 'valid' },
-    })
-  return { credential, fetch, runs: () => runs, verify }
+  const challenge = () => mppx.challenge.mock.charge(options)
+  const credential = async (from?: Awaited<ReturnType<typeof challenge>>, token = 'valid') =>
+    Credential.serialize({ challenge: from ?? (await challenge()), payload: { token } })
+  return { challenge, credential, fetch, runs: () => runs, verify }
 }
 
 test('a duplicate gets the stored response without paying or running again', async () => {
@@ -85,13 +84,28 @@ test('off by default and without the header', async () => {
   expect(on.verify).toHaveBeenCalledTimes(4)
 })
 
-test('422 for the same key with another Credential or URL', async () => {
+test('422 for the same key and Challenge with another payload or URL', async () => {
+  const { challenge, credential, fetch, verify } = setup(true)
+  const issued = await challenge()
+  const headers = { Authorization: await credential(issued), 'Idempotency-Key': 'a' }
+  await (await fetch(headers)).text()
+  const payload = await fetch({
+    Authorization: await credential(issued, 'other'),
+    'Idempotency-Key': 'a',
+  })
+  expect(payload.status).toBe(422)
+  expect(payload.headers.get('Content-Type')).toBe('application/problem+json')
+  expect((await fetch(headers, `${url}?page=2`)).status).toBe(422)
+  expect((await fetch({ ...headers, Cookie: 'session=other' })).status).toBe(422)
+  expect(verify).toHaveBeenCalledTimes(1)
+})
+
+test("another payer's Credential with the same key is not refused", async () => {
   const { credential, fetch, verify } = setup(true)
   await (await fetch({ Authorization: await credential(), 'Idempotency-Key': 'a' })).text()
   const other = await fetch({ Authorization: await credential(), 'Idempotency-Key': 'a' })
-  expect(other.status).toBe(422)
-  expect(other.headers.get('Content-Type')).toBe('application/problem+json')
-  expect(verify).toHaveBeenCalledTimes(1)
+  expect(await other.text()).toBe('paid')
+  expect(verify).toHaveBeenCalledTimes(2)
 })
 
 test('409 while the first request is in progress; concurrent duplicates pay once', async () => {
@@ -169,7 +183,7 @@ test('rejects a key over 255 characters and invalid options', async () => {
   })
   expect(response.status).toBe(400)
   expect(verify).not.toHaveBeenCalled()
-  expect(() => setup({ ttlMs: 0 })).toThrowErrorMatchingInlineSnapshot(
+  await expect(setup({ ttlMs: 0 }).fetch({})).rejects.toThrowErrorMatchingInlineSnapshot(
     `[TypeError: idempotency.ttlMs must be a positive integer.]`,
   )
 })
