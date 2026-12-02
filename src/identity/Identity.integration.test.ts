@@ -312,7 +312,8 @@ test('payment check: a failed check rejects with its fixed status and no fresh 4
       type: 'https://paymentauth.org/problems/access-denied',
       title: 'Access Denied',
       status: 403,
-      detail: 'Sanctioned subject. No payment was settled.',
+      // The request carried a Credential, whose payment the client may already have pushed.
+      detail: 'Sanctioned subject.',
     })
     expect(settlements).toBe(before)
   } finally {
