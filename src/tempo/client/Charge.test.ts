@@ -174,6 +174,7 @@ describe('tempo.charge client', () => {
 
     async function pay(options: {
       account?: typeof account | Account.AccessKeyAccount | Address
+      autoSwap?: boolean
       chainFeeToken?: Address
       challenge: Parameters<typeof createChallenge>[0]
       feeToken?: Address
@@ -195,6 +196,14 @@ describe('tempo.charge client', () => {
         signTransaction,
         signTypedData: vi.fn(),
       }))
+      if (options.autoSwap)
+        vi.doMock('../internal/auto-swap.js', () => ({
+          defaultCurrencies: [feeCurrency],
+          findCalls: vi.fn(async () => [
+            { data: '0x5678', to: '0x5555555555555555555555555555555555555555' },
+          ]),
+          resolve: vi.fn(() => ({ slippage: 1, tokenIn: [feeCurrency] })),
+        }))
       try {
         const { charge: chargeWithMockedActions } = await import('./Charge.js')
         const payer = options.account ?? account
@@ -216,6 +225,7 @@ describe('tempo.charge client', () => {
         })
         await chargeWithMockedActions({
           account: payer,
+          ...(options.autoSwap ? { autoSwap: true } : {}),
           ...(options.feeToken ? { feeToken: options.feeToken } : {}),
           getClient: () => client,
         }).createCredential({
@@ -230,6 +240,7 @@ describe('tempo.charge client', () => {
         return { client, sendCallsSync, sendTransactionSync, signTransaction }
       } finally {
         vi.doUnmock('viem/actions')
+        vi.doUnmock('../internal/auto-swap.js')
         vi.resetModules()
       }
     }
@@ -303,6 +314,15 @@ describe('tempo.charge client', () => {
       const accessKey = Account.fromSecp256k1(Secp256k1.randomPrivateKey(), { access: account })
       const { signTransaction } = await pay({
         account: accessKey,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test('leaves the fee token of an auto-swap to the chain', async () => {
+      const { signTransaction } = await pay({
+        autoSwap: true,
         challenge: { supportedModes: ['pull'] },
       })
 

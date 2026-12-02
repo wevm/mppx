@@ -404,6 +404,9 @@ export function charge(parameters: charge.Parameters = {}) {
         // chain (the payer's preference, then the payment currency), as before. The `feeToken`
         // option sets one the key can spend.
         if (TempoAccount.isAccessKeyAccount(account)) return undefined
+        // An auto-swap pays with another token the payer holds, so it may not hold the payment
+        // currency: leave the choice to the chain, as before.
+        if (autoSwap) return undefined
         // Without one the chain picks the payer's preference, then the payment currency.
         return payerFeeToken({ account: account.address, chainId, client, currency })
       })()
