@@ -2989,6 +2989,53 @@ describe('tempo', () => {
       httpServer.close()
     })
 
+    test.each([
+      { name: 'the payment currency', preference: undefined },
+      { name: "the payer's preference", preference: asset },
+    ])('behavior: client sets $name as the fee token', async ({ preference }) => {
+      const payer = privateKeyToAccount(generatePrivateKey())
+      const currency = Addresses.pathUsd
+      await fundAccount({ address: payer.address, token: currency })
+      if (preference) {
+        await fundAccount({ address: payer.address, token: preference })
+        await Actions.fee.setUserTokenSync(client, { account: payer, token: preference })
+      }
+      const currencyServer = Mppx_server.create({
+        methods: [tempo_server.charge({ account: accounts[0], currency, getClient: () => client })],
+        realm,
+        secretKey,
+      })
+      const mppx = Mppx_client.create({
+        polyfill: false,
+        methods: [tempo_client({ account: payer, getClient: () => client })],
+      })
+      const httpServer = await Http.createServer(async (req, res) => {
+        const result = await Mppx_server.toNodeListener(
+          currencyServer.charge({ amount: '1', currency, recipient: accounts[0].address }),
+        )(req, res)
+        if (result.status === 402) return
+        res.end('OK')
+      })
+
+      try {
+        const credential = await mppx.createCredential(await fetch(httpServer.url))
+        const { payload } = Credential.deserialize<{ signature: Hex.Hex; type: 'transaction' }>(
+          credential,
+        )
+        const transaction = TxEnvelopeTempo.deserialize(
+          payload.signature as TxEnvelopeTempo.Serialized,
+        )
+        expect(String(transaction.feeToken).toLowerCase()).toBe(
+          (preference ?? currency).toLowerCase(),
+        )
+
+        const response = await fetch(httpServer.url, { headers: { Authorization: credential } })
+        expect(response.status).toBe(200)
+      } finally {
+        httpServer.close()
+      }
+    })
+
     test('behavior: overrides', async () => {
       const overrideRecipient = accounts[2].address
       const overrideCurrency = asset

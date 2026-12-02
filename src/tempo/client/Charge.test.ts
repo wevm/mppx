@@ -9,6 +9,7 @@ import {
   http,
   isAddressEqual,
   keccak256,
+  zeroAddress,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { tempoLocalnet } from 'viem/chains'
@@ -165,6 +166,189 @@ describe('tempo.charge client', () => {
       vi.doUnmock('viem/actions')
       vi.resetModules()
     }
+  })
+
+  describe('fee token of an unsponsored transaction', () => {
+    const chainId = 42431
+    const feeCurrency = Addresses.pathUsd
+
+    async function pay(options: {
+      account?: typeof account | Account.AccessKeyAccount | Address
+      autoSwap?: boolean
+      chainFeeToken?: Address
+      challenge: Parameters<typeof createChallenge>[0]
+      feeToken?: Address
+      userToken?: Address
+    }) {
+      vi.resetModules()
+      const hash = `0x${'ab'.repeat(32)}`
+      const prepareTransactionRequest = vi.fn(async (_client: unknown, parameters: object) => ({
+        ...parameters,
+        gas: 100n,
+      }))
+      const sendCallsSync = vi.fn(async () => ({ receipts: [{ transactionHash: hash }] }))
+      const sendTransactionSync = vi.fn(async () => ({ transactionHash: hash }))
+      const signTransaction = vi.fn(async (_client: unknown, _parameters: object) => '0xdeadbeef')
+      vi.doMock('viem/actions', () => ({
+        prepareTransactionRequest,
+        sendCallsSync,
+        sendTransactionSync,
+        signTransaction,
+        signTypedData: vi.fn(),
+      }))
+      if (options.autoSwap)
+        vi.doMock('../internal/auto-swap.js', () => ({
+          defaultCurrencies: [feeCurrency],
+          findCalls: vi.fn(async () => [
+            { data: '0x5678', to: '0x5555555555555555555555555555555555555555' },
+          ]),
+          resolve: vi.fn(() => ({ slippage: 1, tokenIn: [feeCurrency] })),
+        }))
+      try {
+        const { charge: chargeWithMockedActions } = await import('./Charge.js')
+        const payer = options.account ?? account
+        const client = createClient({
+          account: payer,
+          chain: {
+            ...tempoLocalnet,
+            id: chainId,
+            ...(options.chainFeeToken ? { feeToken: options.chainFeeToken } : {}),
+          },
+          // Answers the payer's fee-token preference read (none by default).
+          transport: custom({
+            async request({ method }) {
+              if (method === 'eth_call')
+                return `0x${(options.userToken ?? zeroAddress).slice(2).padStart(64, '0')}`
+              throw new Error(`unexpected ${method}`)
+            },
+          }),
+        })
+        await chargeWithMockedActions({
+          account: payer,
+          ...(options.autoSwap ? { autoSwap: true } : {}),
+          ...(options.feeToken ? { feeToken: options.feeToken } : {}),
+          getClient: () => client,
+        }).createCredential({
+          challenge: createChallenge({
+            amount: '1',
+            chainId,
+            currency: feeCurrency,
+            ...options.challenge,
+          }),
+          context: {},
+        })
+        return { client, sendCallsSync, sendTransactionSync, signTransaction }
+      } finally {
+        vi.doUnmock('viem/actions')
+        vi.doUnmock('../internal/auto-swap.js')
+        vi.resetModules()
+      }
+    }
+
+    test('sets the payment currency when it is a fee token on a pull transaction', async () => {
+      const { client, signTransaction } = await pay({ challenge: { supportedModes: ['pull'] } })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: feeCurrency }),
+      )
+    })
+
+    test('sets the payment currency on a push transaction of a challenge that offers a fee payer', async () => {
+      const { client, sendTransactionSync } = await pay({
+        challenge: { feePayer: true, supportedModes: ['push'] },
+      })
+
+      expect(sendTransactionSync).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: feeCurrency }),
+      )
+    })
+
+    test("sets the payer's fee-token preference", async () => {
+      const userToken = '0x20C0000000000000000000000000000000000001'
+      const { signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+        userToken,
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: userToken }),
+      )
+    })
+
+    test('leaves the fee token to the chain when the payment currency is not a fee token', async () => {
+      const { signTransaction } = await pay({
+        challenge: { currency: otherCurrency, supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test("prefers the chain's fee token", async () => {
+      const { signTransaction } = await pay({
+        chainFeeToken: otherCurrency,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: otherCurrency }),
+      )
+    })
+
+    test('prefers the configured fee token', async () => {
+      const { signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+        feeToken: otherCurrency,
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: otherCurrency }),
+      )
+    })
+
+    test('leaves the fee token of an access key to the chain', async () => {
+      const accessKey = Account.fromSecp256k1(Secp256k1.randomPrivateKey(), { access: account })
+      const { signTransaction } = await pay({
+        account: accessKey,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test('leaves the fee token of an auto-swap to the chain', async () => {
+      const { signTransaction } = await pay({
+        autoSwap: true,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test('leaves the fee token to a wallet that sends the calls', async () => {
+      const { sendCallsSync } = await pay({
+        account: account.address,
+        challenge: { supportedModes: ['push'] },
+      })
+
+      expect(sendCallsSync).toHaveBeenCalledOnce()
+      expect(sendCallsSync).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ capabilities: expect.anything() }),
+      )
+    })
+
+    test('leaves the fee token of a sponsored transaction empty', async () => {
+      const { signTransaction } = await pay({
+        challenge: { feePayer: true, supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
   })
 
   test('uses client chain ID when the challenge omits chainId', async () => {

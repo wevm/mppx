@@ -34,10 +34,11 @@ import * as Account from '../../viem/Account.js'
 import * as Client from '../../viem/Client.js'
 import * as z from '../../zod.js'
 import * as Attribution from '../Attribution.js'
+import * as TempoAccount from '../internal/account.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
-import { defaultFeeTokens, resolveFeeToken } from '../internal/fee-token.js'
+import { defaultFeeTokens, payerFeeToken, resolveFeeToken } from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Simulation from '../internal/simulation.js'
@@ -355,19 +356,6 @@ export function charge(parameters: charge.Parameters = {}) {
       }
 
       const calls = machineTokenRoute?.calls ?? [...(swapCalls ?? []), ...transferCalls]
-      const allowedFeeTokens = defaultFeeTokens(chainId)
-      const explicitFeeToken = context?.feeToken ?? parameters.feeToken
-      const feeToken = explicitFeeToken
-        ? explicitFeeToken
-        : machineTokenRoute || isMachineTokenCurrency
-          ? await resolveFeeToken({
-              account: account.address,
-              allowedTokens: allowedFeeTokens,
-              candidateTokens: allowedFeeTokens,
-              client,
-              prioritizeCandidates: true,
-            })
-          : undefined
 
       const mode = (() => {
         const explicitMode = context?.mode ?? parameters.mode
@@ -391,6 +379,36 @@ export function charge(parameters: charge.Parameters = {}) {
         if (supportedModes.includes(preferredMode)) return preferredMode
         if (!supportedModes[0]) throw new Error('Challenge supports no payment mode.')
         return supportedModes[0]
+      })()
+
+      const feeToken = await (async () => {
+        const explicitFeeToken = context?.feeToken ?? parameters.feeToken
+        if (explicitFeeToken) return explicitFeeToken
+        if (machineTokenRoute || isMachineTokenCurrency) {
+          const allowedFeeTokens = defaultFeeTokens(chainId)
+          return resolveFeeToken({
+            account: account.address,
+            allowedTokens: allowedFeeTokens,
+            candidateTokens: allowedFeeTokens,
+            client,
+            prioritizeCandidates: true,
+          })
+        }
+        // A wallet that sends the calls builds the transaction itself and sets its fee token,
+        // knowing the account's preference and key limits. A local account that pushes broadcasts
+        // its own transaction and pays its fee, even for a challenge that offers a fee payer;
+        // otherwise the fee payer picks the fee token of a sponsored transaction.
+        if (mode === 'push' && account.type !== 'local') return undefined
+        if (mode !== 'push' && methodDetails?.feePayer === true) return undefined
+        // An access key's spending limits may not cover another token, so leave the choice to the
+        // chain (the payer's preference, then the payment currency), as before. The `feeToken`
+        // option sets one the key can spend.
+        if (TempoAccount.isAccessKeyAccount(account)) return undefined
+        // An auto-swap pays with another token the payer holds, so it may not hold the payment
+        // currency: leave the choice to the chain, as before.
+        if (autoSwap) return undefined
+        // Without one the chain picks the payer's preference, then the payment currency.
+        return payerFeeToken({ account: account.address, chainId, client, currency })
       })()
 
       const validBefore = (() => {
