@@ -202,6 +202,26 @@ describe('requireHttps', () => {
     expect(s.createCredential).not.toHaveBeenCalled()
   })
 
+  test('Mppx.create and sessionManager keep HTTPS-only mode from a polyfilled global fetch', async () => {
+    const s = setup()
+    const original = globalThis.fetch
+    globalThis.fetch = Fetch.from({ ...s, requireHttps: true })
+    try {
+      const mppx = Mppx.create({ methods: s.methods, polyfill: false })
+      await expect(
+        mppx.createCredential(challengeResponse('http://example.test/paid')),
+      ).rejects.toThrow('HTTPS is required')
+      await expect(
+        sessionManager({ account: '0x0000000000000000000000000000000000000001' }).fetch(
+          'http://example.test/paid',
+        ),
+      ).rejects.toThrow('HTTPS is required')
+    } finally {
+      globalThis.fetch = original
+    }
+    expect(s.createCredential).not.toHaveBeenCalled()
+  })
+
   test('refuses a relative URL outside a browser', async () => {
     const s = setup()
     await expect(Fetch.from({ ...s, requireHttps: true })('/paid')).rejects.toThrow(

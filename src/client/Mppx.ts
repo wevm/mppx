@@ -232,7 +232,7 @@ export function create<
   // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
   const requireHttps =
     (config.requireHttps ?? Https.required()) ||
-    Boolean(config.fetch && Fetch.requiresHttps(config.fetch))
+    Fetch.requiresHttps(config.fetch ?? globalThis.fetch)
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   const identityClient = identity
     ? IdentityClient.from(identity as readonly Identity.Prover[])

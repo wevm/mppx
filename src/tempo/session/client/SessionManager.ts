@@ -231,7 +231,8 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
   const config = resolveSessionManagerConfig(parameters)
   // A fetch in HTTPS-only mode keeps that mode.
   const requireHttps =
-    (parameters.requireHttps ?? Https.required()) || Fetch.requiresHttps(config.fetch)
+    (parameters.requireHttps ?? Https.required()) ||
+    Fetch.requiresHttps(parameters.fetch ?? globalThis.fetch)
   let sessionOrigin: string | undefined
 
   function bindOrigin(input: RequestInfo | URL): string {
