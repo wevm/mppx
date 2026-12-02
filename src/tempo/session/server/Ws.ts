@@ -114,12 +114,13 @@ export async function serve(options: serve.Options): Promise<void> {
     maxBufferedAmount = 1024 * 1024,
     pollIntervalMs = 100,
     route,
+    secure,
     socket,
     store: rawStore,
     url,
   } = options
   const store = 'getChannel' in rawStore ? rawStore : ChannelStore.fromStore(rawStore)
-  const requestUrl = normalizeHttpUrl(url)
+  const requestUrl = normalizeHttpUrl(url, secure)
   const maxQueuedPaymentMessages = 32
   const sendFrame = (data: string) => send(socket, data, { maxBufferedAmount })
 
@@ -393,8 +394,16 @@ export declare namespace serve {
     onChargeCommitted?: MeteredStreamOptions['onChargeCommitted']
     /** @deprecated Use `onChargeCommitted`. */
     settleScheduled?: SettleChargedSessionChannel | undefined
+    /** Whether the client connected over TLS, to this server or to a TLS-terminating proxy.
+     *  Synthetic requests then go to `https:`, so a route with `requireHttps` accepts in-band
+     *  Credentials; `false` sends them to `http:`. Synthetic requests carry no forwarding
+     *  headers, so this, or the scheme of `url`, is how the route learns the real transport.
+     *  @default whether `url` is `wss:` or `https:` */
+    secure?: boolean | undefined
     socket: Socket
     store: ChannelStore.ChannelStore | import('../../../Store.js').Store
+    /** URL the client connected to; synthetic requests go to it, as `https:` for `wss:` and
+     *  `http:` for `ws:` unless `secure` says otherwise. */
     url: string | URL
   }
 }
@@ -428,10 +437,12 @@ function frameByteLength(value: unknown): number | null {
   return bytes
 }
 
-function normalizeHttpUrl(value: string | URL): string {
+function normalizeHttpUrl(value: string | URL, secure?: boolean | undefined): string {
   const url = new URL(value.toString())
   if (url.protocol === 'ws:') url.protocol = 'http:'
   if (url.protocol === 'wss:') url.protocol = 'https:'
+  if (secure !== undefined && (url.protocol === 'http:' || url.protocol === 'https:'))
+    url.protocol = secure ? 'https:' : 'http:'
   return url.toString()
 }
 

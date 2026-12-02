@@ -19,6 +19,7 @@ import * as Challenge from '../../Challenge.js'
 import * as ProofRealm from '../../client/internal/ProofRealm.js'
 import * as Mppx from '../../client/Mppx.js'
 import * as Constants from '../../Constants.js'
+import * as Https from '../../internal/https.js'
 import type { AnyClient } from '../../Method.js'
 import * as Receipt from '../../Receipt.js'
 import { tempo as tempoMethods } from '../../tempo/client/index.js'
@@ -732,6 +733,7 @@ async function createAndSend(
   try {
     // The credential goes to url, so only sign a zero-amount proof for a realm its server owns.
     ProofRealm.assert(challenge, new URL(url), undefined)
+    if (Https.required()) Https.assertSecureUrl(url)
     const credentialContext = await preparePayment(challenge, extensions, initialCredentialContext)
     let credential: string
     if (createCredentialFn) {

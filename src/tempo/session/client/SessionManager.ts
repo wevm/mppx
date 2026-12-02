@@ -10,6 +10,7 @@ import * as ProofRealm from '../../../client/internal/ProofRealm.js'
 import { setCredentialHeader } from '../../../client/internal/protocols/Shared.js'
 import * as Constants from '../../../Constants.js'
 import * as IdentityClient from '../../../identity/Client.js'
+import * as Https from '../../../internal/https.js'
 import * as Account from '../../../viem/Account.js'
 import * as Client from '../../../viem/Client.js'
 import { charge as chargePlugin } from '../../client/Charge.js'
@@ -228,6 +229,10 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
     Client.assertAllowedChainId(parameters.allowedChainIds, clientChainId)
   const allowCustomEscrow = parameters.allowCustomEscrow ?? false
   const config = resolveSessionManagerConfig(parameters)
+  // A fetch in HTTPS-only mode keeps that mode.
+  const requireHttps =
+    (parameters.requireHttps ?? Https.required()) ||
+    Fetch.requiresHttps(parameters.fetch ?? globalThis.fetch)
   let sessionOrigin: string | undefined
 
   function bindOrigin(input: RequestInfo | URL): string {
@@ -237,6 +242,8 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
     )
     if (url.protocol !== 'http:' && url.protocol !== 'https:')
       throw new Error('SessionManager: session payments require an HTTP origin')
+    // Every request the manager sends, and every WebSocket it opens, binds its origin here.
+    if (requireHttps) Https.assertSecureUrl(url)
     const origin = url.origin
     if (sessionOrigin !== undefined && sessionOrigin !== origin)
       throw new Error('SessionManager: session payment origin mismatch')
@@ -464,6 +471,7 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
   })
 
   const wrappedFetch = Fetch.from({
+    requireHttps,
     trustedTempoProofRealms: parameters.trustedTempoProofRealms,
     fetch: guardedFetch,
     identity: inheritedIdentity,
@@ -1248,6 +1256,12 @@ export namespace sessionManager {
       autoSwap?: sessionPlugin.Parameters['autoSwap']
       /** Enables same-route HEAD bootstrap from a server session snapshot before opening a new channel. */
       bootstrap?: boolean | undefined
+      /**
+       * Throws instead of sending a Credential, or opening a WebSocket, to a plain `http:` or `ws:` URL.
+       * Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+       * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+       */
+      requireHttps?: boolean | undefined
       /**
        * Server origins allowed to request bootstrap proofs or session payments for a realm other than their hostname,
        * mapped to that realm, such as `{ 'https://api.example.com': 'MPP Payment' }`.
