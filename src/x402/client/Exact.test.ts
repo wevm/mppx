@@ -8,6 +8,7 @@ import * as Header from '../../internal/x402/Header.js'
 import * as Types from '../../internal/x402/Types.js'
 import * as Assets from '../Assets.js'
 import * as RouteBinding from '../internal/RouteBinding.js'
+import * as TempoSettlement from '../internal/TempoSettlement.js'
 import { canHandleChallenge, createCredential } from './Exact.js'
 
 type X402Challenge = Parameters<typeof createCredential>[0]['challenge']
@@ -430,6 +431,80 @@ describe('x402 exact credential helper', () => {
         },
       }),
     ).toBe(false)
+  })
+})
+
+describe('Tempo facilitator recipient binding (nonce-v1)', () => {
+  const tempoSettlement = '0x5555555555555555555555555555555555555555'
+  const bound = {
+    assetTransferMethod: 'eip3009',
+    name: 'USDC',
+    tempoSettlement,
+    tempoSettlementBinding: 'nonce-v1',
+    version: '2',
+  }
+  const config = { account, currencies: [usdc], networks: [Chains.baseSepolia] } as const
+
+  test('signs a nonce that commits to the Tempo recipient and sends its salt', async () => {
+    const signTypedData = vi.fn<(data: { message: { nonce: string } }) => Promise<'0x1234'>>(
+      async () => '0x1234',
+    )
+    const payments = await Promise.all(
+      [0, 1].map(async () =>
+        Header.decodePaymentSignature(
+          await createCredential({
+            challenge: challenge({ extensions: undefined, extra: bound }),
+            config: { ...config, account: { ...account, signTypedData } as unknown as Account },
+            context: {},
+          }),
+        ),
+      ),
+    )
+    for (const [index, payment] of payments.entries()) {
+      if (!('authorization' in payment.payload)) throw new Error()
+      const salt = payment.payload.tempoSettlementSalt as `0x${string}`
+      expect(salt).toMatch(/^0x[0-9a-f]{64}$/)
+      const nonce = TempoSettlement.nonce({ chainId: 84532, recipient: tempoSettlement, salt })
+      expect(payment.payload.authorization.nonce).toBe(nonce)
+      expect(signTypedData.mock.calls[index]![0].message.nonce).toBe(nonce)
+    }
+    expect((payments[0]!.payload as { tempoSettlementSalt: string }).tempoSettlementSalt).not.toBe(
+      (payments[1]!.payload as { tempoSettlementSalt: string }).tempoSettlementSalt,
+    )
+  })
+
+  test('salts the commitment with the route-bound nonce', async () => {
+    const payment = Header.decodePaymentSignature(
+      await createCredential({ challenge: challenge({ extra: bound }), config, context: {} }),
+    )
+    if (!('authorization' in payment.payload)) throw new Error()
+    const salt = RouteBinding.nonce({
+      accepted: payment.accepted,
+      extensions: payment.extensions!,
+      resource: payment.resource!,
+    })
+    expect(payment.payload.tempoSettlementSalt).toBe(salt)
+    expect(payment.payload.authorization.nonce).toBe(
+      TempoSettlement.nonce({ chainId: 84532, recipient: tempoSettlement, salt }),
+    )
+  })
+
+  test('leaves payments without the binding unsalted', async () => {
+    const payment = Header.decodePaymentSignature(
+      await createCredential({
+        challenge: challenge({ extensions: undefined }),
+        config,
+        context: {},
+      }),
+    )
+    expect(payment.payload).not.toHaveProperty('tempoSettlementSalt')
+  })
+
+  test('refuses the binding without a Tempo recipient', async () => {
+    const { tempoSettlement: _, ...extra } = bound
+    await expect(
+      createCredential({ challenge: challenge({ extra }), config, context: {} }),
+    ).rejects.toThrow('x402 nonce-v1 binding requires a Tempo address in extra.tempoSettlement.')
   })
 })
 
