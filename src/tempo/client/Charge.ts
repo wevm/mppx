@@ -405,7 +405,7 @@ export function charge(parameters: charge.Parameters = {}) {
         // option sets one the key can spend.
         if (TempoAccount.isAccessKeyAccount(account)) return undefined
         // Without one the chain picks the payer's preference, then the payment currency.
-        return payerFeeToken({ chainId, client, currency })
+        return payerFeeToken({ account: account.address, chainId, client, currency })
       })()
 
       const validBefore = (() => {

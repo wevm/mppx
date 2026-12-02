@@ -9,6 +9,7 @@ import {
   http,
   isAddressEqual,
   keccak256,
+  zeroAddress,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { tempoLocalnet } from 'viem/chains'
@@ -176,6 +177,7 @@ describe('tempo.charge client', () => {
       chainFeeToken?: Address
       challenge: Parameters<typeof createChallenge>[0]
       feeToken?: Address
+      userToken?: Address
     }) {
       vi.resetModules()
       const hash = `0x${'ab'.repeat(32)}`
@@ -203,7 +205,14 @@ describe('tempo.charge client', () => {
             id: chainId,
             ...(options.chainFeeToken ? { feeToken: options.chainFeeToken } : {}),
           },
-          transport: http('http://127.0.0.1'),
+          // Answers the payer's fee-token preference read (none by default).
+          transport: custom({
+            async request({ method }) {
+              if (method === 'eth_call')
+                return `0x${(options.userToken ?? zeroAddress).slice(2).padStart(64, '0')}`
+              throw new Error(`unexpected ${method}`)
+            },
+          }),
         })
         await chargeWithMockedActions({
           account: payer,
@@ -242,6 +251,19 @@ describe('tempo.charge client', () => {
       expect(sendTransactionSync).toHaveBeenCalledWith(
         client,
         expect.objectContaining({ feeToken: feeCurrency }),
+      )
+    })
+
+    test("sets the payer's fee-token preference", async () => {
+      const userToken = '0x20C0000000000000000000000000000000000001'
+      const { signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+        userToken,
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: userToken }),
       )
     })
 
