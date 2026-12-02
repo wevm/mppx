@@ -222,7 +222,6 @@ export function create<
     acceptPaymentPolicy = polyfill && typeof globalThis.location !== 'undefined'
       ? 'same-origin'
       : 'always',
-    requireHttps = Https.required(),
     transport = Transport.http() as transport,
     trustedTempoProofRealms,
   } = config
@@ -230,6 +229,10 @@ export function create<
   if ('attestation' in config)
     throw new TypeError('Mppx client `attestation` was replaced by `identity: [prover]`.')
   const rawFetch = Fetch.unwrapFetch(config.fetch ?? globalThis.fetch)
+  // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
+  const requireHttps =
+    (config.requireHttps ?? Https.required()) ||
+    Boolean(config.fetch && Fetch.requiresHttps(config.fetch))
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   const identityClient = identity
     ? IdentityClient.from(identity as readonly Identity.Prover[])

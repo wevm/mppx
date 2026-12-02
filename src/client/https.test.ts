@@ -84,6 +84,25 @@ const paths: readonly [string, (s: Setup, url: string) => Promise<unknown>, bool
     true,
   ],
   [
+    'Mppx.create with an HTTPS-only fetch',
+    (s, url) =>
+      Mppx.create({
+        fetch: Fetch.from({ ...s, requireHttps: true }),
+        methods: s.methods,
+        polyfill: false,
+      }).fetch(url),
+    true,
+  ],
+  [
+    'SessionManager with an HTTPS-only fetch',
+    (s, url) =>
+      sessionManager({
+        account: '0x0000000000000000000000000000000000000001',
+        fetch: Fetch.from({ ...s, requireHttps: true }),
+      }).fetch(url),
+    false,
+  ],
+  [
     'Mppx.fetch',
     (s, url) => Mppx.create({ ...s, polyfill: false, requireHttps: true }).fetch(url),
     true,

@@ -339,8 +339,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     trustedTempoProofRealms,
   } = config
   // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
-  const requireHttps =
-    (config.requireHttps ?? Https.required()) || Boolean((fetch as WrappedFetch)[MPPX_FETCH_HTTPS])
+  const requireHttps = (config.requireHttps ?? Https.required()) || requiresHttps(fetch)
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   // Only an explicitly passed mppx fetch hands down its provers; the global fetch never does.
   const identity = config.identity ?? (config.fetch && identityOf(config.fetch))
@@ -1397,6 +1396,11 @@ function getCallerHeaders(input: RequestInfo | URL, headers: HeadersInit | undef
 /** Returns the identity runner of an mppx fetch wrapper, if it has one. @internal */
 export function identityOf(fetch: typeof globalThis.fetch): IdentityClient.Client | undefined {
   return (fetch as WrappedFetch)[MPPX_FETCH_IDENTITY]
+}
+
+/** Whether `fetch` is an mppx fetch wrapper in HTTPS-only mode. @internal */
+export function requiresHttps(fetch: typeof globalThis.fetch): boolean {
+  return Boolean((fetch as WrappedFetch)[MPPX_FETCH_HTTPS])
 }
 
 /** Returns the spending options of an mppx fetch wrapper, if it sets any. @internal */

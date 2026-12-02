@@ -229,7 +229,9 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
     Client.assertAllowedChainId(parameters.allowedChainIds, clientChainId)
   const allowCustomEscrow = parameters.allowCustomEscrow ?? false
   const config = resolveSessionManagerConfig(parameters)
-  const requireHttps = parameters.requireHttps ?? Https.required()
+  // A fetch in HTTPS-only mode keeps that mode.
+  const requireHttps =
+    (parameters.requireHttps ?? Https.required()) || Fetch.requiresHttps(config.fetch)
   let sessionOrigin: string | undefined
 
   function bindOrigin(input: RequestInfo | URL): string {
