@@ -191,6 +191,17 @@ describe('http', () => {
       expect(transport.getCredential(request)?.challenge.id).toBe(challenge.id)
     })
 
+    test('reads the Payment credential the count counted, past a quoted comma', () => {
+      const transport = Transport.http()
+      const request = new Request('https://example.com', {
+        headers: {
+          Authorization: `Digest realm="a, Payment bogus", ${Credential.serialize(credential)}`,
+        },
+      })
+
+      expect(transport.getCredential(request)?.challenge.id).toBe(challenge.id)
+    })
+
     test('uses Payment-Authorization when application authentication is required', () => {
       const transport = Transport.http({ requiresAuth: true })
       const request = new Request('https://example.com', {
