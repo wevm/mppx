@@ -218,6 +218,14 @@ export function charge<const parameters extends charge.Parameters>(
 
     if (isZeroAmount && payload.type !== 'proof')
       throw new MismatchError('Zero-amount challenges require a proof credential.', {})
+    // Requests are issued with 1 to 10 splits; a credential for a request outside that bound
+    // (built by hand, not by this server) is refused before any transfer is matched.
+    const splits = methodDetails?.splits as readonly unknown[] | undefined
+    if (splits !== undefined && (splits.length === 0 || splits.length > maxSplits))
+      throw new MismatchError(
+        `Challenges with splits must have 1 to ${maxSplits} splits, not ${splits.length}.`,
+        {},
+      )
 
     // Request-level local sponsorship takes precedence over the hosted provider.
     const localFeePayer = Account.is(request.feePayer) ? request.feePayer : feePayer
@@ -320,11 +328,19 @@ export function charge<const parameters extends charge.Parameters>(
     if (supportedModes && !supportedModes.includes('push'))
       throw new MismatchError('Hash credentials are not supported for this challenge.', {})
     // Read from the signed Challenge, which can differ from the route's current request.
-    const offered = credential.challenge.request.methodDetails as { memo?: unknown } | undefined
+    const offered = credential.challenge.request.methodDetails as
+      | { feePayer?: unknown; memo?: unknown }
+      | undefined
     // A server memo is shared by every payer of a route, so it can't bind a pushed transfer
     // to the client that claims it.
     if (offered?.memo !== undefined)
       throw new MismatchError('Hash credentials are not supported for a challenge with a memo.', {})
+    // A sponsored charge is paid only with a transaction the server co-signs.
+    if (offered?.feePayer === true)
+      throw new MismatchError(
+        'Hash credentials are not supported for a challenge with a fee payer.',
+        {},
+      )
 
     const source = parseHashCredentialSource({
       chainId: chainId ?? client.chain?.id,
@@ -2251,6 +2267,9 @@ async function isActiveAccessKey(
     return false
   }
 }
+
+/** The most splits a charge request may carry (`req-tempo-charge-042`). */
+const maxSplits = 10
 
 const ambiguousErrorNames = new Set([
   'AbortError',

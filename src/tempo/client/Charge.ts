@@ -120,12 +120,13 @@ export function charge(parameters: charge.Parameters = {}) {
     canHandleChallenge({ challenge }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
-        // A challenge with a server memo can't be paid by push, so one that takes only push
-        // can't be paid at all: leave it for another offer.
+        // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
+        // only push can't be paid at all: leave it for another offer.
         const { amount, methodDetails } = challenge.request as ChargeRequest
         const modes = methodDetails?.supportedModes as readonly string[] | undefined
         if (
-          (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined &&
+          ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined ||
+            methodDetails?.feePayer === true) &&
           modes &&
           !modes.includes('pull') &&
           BigInt(amount) > 0n
@@ -362,9 +363,14 @@ export function charge(parameters: charge.Parameters = {}) {
         // A server memo is shared by every payer of a route, so the server refuses a pushed payment
         // that carries it: pay such a challenge with a transaction.
         const serverMemo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
+        // A sponsored charge is paid only with a transaction the server co-signs, never by push
+        // (`req-tempo-charge-031`).
+        const sponsored = methodDetails?.feePayer === true
         if (explicitMode) {
           if (serverMemo && explicitMode === 'push')
             throw new Error('Push mode is not supported for a challenge with a memo.')
+          if (sponsored && explicitMode === 'push')
+            throw new Error('Push mode is not supported for a challenge with a fee payer.')
           if (!supportedModes.includes(explicitMode))
             throw new Error(`Challenge does not support ${explicitMode} mode.`)
           return explicitMode
@@ -373,6 +379,11 @@ export function charge(parameters: charge.Parameters = {}) {
         if (serverMemo) {
           if (!supportedModes.includes('pull'))
             throw new Error('Challenge has a memo but does not support pull mode.')
+          return 'pull'
+        }
+        if (sponsored) {
+          if (!supportedModes.includes('pull'))
+            throw new Error('Challenge has a fee payer but does not support pull mode.')
           return 'pull'
         }
         const preferredMode = account.type === 'json-rpc' ? 'push' : 'pull'
@@ -396,8 +407,8 @@ export function charge(parameters: charge.Parameters = {}) {
         }
         // A wallet that sends the calls builds the transaction itself and sets its fee token,
         // knowing the account's preference and key limits. A local account that pushes broadcasts
-        // its own transaction and pays its fee, even for a challenge that offers a fee payer;
-        // otherwise the fee payer picks the fee token of a sponsored transaction.
+        // its own transaction and pays its fee; the fee payer picks the fee token of a sponsored
+        // transaction.
         if (mode === 'push' && account.type !== 'local') return undefined
         if (mode !== 'push' && methodDetails?.feePayer === true) return undefined
         // An access key's spending limits may not cover another token, so leave the choice to the
