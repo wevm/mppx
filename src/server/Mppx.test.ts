@@ -107,6 +107,84 @@ describe('create', () => {
       vi.unstubAllEnvs()
     }
   })
+
+  test('error: rejects a short secret key in a list', () => {
+    expect(() =>
+      Mppx.create({ methods: [method], realm, secretKey: [secretKey, 'short'] }),
+    ).toThrow('Secret key must be at least 32 bytes.')
+  })
+
+  test('error: rejects an empty secret key list', () => {
+    expect(() => Mppx.create({ methods: [method], realm, secretKey: [] })).toThrow(
+      'Missing secret key.',
+    )
+  })
+})
+
+describe('secret key rotation', () => {
+  const previousSecretKey = 'previous-secret-key-previous-secret-key'
+  const rotatedSecretKeys = [secretKey, previousSecretKey]
+  const options = {
+    amount: '1000',
+    currency: '0x0000000000000000000000000000000000000001',
+    expires: new Date(Date.now() + 60_000).toISOString(),
+  }
+  const mockMethod = Method.toServer(
+    Method.from({
+      name: 'mock',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string() }),
+      },
+    }),
+    {
+      async verify() {
+        return {
+          method: 'mock',
+          reference: 'tx-mock',
+          status: 'success' as const,
+          timestamp: new Date().toISOString(),
+        }
+      },
+    },
+  )
+
+  function create(keys: string | readonly string[]) {
+    return Mppx.create({ methods: [mockMethod], realm, secretKey: keys })
+  }
+
+  function request(challenge: Challenge.Challenge) {
+    return new Request('https://example.com/resource', {
+      headers: {
+        Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
+      },
+    })
+  }
+
+  test('issues challenges with the first secret key', async () => {
+    const challenge = await create(rotatedSecretKeys).challenge.mock.charge(options)
+
+    expect(Challenge.verify(challenge, { secretKey })).toBe(true)
+    expect(Challenge.verify(challenge, { secretKey: previousSecretKey })).toBe(false)
+  })
+
+  test('route accepts challenges issued under a previous secret key', async () => {
+    const challenge = await create(previousSecretKey).challenge.mock.charge(options)
+
+    expect((await create(rotatedSecretKeys).charge(options)(request(challenge))).status).toBe(200)
+    expect((await create(secretKey).charge(options)(request(challenge))).status).toBe(402)
+  })
+
+  test('verifyCredential accepts challenges issued under a previous secret key', async () => {
+    const challenge = await create(previousSecretKey).challenge.mock.charge(options)
+    const credential = Credential.from({ challenge, payload: { token: 'valid' } })
+
+    expect((await create(rotatedSecretKeys).verifyCredential(credential)).status).toBe('success')
+    await expect(create(secretKey).verifyCredential(credential)).rejects.toThrow(
+      'challenge was not issued by this server',
+    )
+  })
 })
 
 describe('multi-method intent handler', () => {

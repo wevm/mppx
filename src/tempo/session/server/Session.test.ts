@@ -3214,6 +3214,7 @@ describe('precompile server session unit guardrails', () => {
       rawStore: Store.AtomicStore
       recipient?: Address | undefined
       resolveChannelId?: ResolveSessionChannelId | undefined
+      secretKey?: string | readonly string[] | undefined
     }) {
       return Mppx_server.create({
         methods: [
@@ -3231,7 +3232,7 @@ describe('precompile server session unit guardrails', () => {
           }),
         ],
         realm: 'api.example.com',
-        secretKey: 'test-secret-key-test-secret-key-32',
+        secretKey: parameters.secretKey ?? 'test-secret-key-test-secret-key-32',
       }).session({
         amount: '1',
         decimals: 0,
@@ -3405,6 +3406,22 @@ describe('precompile server session unit guardrails', () => {
       expect(response.status).toBe(204)
       expect(response.headers.get(Constants.Headers.paymentSession)).toBeNull()
       expect(response.headers.get(Constants.Headers.paymentSessionSnapshot)).toBeNull()
+    })
+
+    test('proof for a challenge issued under a previous secret key is accepted', async () => {
+      const rawStore = Store.memory()
+      const previousSecretKey = 'previous-secret-key-previous-secret-key'
+      const previous = createBootstrapRoute({ rawStore, secretKey: previousSecretKey })
+      const authorization = await createBootstrapCredential(await bootstrapResponse(previous))
+
+      const current = createBootstrapRoute({ rawStore })
+      expect((await bootstrapResponse(current, authorization)).status).toBe(402)
+
+      const rotated = createBootstrapRoute({
+        rawStore,
+        secretKey: ['test-secret-key-test-secret-key-32', previousSecretKey],
+      })
+      expect((await bootstrapResponse(rotated, authorization)).status).toBe(204)
     })
 
     test('replayed proof is rejected before channel resolution', async () => {
