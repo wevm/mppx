@@ -254,9 +254,9 @@ describe('tempo.charge client', () => {
       )
     })
 
-    test('sets the payment currency on a push transaction of a challenge that offers a fee payer', async () => {
+    test('sets the payment currency on a push transaction', async () => {
       const { client, sendTransactionSync } = await pay({
-        challenge: { feePayer: true, supportedModes: ['push'] },
+        challenge: { supportedModes: ['push'] },
       })
 
       expect(sendTransactionSync).toHaveBeenCalledWith(
@@ -708,6 +708,109 @@ describe('tempo.charge client', () => {
       expect(sendCallsSync).not.toHaveBeenCalled()
       expect(result).not.toBeInstanceOf(Error)
       expect((result as Credential.Credential).payload).toMatchObject({ type: 'transaction' })
+    })
+  })
+
+  describe('a challenge that offers a fee payer', () => {
+    async function pay(parameters: {
+      account: 'json-rpc' | 'local'
+      mode?: 'pull' | 'push' | undefined
+      supportedModes: readonly ('pull' | 'push')[]
+    }) {
+      vi.resetModules()
+      const sendCallsSync = vi.fn(async () => ({
+        receipts: [{ transactionHash: `0x${'ab'.repeat(32)}` }],
+      }))
+      const sendTransactionSync = vi.fn(async () => ({
+        transactionHash: `0x${'ab'.repeat(32)}`,
+      }))
+      const signTransaction = vi.fn(async () => '0xdeadbeef')
+      vi.doMock('viem/actions', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('viem/actions')>()),
+        prepareTransactionRequest: vi.fn(async () => ({})),
+        sendCallsSync,
+        sendTransactionSync,
+        signTransaction,
+      }))
+      try {
+        const { charge: chargeWithMockedActions } = await import('./Charge.js')
+        const payer = parameters.account === 'local' ? account : account.address
+        const client = createClient({
+          account: payer,
+          chain: { ...tempoLocalnet, id: 42431 },
+          transport: http('http://127.0.0.1'),
+        })
+        const result = await chargeWithMockedActions({
+          account: payer,
+          getClient: () => client,
+          ...(parameters.mode ? { mode: parameters.mode } : {}),
+        })
+          .createCredential({
+            challenge: createChallenge({
+              amount: '1',
+              chainId: 42431,
+              feePayer: true,
+              supportedModes: parameters.supportedModes,
+            }),
+            context: {},
+          })
+          .then(
+            (credential) => Credential.deserialize(credential),
+            (error: Error) => error,
+          )
+        return { result, sendCallsSync, sendTransactionSync, signTransaction }
+      } finally {
+        vi.doUnmock('viem/actions')
+        vi.resetModules()
+      }
+    }
+
+    test.each(['json-rpc', 'local'] as const)(
+      'refuses a push-only challenge without paying (%s account)',
+      async (kind) => {
+        const { result, sendCallsSync, sendTransactionSync, signTransaction } = await pay({
+          account: kind,
+          supportedModes: ['push'],
+        })
+        expect(result).toBeInstanceOf(Error)
+        expect((result as Error).message).toBe(
+          'Challenge has a fee payer but does not support pull mode.',
+        )
+        expect(sendCallsSync).not.toHaveBeenCalled()
+        expect(sendTransactionSync).not.toHaveBeenCalled()
+        expect(signTransaction).not.toHaveBeenCalled()
+      },
+    )
+
+    test('refuses an explicit push', async () => {
+      const { result, sendTransactionSync } = await pay({
+        account: 'local',
+        mode: 'push',
+        supportedModes: ['pull', 'push'],
+      })
+      expect(result).toBeInstanceOf(Error)
+      expect((result as Error).message).toBe(
+        'Push mode is not supported for a challenge with a fee payer.',
+      )
+      expect(sendTransactionSync).not.toHaveBeenCalled()
+    })
+
+    test('pays a JSON-RPC account by pull instead of its preferred push', async () => {
+      const { result, sendCallsSync } = await pay({
+        account: 'json-rpc',
+        supportedModes: ['pull', 'push'],
+      })
+      expect(sendCallsSync).not.toHaveBeenCalled()
+      expect(result).not.toBeInstanceOf(Error)
+      expect((result as Credential.Credential).payload).toMatchObject({ type: 'transaction' })
+    })
+
+    test('skips a push-only offer', () => {
+      const method = charge({ account })
+      const offer = (supportedModes: readonly ('pull' | 'push')[]) =>
+        createChallenge({ amount: '1', chainId: 42431, feePayer: true, supportedModes })
+      expect(method.canHandleChallenge!({ challenge: offer(['push']) } as never)).toBe(false)
+      expect(method.canHandleChallenge!({ challenge: offer(['pull', 'push']) } as never)).toBe(true)
     })
   })
 
@@ -1692,15 +1795,15 @@ describe('tempo.charge client', () => {
       expect(signTransaction).not.toHaveBeenCalled()
     })
 
-    test('signs a sponsored challenge expiring in under 15 seconds in push mode', async () => {
-      const { prepareTransactionRequest, result, sendTransactionSync } = await sign({
-        expires: at(base + 5),
+    test('refuses a sponsored push-only challenge without broadcasting', async () => {
+      const { result, sendTransactionSync, signTransaction } = await sign({
+        expires: at(base + 300),
         feePayer: true,
         supportedModes: ['push'],
       })
-      expect(result).toBeUndefined()
-      expect(prepareTransactionRequest).not.toHaveBeenCalled()
-      expect(sendTransactionSync).toHaveBeenCalledOnce()
+      expect(result?.message).toBe('Challenge has a fee payer but does not support pull mode.')
+      expect(signTransaction).not.toHaveBeenCalled()
+      expect(sendTransactionSync).not.toHaveBeenCalled()
     })
 
     test('signs an unsponsored challenge expiring in under 15 seconds', async () => {

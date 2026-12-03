@@ -142,3 +142,79 @@ describe('tempo.charge hash credential binding', () => {
     expect(many.hashes).toBe(one.hashes)
   })
 })
+
+describe('tempo.charge credential request bounds', () => {
+  /** Verifies a hash credential for a challenge with these method details, against a node with no receipt. */
+  async function verify(methodDetails: Record<string, unknown>) {
+    const rpcCalls: string[] = []
+    const client = createClient({
+      chain: tempoModerato,
+      transport: custom({
+        async request({ method }) {
+          if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+          rpcCalls.push(method)
+          throw new Error(`unexpected ${method}`)
+        },
+      }),
+    })
+    const [method] = tempo.charge({
+      account: merchant,
+      currency,
+      getClient: () => client,
+      store: Store.memory(),
+      testnet: true,
+    })
+    const request = {
+      amount: '1000',
+      currency,
+      methodDetails: { chainId: tempoModerato.id, ...methodDetails },
+      recipient: merchant,
+    }
+    const challenge = Challenge.from({
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      id: 'challenge-123',
+      intent: 'charge',
+      method: 'tempo',
+      // Carries a per-issuance nonce, which hash credentials need.
+      opaque: 'eyJfbXBwX25vbmNlIjoiQVFJREJBVUdCd2dKQ2dzTURRNFBFQSJ9',
+      realm,
+      request,
+    })
+    const credential = Credential.from({ challenge, payload: { hash, type: 'hash' } })
+    const result = await method
+      .verify({ credential, request } as never)
+      .catch((error: Error) => error)
+    return { result, rpcCalls }
+  }
+
+  const splits = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      amount: '10',
+      recipient: `0x${(0x1001 + index).toString(16).padStart(40, '0')}`,
+    }))
+
+  test('refuses a hash credential for a challenge with a fee payer (req-tempo-charge-031)', async () => {
+    const { result, rpcCalls } = await verify({ feePayer: true })
+    expect((result as Error).message).toContain(
+      'Hash credentials are not supported for a challenge with a fee payer.',
+    )
+    expect(rpcCalls).toEqual([])
+  })
+
+  test.each([0, 11])(
+    'refuses a challenge with %i splits (req-tempo-charge-010, req-tempo-charge-042)',
+    async (count) => {
+      const { result, rpcCalls } = await verify({ splits: splits(count) })
+      expect((result as Error).message).toContain(
+        `Challenges with splits must have 1 to 10 splits, not ${count}.`,
+      )
+      expect(rpcCalls).toEqual([])
+    },
+  )
+
+  test.each([1, 10])('checks the transfers of a challenge with %i splits', async (count) => {
+    const { result, rpcCalls } = await verify({ splits: splits(count) })
+    expect((result as Error).message).not.toContain('Challenges with splits must have')
+    expect(rpcCalls).toContain('eth_getTransactionReceipt')
+  })
+})
