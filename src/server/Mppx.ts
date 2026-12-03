@@ -1401,7 +1401,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenged.requirements.length > 0 &&
           response instanceof globalThis.Response
         )
-          response = withIdentityRequirements(response, challenged.requirements) as typeof response
+          response = (await withPaymentCheckHeaders(
+            withIdentityRequirements(response, challenged.requirements),
+            paymentCheck,
+          )) as typeof response
         if (isIssuedChallengeResponse(response))
           await events.emit(
             'challenge.created',
@@ -3120,6 +3123,34 @@ function withIdentityRequirements(
   )
 }
 
+/** Adds the headers a payment check returns for a 402's Payment Challenges. */
+async function withPaymentCheckHeaders(
+  response: Response,
+  paymentCheck: Identity.PaymentCheck | undefined,
+): Promise<Response> {
+  if (!paymentCheck?.challenge || !response.headers.has(paymentAuthChallengeHeader)) return response
+  const extra = await paymentCheck.challenge({
+    challenges: Challenge.fromHeadersList(response.headers),
+  })
+  if (!extra) return response
+  return withHeaders(response, (headers) => setPaymentCheckHeaders(headers, paymentCheck, extra))
+}
+
+/** Sets a payment check's 402 headers, each of which it must list in `headers.response`. */
+function setPaymentCheckHeaders(
+  headers: Headers,
+  paymentCheck: Identity.PaymentCheck,
+  extra: HeadersInit | undefined,
+): void {
+  if (!extra) return
+  const allowed = new Set(paymentCheck.headers?.response?.map((name) => name.toLowerCase()))
+  new Headers(extra).forEach((value, name) => {
+    if (!allowed.has(name))
+      throw new TypeError(`Payment check header "${name}" must be listed in its headers.response.`)
+    headers.set(name, value)
+  })
+}
+
 /** Rebuilds a 402 with edited headers, keeping the x402 requirements it withholds. */
 function withHeaders(response: Response, edit: (headers: Headers) => void): Response {
   const headers = new Headers(response.headers)
@@ -3592,11 +3623,22 @@ function composeHandlers(
       }
     }
 
-    if (identityRequirements.length > 0)
+    if (identityRequirements.length > 0) {
       mergedHeaders.set(
         IdentityRequirements.header,
         IdentityRequirements.serialize(identityRequirements),
       )
+      // The payment check's own 402 headers cover every merged Challenge, not one offer's.
+      const [paymentCheck] = paymentChecks
+      if (paymentCheck?.challenge && mergedHeaders.has(paymentAuthChallengeHeader))
+        setPaymentCheckHeaders(
+          mergedHeaders,
+          paymentCheck,
+          await paymentCheck.challenge({
+            challenges: Challenge.fromHeadersList(mergedHeaders),
+          }),
+        )
+    }
 
     // Collect html-enabled handlers and their challenges
     const htmlEntries = challengeEntries.filter((entry) => entry.handler._internal?.html)
