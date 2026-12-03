@@ -40,25 +40,33 @@ jobs:
       pull-requests: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/secure-runner@252d87d9636b94551796b4b8a5cb4e27b8916cf6 # 2026-10-12T22-06-06Z-252d87d9
 
-      - name: Read Dependabot metadata
-        id: metadata
-        uses: tempoxyz/gh-actions/vendor/dependabot/fetch-metadata@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
-
+      # Reads the updated-dependencies block Dependabot writes into its commit
+      # message, instead of dependabot/fetch-metadata, which this
+      # organization's Actions allowlist doesn't include.
       - name: Decide whether to merge
         id: decide
         env:
-          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
-          GROUP: ${{ steps.metadata.outputs.dependency-group }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
         run: |
-          merge=false
-          case "$UPDATE_TYPE" in
-            version-update:semver-patch|version-update:semver-minor) merge=true ;;
-          esac
-          case "$GROUP" in
-            *security) merge=false; echo "Security update: left for a person" ;;
-          esac
+          message=$(gh api "repos/$REPO/commits/$HEAD_SHA" --jq .commit.message)
+          types=$(sed -n 's/^ *update-type: *//p' <<<"$message" | sort -u)
+          groups=$(sed -n 's/^ *dependency-group: *//p' <<<"$message" | sort -u)
+          echo "Update types: ${types:-none}"
+          echo "Groups: ${groups:-none}"
+
+          merge=true
+          if [ -z "$types" ] || grep -qvE '^version-update:semver-(patch|minor)$' <<<"$types"; then
+            merge=false
+            echo "Not only patch or minor updates: left for a person"
+          fi
+          if grep -q 'security$' <<<"$groups"; then
+            merge=false
+            echo "Security update: left for a person"
+          fi
           echo "merge=$merge" >> "$GITHUB_OUTPUT"
 
       - name: Wait for checks
