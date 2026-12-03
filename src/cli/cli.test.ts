@@ -3515,6 +3515,28 @@ describe('sign', () => {
     expect(stderr).toContain('Challenge is valid')
   })
 
+  test('--dry-run: prints the decoded challenges', async () => {
+    const { exitCode, output } = await serve([
+      'sign',
+      '--dry-run',
+      '--challenge',
+      validChallenge,
+      '--json',
+    ])
+    expect(exitCode).toBeUndefined()
+    expect(JSON.parse(output)).toMatchObject({
+      challenges: [
+        {
+          id: 'test',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'test',
+          request: { amount: '1000', methodDetails: { chainId: 1337 } },
+        },
+      ],
+    })
+  })
+
   test('--dry-run: rejects an invalid challenge', async () => {
     const { exitCode, output } = await serve([
       'sign',
