@@ -283,3 +283,6 @@ async function readJson(response: Response, signal?: AbortSignal | undefined): P
     signal?.removeEventListener('abort', stop)
   }
 }
+
+/** An `spt` callback for `stripe.charge` that pays with the user's Link wallet. */
+export { spt } from './Spt.js'
