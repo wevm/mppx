@@ -7,15 +7,17 @@ name: Dependabot
 # SDKs call; that one mints its merge token through tempoxyz's github-sts,
 # which this repository is outside of, so this job merges with GITHUB_TOKEN.
 #
-# pull_request_target gives Dependabot runs a write token (a pull_request
-# run gets a read-only one). The job never checks out or runs the pull
+# Runs on pull_request: GitHub blocks pull_request_target on public
+# repositories by default. Dependabot's pull_request token is read-only
+# unless the job asks for more, so the job's permissions below grant the
+# write access the merge needs. The job never checks out or runs the pull
 # request's code: it only reads checks and merges through the API.
 #
 # Claude Code Review is an advisory bot, not a gate, so the wait ignores it.
 # A run that times out or sees a failure exits; Dependabot's next rebase or a
 # re-run tries again.
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] Dependabot-only API automation; never executes PR code.
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions: {}
