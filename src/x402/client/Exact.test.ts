@@ -419,6 +419,29 @@ describe('x402 exact credential helper', () => {
       label: 'an amount over policy',
       overrides: { amount: '10001' },
     },
+    {
+      label: 'a nonce-v1 binding without a Tempo recipient',
+      overrides: {
+        extra: {
+          assetTransferMethod: 'eip3009',
+          name: 'USDC',
+          tempoSettlementBinding: 'nonce-v1',
+          version: '2',
+        },
+      },
+    },
+    {
+      label: 'a nonce-v1 binding with a malformed Tempo recipient',
+      overrides: {
+        extra: {
+          assetTransferMethod: 'eip3009',
+          name: 'USDC',
+          tempoSettlement: '0x1234',
+          tempoSettlementBinding: 'nonce-v1',
+          version: '2',
+        },
+      },
+    },
   ])('does not claim support for $label', ({ overrides }) => {
     expect(
       canHandleChallenge({

@@ -93,6 +93,8 @@ export function canHandleChallenge(parameters: canHandleChallenge.Parameters): b
   try {
     accepted = Types.toPaymentRequirements(request)
     assertPolicy(parameters.config, accepted)
+    // An offer asking for the Tempo recipient binding without a valid recipient can't be signed.
+    TempoSettlement.recipientOf(accepted)
   } catch {
     return false
   }
