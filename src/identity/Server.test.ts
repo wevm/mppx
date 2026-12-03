@@ -280,6 +280,20 @@ test('server transitions: request-stage rejection', async () => {
   ])
 })
 
+test('server transitions: a 403 for a request with a Credential claims nothing about settlement', async () => {
+  const state = Identity.Server.transition(Identity.Server.initial, {
+    type: 'verified',
+    outcome: Identity.Server.decide([{ status: 'forbidden', reason: 'Not on the list.' }]),
+  })
+  if (state.phase !== 'rejected') throw new Error()
+  expect(await Identity.Server.toResponse(state, { credential: true }).json()).toEqual({
+    type: Identity.Server.accessDeniedType,
+    title: 'Access Denied',
+    status: 403,
+    detail: 'Not on the list.',
+  })
+})
+
 test('server transitions: only a 403 rejection gets a Problem Details body', async () => {
   const { initial, transition, toResponse } = Identity.Server
   const respond = async (outcome: Identity.Server.Outcome) => {

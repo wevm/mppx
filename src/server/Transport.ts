@@ -278,33 +278,11 @@ export function paymentCredentialCount(headers: Headers): number {
     .reduce(
       (total, value) =>
         total +
-        (value && value.length <= maxCredentialHeaderLength ? countPaymentCredentials(value) : 0),
+        (value && value.length <= maxCredentialHeaderLength
+          ? Credential.paymentSchemes(value).length
+          : 0),
       0,
     )
-}
-
-/**
- * Counts the Payment credentials (`Payment <token>`) in a comma-joined credential field value.
- * Commas inside quoted strings (another scheme's auth-params) don't separate credentials.
- */
-function countPaymentCredentials(value: string): number {
-  let count = 0
-  let start = 0
-  let quoted = false
-  for (let i = 0; i <= value.length; i++) {
-    const char = value[i]
-    if (quoted) {
-      if (char === '\\') i++
-      else if (char === '"') quoted = false
-      continue
-    }
-    if (char === '"') quoted = true
-    else if (char === ',' || i === value.length) {
-      if (/^\s*Payment\s+\S/i.test(value.slice(start, i))) count++
-      start = i + 1
-    }
-  }
-  return count
 }
 
 function withPrivateCacheControl(value: string | null): string {

@@ -1277,7 +1277,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
               )
             : IdentityServer.none,
       })
-      if (identityState.phase === 'rejected') return identityRejection(identityState)
+      if (identityState.phase === 'rejected')
+        return identityRejection(identityState, {
+          credential: Transport.paymentCredentialCount((input as globalThis.Request).headers) > 0,
+        })
       // Runs the payment check (if any) for a Challenge: on the paid retry with its Credential,
       // or without one before `authorize`.
       const checkIdentity = async (
@@ -1851,7 +1854,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         })
         // The client may already have pushed this payment, so a fresh 402 would invite it to
         // pay again. Reject without a Challenge, like a replayed Credential.
-        return identityRejection(checked)
+        return identityRejection(checked, { credential: true })
       }
 
       const replay = (receipt: Receipt.Receipt) =>
@@ -3098,9 +3101,10 @@ const paymentAuthChallengeHeader = Constants.Headers.wwwAuthenticate
 /** Builds the result of an identity rejection: the rejection response on the non-200 branch. */
 function identityRejection(
   state: Extract<IdentityServer.State, { phase: 'rejected' }>,
+  options: IdentityServer.toResponse.Options,
 ): MethodFn.Response {
   return {
-    challenge: IdentityServer.toResponse(state),
+    challenge: IdentityServer.toResponse(state, options),
     rejection: state.rejection,
     status: 402,
   } as MethodFn.Response
