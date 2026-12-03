@@ -263,6 +263,51 @@ test('a route with digest binds its challenge to the request body', async () => 
   expect(await paid.text()).toBe(body)
 })
 
+test('a route with digest issues an RFC 9530 byte-sequence digest', async () => {
+  const { mppx } = setup()
+  const handler = mppx.charge({ ...options, digest: true })
+  const issued = await handler(new Request(url, { body: '{"prompt":"hello"}', method: 'POST' }))
+  if (issued.status !== 402) throw new Error('expected a challenge')
+  expect(issued.challenge.headers.get('WWW-Authenticate')).toMatch(
+    /digest="sha-256=:[A-Za-z0-9+/]+=*:"/,
+  )
+})
+
+test.each([
+  ['a route with digest', true],
+  ['a route without digest', false],
+] as const)(
+  '%s accepts a credential echoing the bare digest earlier versions issued',
+  async (_, digest) => {
+    const { mppx, verify } = setup()
+    const handler = digest ? mppx.charge({ ...options, digest: true }) : mppx.charge(options)
+    const body = JSON.stringify({ prompt: 'hello' })
+    const bare = BodyDigest.compute(body).replace(/^sha-256=:(.*):$/, 'sha-256=$1')
+    expect(bare).not.toContain(':')
+    const challenge = Challenge.from({
+      ...options,
+      digest: bare as BodyDigest.BodyDigest,
+      intent: 'charge',
+      method: 'mock',
+      realm,
+      request: { amount: '1', currency: 'USD' },
+      secretKey,
+    })
+    const request = (payload: string) =>
+      new Request(url, {
+        body: payload,
+        headers: { Authorization: authorization(challenge) },
+        method: 'POST',
+      })
+
+    const mismatch = await handler(request(JSON.stringify({ prompt: 'other' })))
+    expect(mismatch.status).toBe(402)
+    expect(verify).not.toHaveBeenCalled()
+    expect((await handler(request(body))).status).toBe(200)
+    expect(verify).toHaveBeenCalledTimes(1)
+  },
+)
+
 test('a route with digest rejects a credential without one', async () => {
   const { mppx, verify } = setup()
   const handler = mppx.charge({ ...options, digest: true })
