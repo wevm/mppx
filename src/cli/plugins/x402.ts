@@ -5,6 +5,7 @@ import { evm as evmMethods, assets as evmAssets } from '../../evm/client/index.j
 import * as x402_ChallengeBrand from '../../internal/x402/ChallengeBrand.js'
 import type * as x402_Types from '../../internal/x402/Types.js'
 import * as Assets from '../../x402/Assets.js'
+import * as TempoSettlement from '../../x402/internal/TempoSettlement.js'
 import { resolveAccount } from '../account.js'
 import { createPlugin } from './plugin.js'
 
@@ -56,7 +57,7 @@ export function x402() {
 }
 
 /** Returns whether the CLI can create an x402 credential for this challenge. */
-function isSupportedChallenge(challenge: { request: Record<string, unknown> }): boolean {
+export function isSupportedChallenge(challenge: { request: Record<string, unknown> }): boolean {
   if (!x402_ChallengeBrand.is(challenge)) return false
   const request = challenge.request
   const transfer = request.extra as Record<string, unknown> | undefined
@@ -67,8 +68,19 @@ function isSupportedChallenge(challenge: { request: Record<string, unknown> }): 
     typeof request.network === 'string' &&
     typeof transfer?.name === 'string' &&
     typeof transfer?.version === 'string' &&
-    (transferMethod === undefined || transferMethod === 'eip3009')
+    (transferMethod === undefined || transferMethod === 'eip3009') &&
+    hasUsableTempoBinding(request)
   )
+}
+
+/** An offer asking for the Tempo recipient binding without a valid recipient can't be signed. */
+function hasUsableTempoBinding(request: Record<string, unknown>): boolean {
+  try {
+    TempoSettlement.recipientOf(request as Parameters<typeof TempoSettlement.recipientOf>[0])
+    return true
+  } catch {
+    return false
+  }
 }
 
 function resolveEvmChain(chainId: number): Chain | undefined {
