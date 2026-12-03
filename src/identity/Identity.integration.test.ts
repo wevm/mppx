@@ -718,6 +718,28 @@ test('payment check: its challenge headers cover every Challenge of a composed 4
   expect((negotiated.challenge as Response).headers.has('X-Proof-Request')).toBe(false)
 })
 
+test('payment check: adds its challenge headers when it lists no identity requirements', async () => {
+  const proof: Identity.PaymentCheck<string> = { ...proofCheck(), requires: [] }
+  const single = await createPayments().charge({ ...charge, identity: { payment: proof } })(
+    new Request('https://x.test'),
+  )
+  if (single.status !== 402) throw new Error()
+  const response = single.challenge as Response
+  expect(response.headers.get('X-Proof-Request')).toBe(Challenge.fromResponse(response).id)
+
+  const composed = await createPayments().compose(
+    [serverMethod, { ...charge, amount: '1', identity: { payment: proof } }],
+    [serverMethod, { ...charge, amount: '2', identity: { payment: proof } }],
+  )(new Request('https://x.test'))
+  if (composed.status !== 402) throw new Error()
+  const composedResponse = composed.challenge as Response
+  expect(composedResponse.headers.get('X-Proof-Request')).toBe(
+    Challenge.fromResponseList(composedResponse)
+      .map((challenge) => challenge.id)
+      .join(','),
+  )
+})
+
 test('payment check: refuses a challenge header it does not list', async () => {
   const unlisted: Identity.PaymentCheck = {
     ...proofCheck(),

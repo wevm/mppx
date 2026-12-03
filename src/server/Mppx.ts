@@ -1401,10 +1401,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenged.requirements.length > 0 &&
           response instanceof globalThis.Response
         )
-          response = (await withPaymentCheckHeaders(
-            withIdentityRequirements(response, challenged.requirements),
-            paymentCheck,
-          )) as typeof response
+          response = withIdentityRequirements(response, challenged.requirements) as typeof response
+        // The payment check's own 402 headers, even when it lists no identity requirements.
+        if (response instanceof globalThis.Response)
+          response = (await withPaymentCheckHeaders(response, paymentCheck)) as typeof response
         if (isIssuedChallengeResponse(response))
           await events.emit(
             'challenge.created',
@@ -3132,9 +3132,15 @@ async function withPaymentCheckHeaders(
   const extra = await paymentCheck.challenge({
     challenges: Challenge.fromHeadersList(response.headers),
   })
-  if (!extra) return response
-  return withHeaders(response, (headers) => setPaymentCheckHeaders(headers, paymentCheck, extra))
+  const result = extra
+    ? withHeaders(response, (headers) => setPaymentCheckHeaders(headers, paymentCheck, extra))
+    : response
+  paymentChecked.add(result)
+  return result
 }
+
+/** 402s whose Payment Challenges a payment check covers, so a composer covers them again. */
+const paymentChecked = new WeakSet<Response>()
 
 /** Sets a payment check's 402 headers, each of which it must list in `headers.response`. */
 function setPaymentCheckHeaders(
@@ -3162,6 +3168,7 @@ function withHeaders(response: Response, edit: (headers: Headers) => void): Resp
   })
   const withheld = withheldX402.get(response)
   if (withheld) withheldX402.set(result, withheld)
+  if (paymentChecked.has(response)) paymentChecked.add(result)
   return result
 }
 
@@ -3628,16 +3635,26 @@ function composeHandlers(
         IdentityRequirements.header,
         IdentityRequirements.serialize(identityRequirements),
       )
-      // The payment check's own 402 headers cover every merged Challenge, not one offer's.
-      const [paymentCheck] = paymentChecks
-      if (paymentCheck?.challenge && mergedHeaders.has(paymentAuthChallengeHeader))
-        setPaymentCheckHeaders(
-          mergedHeaders,
-          paymentCheck,
-          await paymentCheck.challenge({
-            challenges: Challenge.fromHeadersList(mergedHeaders),
-          }),
-        )
+    }
+
+    // The payment check's own 402 headers cover every merged Challenge, not one offer's, whenever
+    // a negotiated offer has the check (even one that lists no identity requirements).
+    const [paymentCheck] = paymentChecks
+    const checked =
+      paymentCheck?.challenge !== undefined &&
+      mergedHeaders.has(paymentAuthChallengeHeader) &&
+      negotiatedChallengeResponses.some((response) => paymentChecked.has(response))
+    if (checked)
+      setPaymentCheckHeaders(
+        mergedHeaders,
+        paymentCheck!,
+        await paymentCheck!.challenge!({
+          challenges: Challenge.fromHeadersList(mergedHeaders),
+        }),
+      )
+    const withChecked = (response: Response) => {
+      if (checked) paymentChecked.add(response)
+      return response
     }
 
     // Collect html-enabled handlers and their challenges
@@ -3687,9 +3704,8 @@ function composeHandlers(
 
       return {
         status: 402,
-        challenge: withWithheldX402(
-          new Response(body, { status: 402, headers: mergedHeaders }),
-          withheld,
+        challenge: withChecked(
+          withWithheldX402(new Response(body, { status: 402, headers: mergedHeaders }), withheld),
         ),
       }
     }
@@ -3712,9 +3728,8 @@ function composeHandlers(
 
     return {
       status: 402,
-      challenge: withWithheldX402(
-        new Response(body, { status: 402, headers: mergedHeaders }),
-        withheld,
+      challenge: withChecked(
+        withWithheldX402(new Response(body, { status: 402, headers: mergedHeaders }), withheld),
       ),
     }
   }
