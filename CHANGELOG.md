@@ -1,5 +1,13 @@
 # mppx
 
+## 0.22.7
+
+### Patch Changes
+
+- 4e8fe0b: Changed `mppx sign --dry-run` to print the decoded challenges (`challenges` with `--json`) instead of only checking that they parse.
+- 4445cf2: Added `Link.maxPayment`, a `maxPayment` limit for the most one Link spend request can pay (500 USD), so clients refuse larger Stripe charges before asking the user to approve them.
+- 8744929: Added `Link.Client.spt`, an `spt` callback for `stripe.charge` that creates a Link spend request from the challenge's terms, waits for the user's approval and pays with the approved Shared Payment Token.
+
 ## 0.22.6
 
 ### Patch Changes
