@@ -1,5 +1,16 @@
 # mppx
 
+## 0.22.6
+
+### Patch Changes
+
+- 88db1d3: Changed the identity 403's Problem Details `detail` to say "No payment was settled." only when the request carried no Payment Credential, since a client may have pushed its payment before sending one.
+- 2b42d3d: Added an optional `challenge` hook to identity payment checks that returns headers for every 402 of the route, such as a proof request bound to its Challenges. A route can now return `result.challenge` as is, so payment checks like x401 work with the framework middlewares, `compose` and the proxy.
+- a92c014: Fixed `Credential.extractPaymentScheme` to ignore commas inside quoted strings, so it reads the same Payment credential the server's multiple-credential check counts.
+- dff8348: Changed Challenge body digests to the RFC 9530 byte-sequence form `sha-256=:base64hash:`. Verification still accepts the bare `sha-256=base64hash` form earlier versions issued.
+- c28aa68: Fixed `tempo.charge` to follow `req-tempo-charge-031`, `req-tempo-charge-010` and `req-tempo-charge-042`: the server refuses a `hash` credential for a challenge with `feePayer: true` and a credential for a challenge with no splits or more than 10, and the client pays a challenge with `feePayer: true` only with a transaction, refusing one that supports only `push` unless it pays it from its Zone.
+- 2f51065: Added the Tempo x402 facilitator's `nonce-v1` recipient binding. When payment requirements carry `extra.tempoSettlementBinding: 'nonce-v1'`, x402 exact clients sign a nonce that commits to `extra.tempoSettlement` and send its salt as `payload.tempoSettlementSalt`; `evm.charge` servers forward the salt to the facilitator and accept the binding on route-bound credentials; and `tempoX402()` routes advertise the binding.
+
 ## 0.22.5
 
 ### Patch Changes
