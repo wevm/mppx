@@ -141,6 +141,16 @@ export type PaymentCheck<value = unknown> = {
   readonly headers?: ProtocolHeaders | undefined
   /** Identities the check requires, advertised in every 402 of the route. */
   readonly requires: readonly Requirement[]
+  /**
+   * Returns headers to add to every 402 of the route, such as a proof request bound to its
+   * Challenges. Receives every Payment Challenge of the 402, including those of composed offers.
+   * Each header must be listed in `headers.response`.
+   */
+  readonly challenge?:
+    | ((parameters: {
+        readonly challenges: readonly Challenge.Challenge[]
+      }) => MaybePromise<HeadersInit | undefined>)
+    | undefined
   /** Returns the check's outcome for the paid retry (or, without a Credential, for `authorize`). */
   readonly verify: (parameters: {
     readonly request: Request

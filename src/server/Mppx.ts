@@ -1402,6 +1402,9 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           response instanceof globalThis.Response
         )
           response = withIdentityRequirements(response, challenged.requirements) as typeof response
+        // The payment check's own 402 headers, even when it lists no identity requirements.
+        if (response instanceof globalThis.Response)
+          response = (await withPaymentCheckHeaders(response, paymentCheck)) as typeof response
         if (isIssuedChallengeResponse(response))
           await events.emit(
             'challenge.created',
@@ -3120,6 +3123,40 @@ function withIdentityRequirements(
   )
 }
 
+/** Adds the headers a payment check returns for a 402's Payment Challenges. */
+async function withPaymentCheckHeaders(
+  response: Response,
+  paymentCheck: Identity.PaymentCheck | undefined,
+): Promise<Response> {
+  if (!paymentCheck?.challenge || !response.headers.has(paymentAuthChallengeHeader)) return response
+  const extra = await paymentCheck.challenge({
+    challenges: Challenge.fromHeadersList(response.headers),
+  })
+  const result = extra
+    ? withHeaders(response, (headers) => setPaymentCheckHeaders(headers, paymentCheck, extra))
+    : response
+  paymentChecked.add(result)
+  return result
+}
+
+/** 402s whose Payment Challenges a payment check covers, so a composer covers them again. */
+const paymentChecked = new WeakSet<Response>()
+
+/** Sets a payment check's 402 headers, each of which it must list in `headers.response`. */
+function setPaymentCheckHeaders(
+  headers: Headers,
+  paymentCheck: Identity.PaymentCheck,
+  extra: HeadersInit | undefined,
+): void {
+  if (!extra) return
+  const allowed = new Set(paymentCheck.headers?.response?.map((name) => name.toLowerCase()))
+  new Headers(extra).forEach((value, name) => {
+    if (!allowed.has(name))
+      throw new TypeError(`Payment check header "${name}" must be listed in its headers.response.`)
+    headers.set(name, value)
+  })
+}
+
 /** Rebuilds a 402 with edited headers, keeping the x402 requirements it withholds. */
 function withHeaders(response: Response, edit: (headers: Headers) => void): Response {
   const headers = new Headers(response.headers)
@@ -3131,6 +3168,7 @@ function withHeaders(response: Response, edit: (headers: Headers) => void): Resp
   })
   const withheld = withheldX402.get(response)
   if (withheld) withheldX402.set(result, withheld)
+  if (paymentChecked.has(response)) paymentChecked.add(result)
   return result
 }
 
@@ -3592,11 +3630,32 @@ function composeHandlers(
       }
     }
 
-    if (identityRequirements.length > 0)
+    if (identityRequirements.length > 0) {
       mergedHeaders.set(
         IdentityRequirements.header,
         IdentityRequirements.serialize(identityRequirements),
       )
+    }
+
+    // The payment check's own 402 headers cover every merged Challenge, not one offer's, whenever
+    // a negotiated offer has the check (even one that lists no identity requirements).
+    const [paymentCheck] = paymentChecks
+    const checked =
+      paymentCheck?.challenge !== undefined &&
+      mergedHeaders.has(paymentAuthChallengeHeader) &&
+      negotiatedChallengeResponses.some((response) => paymentChecked.has(response))
+    if (checked)
+      setPaymentCheckHeaders(
+        mergedHeaders,
+        paymentCheck!,
+        await paymentCheck!.challenge!({
+          challenges: Challenge.fromHeadersList(mergedHeaders),
+        }),
+      )
+    const withChecked = (response: Response) => {
+      if (checked) paymentChecked.add(response)
+      return response
+    }
 
     // Collect html-enabled handlers and their challenges
     const htmlEntries = challengeEntries.filter((entry) => entry.handler._internal?.html)
@@ -3645,9 +3704,8 @@ function composeHandlers(
 
       return {
         status: 402,
-        challenge: withWithheldX402(
-          new Response(body, { status: 402, headers: mergedHeaders }),
-          withheld,
+        challenge: withChecked(
+          withWithheldX402(new Response(body, { status: 402, headers: mergedHeaders }), withheld),
         ),
       }
     }
@@ -3670,9 +3728,8 @@ function composeHandlers(
 
     return {
       status: 402,
-      challenge: withWithheldX402(
-        new Response(body, { status: 402, headers: mergedHeaders }),
-        withheld,
+      challenge: withChecked(
+        withWithheldX402(new Response(body, { status: 402, headers: mergedHeaders }), withheld),
       ),
     }
   }

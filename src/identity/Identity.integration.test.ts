@@ -600,6 +600,158 @@ test('lists the shared payment check once across composed offers, and rejects di
   ).toThrow('Offers in a composed route must use the same identity payment check.')
 })
 
+/**
+ * A payment check whose 402 carries a proof request naming every Challenge, like x401's
+ * PROOF-REQUEST: the paid retry must answer with the id of the Challenge it pays.
+ */
+function proofCheck(): Identity.PaymentCheck<string> {
+  return {
+    requires: [{ type: 'proof' }],
+    headers: { request: ['X-Proof-Response'], response: ['X-Proof-Request'] },
+    challenge: ({ challenges }) => ({
+      'X-Proof-Request': challenges.map((challenge) => challenge.id).join(','),
+    }),
+    verify({ challenge, request }) {
+      const proof = request.headers.get('X-Proof-Response')
+      if (!proof) return { status: 'missing', reason: 'A proof is required.' }
+      if (proof !== challenge.id) return { status: 'invalid', reason: 'Unbound proof.' }
+      return { status: 'valid', value: proof }
+    },
+  }
+}
+
+/** The matching prover: answers the proof request of the Challenge it pays, or throws. */
+function proofProver(): Identity.Prover {
+  const proofs = new Set<string>()
+  return {
+    scope: '*',
+    headers: ['X-Proof-Response'],
+    prepare(response, { challenge, requirements }) {
+      if (!requirements.some((requirement) => requirement.type === 'proof')) return
+      const requested = response.headers.get('X-Proof-Request')?.split(',') ?? []
+      if (!requested.includes(challenge.id)) throw new Error('No proof request for the Challenge.')
+      proofs.add(challenge.id)
+    },
+    prove(request, { challenge }) {
+      if (!challenge || !proofs.has(challenge.id)) return request
+      const headers = new Headers(request.headers)
+      headers.set('X-Proof-Response', challenge.id)
+      return new Request(request, { headers })
+    },
+  }
+}
+
+test('payment check: its challenge headers reach the client on a 402 returned as is', async () => {
+  const proof = proofCheck()
+  const seen = await createServer(async (request, payments) => {
+    const result = await payments.charge({ ...charge, identity: { payment: proof } })(request)
+    if (result.status === 402) return result.challenge
+    return result.withReceipt(new Response(result.identity?.get(proof)))
+  })
+  try {
+    const unpaid = await fetch(seen.server.url)
+    expect(unpaid.status).toBe(402)
+    const [challenge] = Challenge.fromResponseList(unpaid)
+    expect(unpaid.headers.get('X-Proof-Request')).toBe(challenge!.id)
+
+    const client = ClientMppx.create({
+      identity: [proofProver()],
+      methods: [clientMethod],
+      polyfill: false,
+    })
+    const response = await client.fetch(seen.server.url)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toMatch(/.+/)
+  } finally {
+    seen.server.close()
+  }
+})
+
+test('payment check: its challenge headers cover every Challenge of a composed 402', async () => {
+  const proof = proofCheck()
+  const composed = await createPayments().compose(
+    [serverMethod, { ...charge, amount: '1', identity: { payment: proof } }],
+    [serverMethod, { ...charge, amount: '2', identity: { payment: proof } }],
+  )(new Request('https://x.test'))
+  if (composed.status !== 402) throw new Error()
+  const response = composed.challenge as Response
+  expect(response.headers.get('X-Proof-Request')).toBe(
+    Challenge.fromResponseList(response)
+      .map((challenge) => challenge.id)
+      .join(','),
+  )
+
+  const inner = Mppx.create({
+    methods: [serverMethod],
+    realm: 'localhost',
+    secretKey: 'test-secret-key-test-secret-key-32',
+    selectOffers: (offers) => offers,
+  })
+  const nested = await Mppx.compose(
+    inner.compose([serverMethod, { ...charge, identity: { payment: proof } }]),
+  )(new Request('https://x.test'))
+  if (nested.status !== 402) throw new Error()
+  const nestedResponse = nested.challenge as Response
+  expect(nestedResponse.headers.get('X-Proof-Request')).toBe(
+    Challenge.fromResponse(nestedResponse).id,
+  )
+
+  // Offers negotiated away take the proof request with them.
+  const other = Method.toServer(Method.from({ ...method, name: 'other' }), {
+    async verify() {
+      throw new Error('unreachable')
+    },
+  })
+  const negotiated = await Mppx.create({
+    methods: [serverMethod, other],
+    realm: 'localhost',
+    secretKey: 'test-secret-key-test-secret-key-32',
+  }).compose(
+    [serverMethod, { ...charge, identity: { payment: proof } }],
+    [other, charge],
+  )(
+    new Request('https://x.test', {
+      headers: { [MppConstants.Headers.acceptPayment]: 'other/charge' },
+    }),
+  )
+  if (negotiated.status !== 402) throw new Error()
+  expect((negotiated.challenge as Response).headers.has('X-Proof-Request')).toBe(false)
+})
+
+test('payment check: adds its challenge headers when it lists no identity requirements', async () => {
+  const proof: Identity.PaymentCheck<string> = { ...proofCheck(), requires: [] }
+  const single = await createPayments().charge({ ...charge, identity: { payment: proof } })(
+    new Request('https://x.test'),
+  )
+  if (single.status !== 402) throw new Error()
+  const response = single.challenge as Response
+  expect(response.headers.get('X-Proof-Request')).toBe(Challenge.fromResponse(response).id)
+
+  const composed = await createPayments().compose(
+    [serverMethod, { ...charge, amount: '1', identity: { payment: proof } }],
+    [serverMethod, { ...charge, amount: '2', identity: { payment: proof } }],
+  )(new Request('https://x.test'))
+  if (composed.status !== 402) throw new Error()
+  const composedResponse = composed.challenge as Response
+  expect(composedResponse.headers.get('X-Proof-Request')).toBe(
+    Challenge.fromResponseList(composedResponse)
+      .map((challenge) => challenge.id)
+      .join(','),
+  )
+})
+
+test('payment check: refuses a challenge header it does not list', async () => {
+  const unlisted: Identity.PaymentCheck = {
+    ...proofCheck(),
+    challenge: () => ({ 'WWW-Authenticate': 'Bearer' }),
+  }
+  await expect(
+    createPayments().charge({ ...charge, identity: { payment: unlisted } })(
+      new Request('https://x.test'),
+    ),
+  ).rejects.toThrow('must be listed in its headers.response')
+})
+
 test('a composer refuses a checked and an unchecked offer with the same terms', () => {
   const kyc = kycCheck()
   // A Credential for those terms could reach either offer, so the pair is refused.
