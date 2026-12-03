@@ -48,10 +48,29 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
     if (pending(request)) {
       const approval = await config.link.spendRequests.requestApproval(created.id)
       await config.onApproval({ approvalUrl: approval.approval_url, spendRequestId: created.id })
-      const deadline = Date.now() + timeout
+      // A token approved after the challenge expires can't pay it.
+      const deadline = Math.min(Date.now() + timeout, terms.expiresAt * 1_000)
+      let shown: string | undefined
       while (pending(request)) {
+        const action = request.status_details?.requires_action?.next_action
+        const key = action?.action_url
+          ? `${action.action_url} ${action.expires_at ?? ''}`
+          : undefined
+        if (action?.action_url && key !== shown) {
+          shown = key
+          const parameters = {
+            actionUrl: action.action_url,
+            message: action.display_message,
+            spendRequestId: created.id,
+          }
+          if (config.onAction) await config.onAction(parameters)
+          else
+            await config.onApproval({ approvalUrl: action.action_url, spendRequestId: created.id })
+        }
         if (Date.now() >= deadline)
-          throw new Error(`Link spend request ${created.id} is still awaiting approval.`)
+          throw new Error(
+            `Link spend request ${created.id} wasn't approved before the challenge expired.`,
+          )
         await new Promise((resolve) => setTimeout(resolve, interval))
         request = (await config.link.spendRequests.retrieve(created.id)) ?? request
       }
@@ -90,13 +109,27 @@ export declare namespace spt {
       approvalUrl: string
       spendRequestId: string
     }) => MaybePromise<void>
+    /**
+     * Receives a step the user must take while Link holds an approved request, such as a 3-D
+     * Secure check, once each time it changes. Defaults to sending its URL to `onApproval`.
+     */
+    readonly onAction?:
+      | ((parameters: {
+          actionUrl: string
+          message: string
+          spendRequestId: string
+        }) => MaybePromise<void>)
+      | undefined
     /** Link payment method to pay with. Defaults to the user's default. */
     readonly paymentMethod?: string | undefined
     /** Creates a test token that doesn't charge the payment method. */
     readonly test?: boolean | undefined
     /** Milliseconds between status checks. @default 2000 */
     readonly pollInterval?: number | undefined
-    /** Milliseconds to wait for approval: Link's approval window. @default 1800000 */
+    /**
+     * Most milliseconds to wait for approval: Link's approval window. The wait also ends when the
+     * challenge expires. @default 1800000
+     */
     readonly timeout?: number | undefined
   }
 
@@ -105,6 +138,8 @@ export declare namespace spt {
     readonly amount: string
     readonly currency: string
     readonly networkId: string
+    /** When the challenge expires, in Unix seconds. */
+    readonly expiresAt: number
     readonly challenge: { readonly id: string }
   }
 
@@ -115,7 +150,17 @@ export declare namespace spt {
     readonly status_details?:
       | {
           readonly requires_action?:
-            | { readonly next_action?: { readonly resolution: string } | null | undefined }
+            | {
+                readonly next_action?:
+                  | {
+                      readonly resolution: string
+                      readonly action_url?: string | null | undefined
+                      readonly display_message: string
+                      readonly expires_at?: string | null | undefined
+                    }
+                  | null
+                  | undefined
+              }
             | null
             | undefined
         }

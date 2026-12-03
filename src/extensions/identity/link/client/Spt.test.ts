@@ -5,6 +5,7 @@ const terms = {
   amount: '100',
   currency: 'usd',
   networkId: 'profile_test_123',
+  expiresAt: Math.floor(Date.now() / 1000) + 300,
   challenge: { id: 'ch_1' },
 }
 const context =
@@ -104,8 +105,61 @@ describe('Link.Client.spt', () => {
       timeout: 5,
     })
     await expect(spt(terms)).rejects.toThrow(
-      'Link spend request lsrq_1 is still awaiting approval.',
+      "Link spend request lsrq_1 wasn't approved before the challenge expired.",
     )
+  })
+
+  test('stops waiting when the challenge expires', async () => {
+    const { link } = fakeLink(['pending_approval'])
+    const spt = Link.Client.spt({ link, context, onApproval: () => {}, pollInterval: 1 })
+    await expect(spt({ ...terms, expiresAt: Math.floor(Date.now() / 1000) - 1 })).rejects.toThrow(
+      "Link spend request lsrq_1 wasn't approved before the challenge expired.",
+    )
+  })
+
+  test('shows each action Link waits on once, then returns the token', async () => {
+    const action = (url: string) => ({
+      id: 'lsrq_1',
+      status: 'requires_action',
+      status_details: {
+        requires_action: {
+          next_action: {
+            resolution: 'auto_resume',
+            action_url: url,
+            display_message: 'Verify with your bank.',
+          },
+        },
+      },
+    })
+    const states = [
+      { id: 'lsrq_1', status: 'pending_approval' },
+      action('https://bank.example/3ds/1'),
+      action('https://bank.example/3ds/1'),
+      action('https://bank.example/3ds/2'),
+      { id: 'lsrq_1', status: 'approved', shared_payment_token: { id: 'spt_123' } },
+    ]
+    const link: Link.Client.spt.Config['link'] = {
+      spendRequests: {
+        create: async () => ({ id: 'lsrq_1', status: 'created' }),
+        requestApproval: async () => ({ approval_url: 'https://app.link.com/approve' }),
+        retrieve: async () => (states.length > 1 ? states.shift()! : states[0]!),
+      },
+    }
+    const onAction = vi.fn()
+    const onApproval = vi.fn()
+    await expect(
+      Link.Client.spt({ link, context, onAction, onApproval, pollInterval: 0 })(terms),
+    ).resolves.toBe('spt_123')
+    expect(onApproval).toHaveBeenCalledTimes(1)
+    expect(onAction.mock.calls.map(([parameters]) => parameters.actionUrl)).toEqual([
+      'https://bank.example/3ds/1',
+      'https://bank.example/3ds/2',
+    ])
+    expect(onAction).toHaveBeenCalledWith({
+      actionUrl: 'https://bank.example/3ds/1',
+      message: 'Verify with your bank.',
+      spendRequestId: 'lsrq_1',
+    })
   })
 
   test('refuses an approved request without a token', async () => {
