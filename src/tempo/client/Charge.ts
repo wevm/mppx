@@ -112,6 +112,14 @@ export function charge(parameters: charge.Parameters = {}) {
   })
   const getAccount = Account.getResolver({ account: parameters.account })
   assertZone(parameters.zone)
+  const zoneChain = parameters.zone?.client.chain
+  const zoneId = parameters.zone
+    ? (parameters.zone.zoneId ?? Zone.idFromChainId(zoneChain?.id ?? 0))
+    : undefined
+  // A Zone ID is only unique per parent chain, so the Zone must settle on the challenge's chain.
+  const zoneParentChainId =
+    (zoneChain as { sourceId?: number } | undefined)?.sourceId ??
+    (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
   // Zone withdrawals still settling, by challenge, so a retry resumes waiting instead of paying again.
   const pendingZoneWithdrawals = new Map<string, PendingZoneWithdrawal>()
 
@@ -121,12 +129,21 @@ export function charge(parameters: charge.Parameters = {}) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
         // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
-        // only push can't be paid at all: leave it for another offer.
+        // only push can't be paid at all: leave it for another offer. A Zone withdrawal is a push
+        // payment that uses no fee payer, so a sponsored challenge the client pays from its Zone
+        // stays payable.
         const { amount, methodDetails } = challenge.request as ChargeRequest
         const modes = methodDetails?.supportedModes as readonly string[] | undefined
+        const challengeChainId = methodDetails?.chainId
+        const paysFromZone =
+          zoneId !== undefined &&
+          (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
+          (parameters.mode === undefined || parameters.mode === 'push') &&
+          Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
+          !methodDetails?.splits
         if (
           ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined ||
-            methodDetails?.feePayer === true) &&
+            (methodDetails?.feePayer === true && !paysFromZone)) &&
           modes &&
           !modes.includes('pull') &&
           BigInt(amount) > 0n
@@ -176,14 +193,6 @@ export function charge(parameters: charge.Parameters = {}) {
           'push',
         ]
       ).filter((mode) => !(requiredMemo && mode === 'push'))
-      const zoneChain = parameters.zone?.client.chain
-      const zoneId = parameters.zone
-        ? (parameters.zone.zoneId ?? Zone.idFromChainId(zoneChain?.id ?? 0))
-        : undefined
-      // A Zone ID is only unique per parent chain, so the Zone must settle on the challenge's chain.
-      const zoneParentChainId =
-        (zoneChain as { sourceId?: number } | undefined)?.sourceId ??
-        (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
       const explicitMode = context?.mode ?? parameters.mode
       // Pay from a Zone balance when the challenge accepts the configured Zone.
       // Zone payments are push payments, so they follow the challenge's and client's modes.

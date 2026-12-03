@@ -623,3 +623,40 @@ describe('tempo.charge client zone withdrawal fee', () => {
     expect(calls).toContain('eth_sendRawTransactionSync')
   })
 })
+
+describe('tempo.charge client zone selection of a sponsored offer', () => {
+  async function sponsoredPushOnly() {
+    const c = await challenge()
+    return {
+      ...c,
+      request: {
+        ...c.request,
+        methodDetails: {
+          ...(c.request.methodDetails as Record<string, unknown>),
+          feePayer: true,
+          supportedModes: ['push'],
+        },
+      },
+    }
+  }
+
+  test('keeps a push-only sponsored offer it pays from its Zone', async () => {
+    const offer = await sponsoredPushOnly()
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zoneClient(1_424_310_003) },
+    })
+    expect(method.canHandleChallenge!({ challenge: offer } as never)).toBe(true)
+  })
+
+  test('skips a push-only sponsored offer it cannot pay from its Zone', async () => {
+    const offer = await sponsoredPushOnly()
+    const otherZone = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zoneClient(1_424_310_004) },
+    })
+    expect(otherZone.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
+    const noZone = tempo_client.charge({ getClient: () => l1 })
+    expect(noZone.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
+  })
+})
