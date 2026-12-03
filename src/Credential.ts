@@ -238,6 +238,31 @@ export function serialize(credential: Credential): string {
  */
 export function extractPaymentScheme(header: string): string | null {
   if (header.length > maxAuthorizationLength) return null
-  const schemes = header.split(',').map((s) => s.trim())
-  return schemes.find((s) => new RegExp(`^${Constants.Schemes.payment}\\s+`, 'i').test(s)) ?? null
+  return paymentSchemes(header)[0] ?? null
+}
+
+/**
+ * Returns the `Payment <token>` members of a comma-joined credential field value, trimmed.
+ * Commas inside quoted strings (another scheme's auth-params) don't separate members, so the
+ * server's credential count and the Credential it reads always agree. @internal
+ */
+export function paymentSchemes(value: string): string[] {
+  const schemes: string[] = []
+  let start = 0
+  let quoted = false
+  for (let i = 0; i <= value.length; i++) {
+    const char = value[i]
+    if (quoted) {
+      if (char === '\\') i++
+      else if (char === '"') quoted = false
+      continue
+    }
+    if (char === '"') quoted = true
+    else if (char === ',' || i === value.length) {
+      const member = value.slice(start, i).trim()
+      if (/^Payment\s+\S/i.test(member)) schemes.push(member)
+      start = i + 1
+    }
+  }
+  return schemes
 }

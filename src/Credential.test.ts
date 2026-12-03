@@ -443,6 +443,21 @@ describe('fromRequest', () => {
   })
 })
 
+describe('paymentSchemes', () => {
+  test.each([
+    { header: 'Payment abc', schemes: ['Payment abc'] },
+    { header: 'Bearer x, payment abc', schemes: ['payment abc'] },
+    { header: 'Digest realm="a, Payment b", Payment c', schemes: ['Payment c'] },
+    { header: 'Digest realm="a\\", Payment b", Payment c', schemes: ['Payment c'] },
+    { header: 'Payment a, Digest realm="x, Payment b', schemes: ['Payment a'] },
+    { header: 'Payment, Payment a', schemes: ['Payment a'] },
+    { header: 'Payment a, Payment b', schemes: ['Payment a', 'Payment b'] },
+  ])('splits only on commas outside quoted strings: $header', ({ header, schemes }) => {
+    expect(Credential.paymentSchemes(header)).toEqual(schemes)
+    expect(Credential.extractPaymentScheme(header)).toBe(schemes[0] ?? null)
+  })
+})
+
 describe('authorization size limits', () => {
   test.each([
     'Bearer ' + 'a'.repeat(64 * 1024) + ', Payment abc',
