@@ -46,7 +46,14 @@ import * as Methods from '../Methods.js'
  * ```
  */
 export function charge(parameters: charge.Parameters) {
-  const { client, createToken, externalId, paymentMethod: defaultPaymentMethod, spt } = parameters
+  const {
+    client,
+    createToken,
+    externalId,
+    livemode,
+    paymentMethod: defaultPaymentMethod,
+    spt,
+  } = parameters
   if (spt === undefined && createToken === undefined)
     throw new Error('stripe.charge() requires either `createToken` or `spt`')
 
@@ -62,6 +69,15 @@ export function charge(parameters: charge.Parameters) {
         typeof challenge.request.externalId === 'string' ? challenge.request.externalId : undefined
       const networkId = challenge.request.methodDetails?.networkId as string | undefined
       if (!networkId) throw new Error('networkId is required in challenge.methodDetails')
+      const challengeLivemode = challenge.request.methodDetails?.livemode as boolean | undefined
+      if (
+        livemode !== undefined &&
+        challengeLivemode !== undefined &&
+        livemode !== challengeLivemode
+      )
+        throw new Error(
+          `This client pays in ${mode(livemode)} mode, but the challenge is for ${mode(challengeLivemode)} mode.`,
+        )
       const metadata = challenge.request.methodDetails?.metadata as
         | Record<string, string>
         | undefined
@@ -75,7 +91,15 @@ export function charge(parameters: charge.Parameters) {
         ? Math.floor(new Date(challenge.expires).getTime() / 1000)
         : Math.floor(Date.now() / 1000) + 3600
 
-      const terms = { amount, challenge, currency, expiresAt, metadata, networkId }
+      const terms = {
+        amount,
+        challenge,
+        currency,
+        expiresAt,
+        livemode: challengeLivemode,
+        metadata,
+        networkId,
+      }
       let token: string
       if (spt !== undefined) {
         token = typeof spt === 'string' ? spt : await spt(terms)
@@ -101,6 +125,11 @@ export function charge(parameters: charge.Parameters) {
   })
 }
 
+/** Names a Stripe mode in errors. */
+function mode(livemode: boolean) {
+  return livemode ? 'live' : 'test'
+}
+
 export declare namespace charge {
   type Parameters = TokenParameters | SptParameters
 
@@ -111,6 +140,11 @@ export declare namespace charge {
     createToken: (parameters: OnChallengeParameters) => Promise<string>
     /** Optional fallback external reference ID. A request-bound externalId is echoed and takes precedence. */
     externalId?: string | undefined
+    /**
+     * Whether this client pays with live (`true`) or test (`false`) SPTs. A challenge that says
+     * it is for the other mode is refused before any SPT is created.
+     */
+    livemode?: boolean | undefined
     /** Default payment method ID. Overridden by `context.paymentMethod`. */
     paymentMethod?: string | undefined
     spt?: undefined
@@ -122,6 +156,11 @@ export declare namespace charge {
     createToken?: undefined
     /** Optional fallback external reference ID. A request-bound externalId is echoed and takes precedence. */
     externalId?: string | undefined
+    /**
+     * Whether this client pays with live (`true`) or test (`false`) SPTs. A challenge that says
+     * it is for the other mode is refused before any SPT is created.
+     */
+    livemode?: boolean | undefined
     paymentMethod?: undefined
     /** The SPT to pay with, or a callback that returns it for the challenge's terms. */
     spt: string | ((parameters: SptTerms) => string | Promise<string>)
@@ -144,6 +183,8 @@ export declare namespace charge {
     currency: string
     /** SPT expiration as a Unix timestamp (seconds). */
     expiresAt: number
+    /** Whether the seller's Stripe account is in live mode, when the challenge says. */
+    livemode?: boolean | undefined
     /** Optional metadata to associate with the SPT. */
     metadata?: Record<string, string> | undefined
     /** Stripe Business Network profile ID. */

@@ -242,6 +242,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   function makeSptCharge(params?: { paymentMethodTypes?: string[] }): Method.AnyServer {
     return charge_({
       client,
+      livemode,
       networkId,
       currency: 'usd',
       decimals: 2,

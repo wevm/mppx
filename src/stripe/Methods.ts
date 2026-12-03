@@ -25,6 +25,7 @@ export const charge = Method.from({
         decimals: z.number(),
         description: z.optional(z.string()),
         externalId: z.optional(z.string()),
+        livemode: z.optional(z.boolean()),
         metadata: z.optional(z.record(z.string(), z.string())),
         networkId: z.string(),
         paymentIntentOptions: z.optional(PaymentIntent.InputSchema),
@@ -35,6 +36,7 @@ export const charge = Method.from({
         ({
           amount,
           decimals,
+          livemode,
           metadata,
           networkId,
           paymentIntentOptions,
@@ -48,6 +50,7 @@ export const charge = Method.from({
             methodDetails: {
               networkId,
               paymentMethodTypes,
+              ...(livemode !== undefined && { livemode }),
               ...(metadata !== undefined && { metadata }),
             },
           }
