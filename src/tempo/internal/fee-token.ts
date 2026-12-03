@@ -45,6 +45,33 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
 }
 
 /**
+ * Returns the fee token for a transaction whose payer pays its own fees, which the Tempo charge
+ * spec requires it to set. Picks the token the chain would charge without one: a fee token
+ * configured on the client's chain, else the payer's fee-token preference, else the payment
+ * currency when it is one of {@link defaultFeeTokens}. Returns `undefined` for any other
+ * currency, or when the preference cannot be read, leaving the choice to the chain as before.
+ */
+export async function payerFeeToken(parameters: {
+  account: Address
+  chainId: number | undefined
+  client: Client
+  currency: Address
+}): Promise<Address | undefined> {
+  const { account, chainId, client, currency } = parameters
+  const chainFeeToken = (client.chain as { feeToken?: Address | bigint | undefined } | undefined)
+    ?.feeToken
+  if (chainFeeToken) return TokenId.toAddress(chainFeeToken)
+  const userToken = await Actions.fee
+    .getUserToken(client as never, { account })
+    // `null` when the payer has no preference; `undefined` when it could not be read.
+    .then((token): Address | null => (token ? (token.address as Address) : null))
+    .catch(() => undefined)
+  if (userToken === undefined) return undefined
+  if (userToken) return userToken
+  return defaultFeeTokens(chainId).find((token) => TempoAddress.isEqual(token, currency))
+}
+
+/**
  * Resolves a funded fee token from account, chain, and caller-supplied preferences.
  *
  * `prioritizeCandidates` checks candidate tokens before account and chain

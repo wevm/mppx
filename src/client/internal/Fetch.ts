@@ -8,6 +8,7 @@ import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import { exactText } from '../../internal/exactText.js'
+import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
@@ -30,6 +31,8 @@ const MPPX_FETCH_WRAPPER = Symbol.for('mppx.fetch.wrapper')
 const MPPX_FETCH_IDENTITY = Symbol.for('mppx.fetch.identity')
 /** Spending options of an mppx fetch wrapper, kept when that wrapper is wrapped again. */
 const MPPX_FETCH_SPEND = Symbol.for('mppx.fetch.spend')
+/** Set on an mppx fetch wrapper in HTTPS-only mode, kept when that wrapper is wrapped again. */
+const MPPX_FETCH_HTTPS = Symbol.for('mppx.fetch.requireHttps')
 /** Per-request payment opt-out preserved by forwarding fetch layers. @internal */
 export const skipPayment = Symbol.for('mppx.fetch.skipPayment')
 /**
@@ -50,6 +53,7 @@ type WrappedFetch = typeof globalThis.fetch & {
   [MPPX_FETCH_WRAPPER]?: typeof globalThis.fetch
   [MPPX_FETCH_IDENTITY]?: IdentityClient.Client | undefined
   [MPPX_FETCH_SPEND]?: SpendGate.Config | undefined
+  [MPPX_FETCH_HTTPS]?: boolean | undefined
 }
 
 /** Credential state retained between payment retries until its method settles it. */
@@ -334,6 +338,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     transport = Transport.http(),
     trustedTempoProofRealms,
   } = config
+  // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
+  const requireHttps = (config.requireHttps ?? Https.required()) || requiresHttps(fetch)
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   // Only an explicitly passed mppx fetch hands down its provers; the global fetch never does.
   const identity = config.identity ?? (config.fetch && identityOf(config.fetch))
@@ -496,12 +502,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           resolveRequestUrl(initialRequest.input).href,
         )
 
-        const paymentInput = await resolvePaymentRetryInput(
+        const retryInput = await resolvePaymentRetryInput(
           response,
           initialRequest.input,
           initialRequest.input,
           fetchInit as RequestInit,
         )
+        // With HTTPS required, a copy of a caller's URL object: a change the caller makes to it
+        // while the Credential is created does not reach the paid retry, which goes to the URL
+        // checked here. Otherwise the caller's input passes through as given.
+        const paymentInput =
+          requireHttps && retryInput instanceof URL ? new URL(retryInput.href) : retryInput
+        // Refused before any credential is created, so nothing is signed or paid.
+        if (requireHttps)
+          Https.assertSecureUrl(paymentInput instanceof Request ? paymentInput.url : paymentInput)
         ProofRealm.assert(
           selectedChallenge,
           () => resolveRequestUrl(paymentInput),
@@ -835,6 +849,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
   if (identity) (wrappedFetch as WrappedFetch)[MPPX_FETCH_IDENTITY] = identity
   if (SpendGate.configured(spendConfig))
     (wrappedFetch as WrappedFetch)[MPPX_FETCH_SPEND] = spendConfig
+  if (requireHttps) (wrappedFetch as WrappedFetch)[MPPX_FETCH_HTTPS] = true
   return wrappedFetch as from.Fetch<methods>
 }
 
@@ -883,6 +898,12 @@ export declare namespace from {
       | undefined
     /** Filters and sorts supported challenges before credential creation. */
     orderChallenges?: AcceptPayment.OrderChallenges<methods> | undefined
+    /**
+     * Throws instead of paying when the Credential would go to a plain `http:` URL. Loopback hosts
+     * (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Transport to use for challenge extraction and credential attachment. */
     transport?: Transport.AnyTransport | undefined
     /**
@@ -1375,6 +1396,11 @@ function getCallerHeaders(input: RequestInfo | URL, headers: HeadersInit | undef
 /** Returns the identity runner of an mppx fetch wrapper, if it has one. @internal */
 export function identityOf(fetch: typeof globalThis.fetch): IdentityClient.Client | undefined {
   return (fetch as WrappedFetch)[MPPX_FETCH_IDENTITY]
+}
+
+/** Whether `fetch` is an mppx fetch wrapper in HTTPS-only mode. @internal */
+export function requiresHttps(fetch: typeof globalThis.fetch): boolean {
+  return Boolean((fetch as WrappedFetch)[MPPX_FETCH_HTTPS])
 }
 
 /** Returns the spending options of an mppx fetch wrapper, if it sets any. @internal */

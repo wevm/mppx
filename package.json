@@ -85,7 +85,7 @@
   "[!start-pkg]": "",
   "name": "mppx",
   "type": "module",
-  "version": "0.22.3",
+  "version": "0.22.5",
   "main": "./dist/index.js",
   "license": "MIT",
   "description": "TypeScript SDK for the Machine Payments Protocol (MPP): HTTP 402 payments for APIs, agents and apps.",

@@ -17,6 +17,7 @@ import * as PaymentRequest from '../../PaymentRequest.js'
 import * as Scope from '../../server/internal/scope.js'
 import * as ServerTransport from '../../server/Transport.js'
 import * as x402_RouteBinding from '../internal/RouteBinding.js'
+import * as x402_TempoSettlement from '../internal/TempoSettlement.js'
 import * as x402_Facilitator from './Facilitator.js'
 
 const pendingX402Credential = Symbol('mppx.evm.pendingX402Credential')
@@ -252,12 +253,28 @@ export function createPath(config: ResolvedOptions): Path {
 
       const payload = payloadToAuthorization(paymentPayload)
       if (isRouteBound) {
-        const expectedNonce = x402_RouteBinding.nonce({
+        const routeNonce = x402_RouteBinding.nonce({
           accepted: paymentRequirements,
           extensions: paymentPayload.extensions!,
           resource: expectedResource,
         })
-        if (payload.nonce !== expectedNonce)
+        // Under the Tempo facilitator's binding the client salts its recipient commitment with the
+        // route-bound nonce, so the payload carries the route nonce as its salt.
+        const tempoRecipient = x402_TempoSettlement.recipientOf(paymentRequirements)
+        const salt =
+          'authorization' in paymentPayload.payload
+            ? paymentPayload.payload.tempoSettlementSalt
+            : undefined
+        const expectedNonce = tempoRecipient
+          ? salt?.toLowerCase() === routeNonce.toLowerCase()
+            ? x402_TempoSettlement.nonce({
+                chainId: request.methodDetails.chainId,
+                recipient: tempoRecipient,
+                salt: routeNonce,
+              })
+            : undefined
+          : routeNonce
+        if (payload.nonce.toLowerCase() !== expectedNonce?.toLowerCase())
           throw new VerificationFailedError({
             reason: 'x402 authorization nonce does not match route binding',
           })
@@ -385,8 +402,16 @@ function facilitatorPayment(
   // Facilitators read the client's `extensions` and `resource` (Bazaar catalogs resources
   // from them), so forward them as `@x402/core` servers do. A SIWX proof is checked here, not by
   // the facilitator, and its echoed `uri` holds the request query string, so it stays here.
-  const { extensions: echoed, resource } =
-    (credential as { [x402PaymentPayload]?: x402_Types.PaymentPayload })[x402PaymentPayload] ?? {}
+  const {
+    extensions: echoed,
+    payload: echoedPayload,
+    resource,
+  } = (credential as { [x402PaymentPayload]?: x402_Types.PaymentPayload })[x402PaymentPayload] ?? {}
+  // The Tempo facilitator recomputes the buyer's recipient commitment from this salt.
+  const salt =
+    echoedPayload && 'authorization' in echoedPayload
+      ? echoedPayload.tempoSettlementSalt
+      : undefined
   const { [Siwx.extensionKey]: _siwx, ...forwarded } = echoed ?? {}
   const extensions = Object.keys(forwarded).length > 0 ? forwarded : undefined
   const paymentPayload: x402_Types.PaymentPayload = {
@@ -402,6 +427,7 @@ function facilitatorPayment(
         value: payload.value,
       },
       signature: payload.signature,
+      ...(salt ? { [x402_TempoSettlement.saltKey]: salt } : {}),
     },
     ...(resource ? { resource } : {}),
     x402Version: 2,

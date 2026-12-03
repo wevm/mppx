@@ -443,6 +443,8 @@ webSocketServer.on('connection', (socket, request) => {
       }
     },
     route: wsRoute,
+    // Whether the client connected over TLS: to this server, or to a TLS-terminating proxy.
+    secure: 'encrypted' in request.socket || request.headers['x-forwarded-proto'] === 'https',
     socket,
     url: new URL(request.url!, `ws://${request.headers.host}`),
   })
@@ -450,7 +452,9 @@ webSocketServer.on('connection', (socket, request) => {
 ```
 
 The application still exposes `wsRoute` over HTTP for the initial challenge
-probe. The bound helper reuses the session store and automatic settlement
+probe. With `requireHttps`, `secure` (or a `wss:` `url`) tells the route
+that in-band Credentials arrived over TLS: otherwise a socket to a host other
+than loopback is refused. The bound helper reuses the session store and automatic settlement
 schedule for in-band WebSocket vouchers and charges.
 
 ### Mixed server

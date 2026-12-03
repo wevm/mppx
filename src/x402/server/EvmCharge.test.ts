@@ -7,6 +7,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, test } from 'vp/test'
 
 import * as RouteBinding from '../internal/RouteBinding.js'
+import * as TempoSettlement from '../internal/TempoSettlement.js'
 
 const transaction = `0x${'1'.repeat(64)}`
 /** Pays. */
@@ -72,6 +73,7 @@ async function thirdPartyCredential(parameters: {
   extensions?: x402_Types.Extensions | undefined
   nonce?: `0x${string}` | undefined
   resource?: x402_Types.ResourceInfo | undefined
+  tempoSettlementSalt?: `0x${string}` | undefined
 }): Promise<string> {
   const { accepted } = parameters
   const now = Math.floor(Date.now() / 1000)
@@ -108,7 +110,13 @@ async function thirdPartyCredential(parameters: {
   return x402_Header.encodePaymentSignature({
     accepted,
     ...(parameters.extensions ? { extensions: parameters.extensions } : {}),
-    payload: { authorization, signature },
+    payload: {
+      authorization,
+      signature,
+      ...(parameters.tempoSettlementSalt
+        ? { tempoSettlementSalt: parameters.tempoSettlementSalt }
+        : {}),
+    },
     ...(parameters.resource ? { resource: parameters.resource } : {}),
     x402Version: 2,
   })
@@ -1061,5 +1069,108 @@ describe('x402 evm charge extensions', () => {
     const paymentRequired = readChallenge(result.challenge)
     expect(paymentRequired.error).toContain('Cannot merge')
     expect(paymentRequired.accepts).toHaveLength(1)
+  })
+})
+
+describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () => {
+  const tempoSettlement = '0x5555555555555555555555555555555555555555'
+  const salt = `0x${'cd'.repeat(32)}` as const
+
+  function create() {
+    const payloads: { verify: PaymentPayload[]; settle: PaymentPayload[] } = {
+      settle: [],
+      verify: [],
+    }
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            extra: { tempoSettlement, tempoSettlementBinding: 'nonce-v1' },
+            facilitator: {
+              async verify(payload: PaymentPayload) {
+                payloads.verify.push(payload)
+                return { isValid: true }
+              },
+              async settle(payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) {
+                payloads.settle.push(payload)
+                return { network: requirements.network, success: true, transaction }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    return { mppx, payloads }
+  }
+
+  test('forwards the buyer salt to verify and settle', async () => {
+    const { mppx, payloads } = create()
+    const route = mppx.evm.charge({ amount: '0.25' })
+    const challenged = await route(request('https://example.com/paid'))
+    if (challenged.status !== 402) throw new Error()
+    const accepted = readChallenge(challenged.challenge).accepts[0]!
+    const nonce = TempoSettlement.nonce({ chainId: 84532, recipient: tempoSettlement, salt })
+
+    const result = await route(
+      request(
+        'https://example.com/paid',
+        await thirdPartyCredential({ accepted, nonce, tempoSettlementSalt: salt }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    for (const payload of [payloads.verify[0], payloads.settle[0]]) {
+      if (!payload || !('authorization' in payload.payload)) throw new Error()
+      expect(payload.payload.tempoSettlementSalt).toBe(salt)
+      expect(payload.payload.authorization.nonce).toBe(nonce)
+    }
+  })
+
+  test('a scoped charge accepts a commitment salted with the route-bound nonce', async () => {
+    const { mppx, payloads } = create()
+    const url = 'https://example.com/paid-scoped'
+    const route = mppx.evm.charge({ amount: '0.25', scope: 'GET /paid-scoped' })
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const accepted = challenge.accepts[0]!
+    const extensions = routeBoundExtensions(challenge.extensions!)
+    const routeNonce = RouteBinding.nonce({ accepted, extensions, resource: challenge.resource })
+
+    // The route-bound nonce alone doesn't commit to the Tempo recipient.
+    const unbound = await route(
+      request(
+        url,
+        await routeBoundCredential({ accepted, extensions, resource: challenge.resource }),
+      ),
+    )
+    expect(unbound.status).toBe(402)
+    if (unbound.status !== 402) throw new Error()
+    expect(readError(unbound.challenge)).toContain(
+      'x402 authorization nonce does not match route binding',
+    )
+
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted,
+          extensions,
+          nonce: TempoSettlement.nonce({
+            chainId: 84532,
+            recipient: tempoSettlement,
+            salt: routeNonce,
+          }),
+          resource: challenge.resource,
+          tempoSettlementSalt: routeNonce,
+        }),
+      ),
+    )
+    expect(result.status).toBe(200)
+    if (!('authorization' in payloads.settle[0]!.payload)) throw new Error()
+    expect(payloads.settle[0]!.payload.tempoSettlementSalt).toBe(routeNonce)
   })
 })
