@@ -2,6 +2,7 @@ import { Base64, Bytes, Hash } from 'ox'
 
 import * as Constants from './Constants.js'
 import * as Errors from './Errors.js'
+import * as ChallengeMeta from './internal/challengeMeta.js'
 import { constantTimeEqual } from './internal/constantTimeEqual.js'
 import type { OneOf } from './internal/types.js'
 import type * as Method from './Method.js'
@@ -898,6 +899,65 @@ export declare namespace verify {
     /** Secret key for HMAC-bound challenge ID verification, or several keys during a rotation. */
     secretKey: string | readonly string[]
   }
+}
+
+/**
+ * Whether two challenges ask for the same payment, so a credential for `next` pays what the
+ * payer approved in `approved`.
+ *
+ * Servers issue a new challenge on every 402, so its `id` and `expires` change, and mppx adds issuance-only metadata to `opaque` (a per-issuance
+ * nonce, under `_mpp_nonce` or the legacy `_mppx_nonce`, and other reserved keys). Tempo
+ * sessions also advance `sessionSnapshot`. This ignores those and compares everything else:
+ * realm, method, intent, request, description, digest and the server's own metadata.
+ *
+ * Use it when a payer approves a challenge, then fetches a fresh one before paying.
+ *
+ * @example
+ * ```ts
+ * import { Challenge } from 'mppx'
+ *
+ * const next = Challenge.fromResponse(await fetch(url))
+ * if (!Challenge.isSamePayment(approved, next))
+ *   throw new Error('Payment changed after approval.')
+ * ```
+ */
+export function isSamePayment(approved: Challenge, next: Challenge): boolean {
+  return paymentTerms(approved) === paymentTerms(next)
+}
+
+/** A challenge's payment terms, without the fields that change on every issuance. */
+function paymentTerms(challenge: Challenge): string {
+  const request = { ...challenge.request }
+  if (challenge.method === 'tempo' && challenge.intent === 'session') {
+    const methodDetails = { ...(request.methodDetails as Record<string, unknown> | undefined) }
+    // Snapshots advance session state; the session method validates them against
+    // the unchanged payment terms before authorizing the next credential.
+    delete methodDetails.sessionSnapshot
+    if (Object.keys(methodDetails).length) request.methodDetails = methodDetails
+    else delete request.methodDetails
+  }
+  const { meta: _meta, opaque: _opaque, ...rest } = challenge
+  return JSON.stringify([
+    serialize({ ...rest, request, id: 'payment-terms', expires: undefined }),
+    stableOpaque(challenge),
+  ])
+}
+
+/** A challenge's opaque value without the issuance-only metadata mppx servers add. */
+function stableOpaque(challenge: Challenge): string | undefined {
+  const opaque =
+    challenge.opaque ?? (challenge.meta ? PaymentRequest.serialize(challenge.meta) : undefined)
+  if (opaque === undefined) return undefined
+  let meta: unknown
+  try {
+    meta = PaymentRequest.deserialize(opaque)
+  } catch {
+    return opaque
+  }
+  // Only metadata objects carry the reserved keys; keep any other opaque value as is.
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return opaque
+  const stable = ChallengeMeta.routeMeta(meta as Record<string, string>)
+  return stable ? PaymentRequest.serialize(stable) : undefined
 }
 
 /** Extracts parsed server-defined correlation data from a challenge when available. */

@@ -158,6 +158,8 @@ export const ExactEip3009PayloadSchema = z.object({
     value: atomicAmount,
   }),
   signature: z.signature(),
+  /** Salt of the Tempo facilitator's `nonce-v1` recipient binding, forwarded to the facilitator. */
+  tempoSettlementSalt: z.optional(z.hash()),
 })
 
 /** EIP-3009 transferWithAuthorization payload for exact EVM payments. */

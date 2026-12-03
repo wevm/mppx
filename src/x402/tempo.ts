@@ -84,7 +84,8 @@ export function tempoX402(options: Options = {}) {
     return {
       ...rest,
       accepts: {
-        extra: { tempoSettlement },
+        // Asks buyers to sign the recipient commitment the facilitator requires (`nonce-v1`).
+        extra: { tempoSettlement, tempoSettlementBinding: 'nonce-v1' },
         network,
         payTo: () => payTo(),
         price,

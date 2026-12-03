@@ -72,7 +72,9 @@ describe('tempoX402', () => {
     vi.stubEnv('TEMPO_API_KEY', 'tempo:sk:env')
     vi.stubEnv('TEMPO_PAYOUT_ADDRESS', payoutAddress)
     const route = tempoX402().route({ price: '$0.01' })
-    expect(route.accepts).toMatchObject({ extra: { tempoSettlement: payoutAddress } })
+    expect(route.accepts).toMatchObject({
+      extra: { tempoSettlement: payoutAddress, tempoSettlementBinding: 'nonce-v1' },
+    })
   })
 
   test('lets a route pay out to its own address', () => {

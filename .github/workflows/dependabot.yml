@@ -1,0 +1,123 @@
+name: Dependabot
+
+# Squash-merges Dependabot's patch and minor updates once every check on the
+# pull request has passed, required or not. Majors and security updates (the
+# npm-security group) are left for a person. Same logic as
+# tempoxyz/mpp-tools/.github/workflows/dependabot.yml, which the other MPP
+# SDKs call; that one mints its merge token through tempoxyz's github-sts,
+# which this repository is outside of, so this job merges with GITHUB_TOKEN.
+#
+# pull_request_target gives Dependabot runs a write token (a pull_request
+# run gets a read-only one). The job never checks out or runs the pull
+# request's code: it only reads checks and merges through the API.
+#
+# Claude Code Review is an advisory bot, not a gate, so the wait ignores it.
+# A run that times out or sees a failure exits; Dependabot's next rebase or a
+# re-run tries again.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] Dependabot-only API automation; never executes PR code.
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+
+      - name: Read Dependabot metadata
+        id: metadata
+        uses: tempoxyz/gh-actions/vendor/dependabot/fetch-metadata@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+
+      - name: Decide whether to merge
+        id: decide
+        env:
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          GROUP: ${{ steps.metadata.outputs.dependency-group }}
+        run: |
+          merge=false
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor) merge=true ;;
+          esac
+          case "$GROUP" in
+            *security) merge=false; echo "Security update: left for a person" ;;
+          esac
+          echo "merge=$merge" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for checks
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          previous_signature=""
+          stable_passes=0
+
+          # Up to an hour, one API call every 30 seconds. A new push cancels
+          # this run (concurrency above), and the merge step's
+          # --match-head-commit refuses a head that moved.
+          for _ in $(seq 1 120); do
+            set +e
+            checks=$(gh pr checks "$PR_URL" --json bucket,name,workflow)
+            check_status=$?
+            set -e
+            if [ "$check_status" -ne 0 ] && [ "$check_status" -ne 8 ]; then
+              exit "$check_status"
+            fi
+
+            relevant=$(jq '[.[] | select(.workflow != "Dependabot" and .name != "Claude Code Review")]' <<<"$checks")
+            count=$(jq 'length' <<<"$relevant")
+            failures=$(jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' <<<"$relevant")
+            pending=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$relevant")
+            signature=$(jq -r '[.[] | (.workflow + "/" + .name)] | sort | join("\n")' <<<"$relevant")
+
+            if [ "$failures" -gt 0 ]; then
+              echo "At least one pull request check failed or was cancelled"
+              jq . <<<"$relevant"
+              exit 1
+            fi
+
+            if [ "$count" -gt 0 ] && [ "$pending" -eq 0 ]; then
+              if [ "$signature" = "$previous_signature" ]; then
+                stable_passes=$((stable_passes + 1))
+              else
+                stable_passes=1
+              fi
+
+              if [ "$stable_passes" -ge 3 ]; then
+                jq . <<<"$relevant"
+                exit 0
+              fi
+            else
+              stable_passes=0
+            fi
+
+            previous_signature="$signature"
+            sleep 30
+          done
+
+          echo "Timed out waiting for pull request checks"
+          exit 1
+
+      - name: Merge update
+        if: steps.decide.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA"
