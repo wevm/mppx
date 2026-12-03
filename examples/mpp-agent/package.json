@@ -18,6 +18,6 @@
     "tsx": "^4.23.15",
     "typescript": "catalog:",
     "undici": "7.30.1",
-    "viem": "2.57.1"
+    "viem": "2.58.6"
   }
 }
