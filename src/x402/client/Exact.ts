@@ -6,6 +6,7 @@ import * as Header from '../../internal/x402/Header.js'
 import * as Types from '../../internal/x402/Types.js'
 import * as Assets from '../Assets.js'
 import * as RouteBinding from '../internal/RouteBinding.js'
+import * as TempoSettlement from '../internal/TempoSettlement.js'
 
 /**
  * Creates an x402 exact `PAYMENT-SIGNATURE` credential.
@@ -31,15 +32,25 @@ export async function createCredential(parameters: createCredential.Parameters):
     throw new Error('x402 exact EIP-3009 requires token name and version.')
 
   const now = Math.floor(Date.now() / 1000)
+  const unbound = extensions?.mppx
+    ? RouteBinding.nonce({
+        accepted,
+        extensions,
+        resource: request.resource,
+      })
+    : randomAuthorizationNonce()
+  // The Tempo facilitator pays out to `extra.tempoSettlement`, outside the signature: commit to it in
+  // the nonce, salted with the route-bound or random nonce so route binding still holds.
+  const tempoRecipient = TempoSettlement.recipientOf(accepted)
   const authorization: Types.ExactEip3009Payload['authorization'] = {
     from: getAddress(account.address),
-    nonce: extensions?.mppx
-      ? RouteBinding.nonce({
-          accepted,
-          extensions,
-          resource: request.resource,
+    nonce: tempoRecipient
+      ? TempoSettlement.nonce({
+          chainId: chainIdOf(accepted.network),
+          recipient: tempoRecipient,
+          salt: unbound,
         })
-      : randomAuthorizationNonce(),
+      : unbound,
     to: getAddress(accepted.payTo),
     validAfter: (now - 600).toString(),
     validBefore: (now + accepted.maxTimeoutSeconds).toString(),
@@ -68,6 +79,7 @@ export async function createCredential(parameters: createCredential.Parameters):
     payload: {
       authorization,
       signature,
+      ...(tempoRecipient ? { [TempoSettlement.saltKey]: unbound } : {}),
     },
     ...(request.resource ? { resource: request.resource } : {}),
     x402Version: 2,
@@ -81,6 +93,8 @@ export function canHandleChallenge(parameters: canHandleChallenge.Parameters): b
   try {
     accepted = Types.toPaymentRequirements(request)
     assertPolicy(parameters.config, accepted)
+    // An offer asking for the Tempo recipient binding without a valid recipient can't be signed.
+    TempoSettlement.recipientOf(accepted)
   } catch {
     return false
   }
