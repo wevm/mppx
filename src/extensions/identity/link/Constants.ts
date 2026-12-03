@@ -1,3 +1,4 @@
+import type * as Spend from '../../../client/Spend.js'
 import type { MaybePromise } from '../../../internal/types.js'
 
 /** Link agent identity values, as Link's Agent Identity SDK and Link CLI use them. */
@@ -15,6 +16,22 @@ export const Constants = {
   /** Seconds a claims challenge's nonce is accepted for. */
   nonceTtl: 300,
 } as const
+
+/**
+ * Most one Link spend request can pay: 500 USD, in cents. Add it to a client's `maxPayment`
+ * list so mppx refuses a larger Stripe charge before asking the user to approve one Link would
+ * reject anyway.
+ *
+ * @example
+ * ```ts
+ * Mppx.create({ maxPayment: [Link.maxPayment], methods: [stripe.charge({ spt })] })
+ * ```
+ */
+export const maxPayment = {
+  network: 'stripe',
+  asset: 'usd',
+  amount: 50_000n,
+} as const satisfies Spend.AssetLimit
 
 /** One failure of a Link verification, as `@stripe/agent-identity` reports it. */
 export type Failure = { readonly code: string; readonly message: string }
