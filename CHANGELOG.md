@@ -1,5 +1,11 @@
 # mppx
 
+## 0.22.8
+
+### Patch Changes
+
+- b5f98ea: Added `livemode` to Stripe charge challenges (`methodDetails.livemode`) and to `stripe.charge` on the client, which refuses a challenge for the other mode before creating an SPT.
+
 ## 0.22.7
 
 ### Patch Changes
