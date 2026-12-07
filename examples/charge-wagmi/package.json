@@ -16,7 +16,7 @@
     "mppx": "latest",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "viem": "2.57.1",
+    "viem": "2.58.8",
     "vite": "^8.3.0",
     "wagmi": "^3.7.7",
     "wrangler": "^4.157.0"
