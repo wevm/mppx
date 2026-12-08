@@ -560,7 +560,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             const credentialContext = overrideContext ?? context
             if (!MethodChallenge.has(selected.method)) {
               // Spending limits, authorization and funding run before any signing work.
-              checkedCredential = spend.track((constraints) =>
+              checkedCredential = spend.track((constraints, markFundsMoved) =>
                 // A Zone withdrawal still settling is resumed for this challenge, not paid again.
                 PendingSettlement.resume(
                   () =>
@@ -571,7 +571,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                       requestOrigin(paymentInput),
                       constraints,
                     ),
-                  { attempts: maxPaymentRetries, signal: resolveRequestSignal(input, init) },
+                  {
+                    attempts: maxPaymentRetries,
+                    onPending: markFundsMoved,
+                    signal: resolveRequestSignal(input, init),
+                  },
                 ),
               )
               return checkedCredential
