@@ -2861,6 +2861,75 @@ describe('tempo.charge client zone withdrawal fee', () => {
     expect(budget.reserved().amount).toBe(0n)
     expect(budget.remaining().amount).toBe(3_000_000n)
   })
+
+  test('releases a replacement Zone fee reauthorization if the request is canceled during authorize', async () => {
+    const c = await challenge()
+    const otherOffer = await challenge({ id: 'other-offer-id' })
+    const harness = settledZoneHarness({ initialFee: 20n })
+    const method = tempo_client.charge({
+      getClient: () => harness.l1,
+      zone: { client: harness.zone, settlementTimeoutMs: 0 },
+    })
+    const settledOther = await method.createCredential({
+      challenge: otherOffer as never,
+      context: {},
+    })
+    const replacement = Credential.serialize({
+      challenge: c,
+      payload: Credential.deserialize(settledOther).payload,
+    })
+    harness.setFee(5n)
+
+    const controller = new AbortController()
+    const abortReason = new DOMException('canceled during reauthorization', 'AbortError')
+    const authorizations: Array<{ amount: bigint; committed: boolean; released: boolean }> = []
+    const authorize = async (plan: { requirement: { amount: bigint } }) => {
+      const entry = {
+        amount: plan.requirement.amount,
+        committed: false,
+        released: false,
+      }
+      authorizations.push(entry)
+      if (authorizations.length === 2) controller.abort(abortReason)
+      return {
+        commit() {
+          entry.committed = true
+        },
+        release() {
+          entry.released = true
+        },
+      }
+    }
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Headers(init?.headers).has('Authorization')
+        ? new Response('OK')
+        : new Response(null, {
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+            status: 402,
+          }),
+    )
+    const mppx = Mppx_client.create({
+      authorize,
+      fetch: fetchMock as never,
+      methods: [method],
+      polyfill: false,
+    })
+    mppx.onChallengeReceived(async () => replacement)
+
+    const prepared = await mppx.prepareRequest(
+      'https://example.com/resource',
+      { signal: controller.signal },
+      { requirePayment: true },
+    )
+    await expect(prepared.payment.pay()).rejects.toBe(abortReason)
+
+    expect(authorizations).toEqual([
+      { amount: 1_000_005n, committed: false, released: true },
+      { amount: 1_000_020n, committed: false, released: true },
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('tempo.charge client zone selection of a sponsored offer', () => {

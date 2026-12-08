@@ -263,6 +263,11 @@ export function from(config: Config): Spender {
                 reauthorized = true
               }
             }
+            if (signal?.aborted) {
+              if (upgradedInPlace) adjust?.(baseAmount + previousFee)
+              else if (reauthorized) settlement.release()
+              signal.throwIfAborted()
+            }
             if (identity(challenge) !== key) {
               if (upgradedInPlace) adjust?.(baseAmount + previousFee)
               else if (reauthorized) settlement.release()
@@ -516,15 +521,26 @@ export function payment(
           ? await prepare()
           : undefined
     if (own && !own.constraints.resume && own.isOpen()) {
+      if (signal?.aborted) {
+        own.settlement.release()
+        signal.throwIfAborted()
+      }
       if (credential !== undefined && replacementHooks) {
         if (replacementMethod !== method) replacementHooks.assert?.(challenge)
         if (replacementHooks.fee) {
           const replacementFee =
             (await replacementHooks.fee(challenge, undefined, credential)) ?? 0n
-          signal?.throwIfAborted()
+          if (signal?.aborted) {
+            own.settlement.release()
+            signal.throwIfAborted()
+          }
           if (replacementFee < 0n)
             throw new Error('Cannot check spending limits: payment fee must be non-negative.')
           if (replacementFee > own.quotedFee) await own.upgrade(replacementFee, { fund: false })
+          if (signal?.aborted) {
+            own.settlement.release()
+            signal.throwIfAborted()
+          }
           own.applyFee(replacementFee)
           own.settlement.commit()
           return
