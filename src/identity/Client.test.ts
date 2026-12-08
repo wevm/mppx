@@ -879,3 +879,22 @@ test('paymentRequired returning nothing leaves the 402 to payment', async () => 
   expect(response.status).toBe(402)
   expect(fetch).toHaveBeenCalledTimes(1)
 })
+
+test('paymentRequired never runs for a streamed body, so the upload is not buffered', async () => {
+  const paymentRequired = vi.fn(() => ({ 'X-Proof': 'signed' }))
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, paymentRequired },
+  ])
+  const fetch = vi.fn(async () => new Response(null, { status: 402 }))
+  const request = new Request('https://merchant.example', {
+    body: new ReadableStream({ start: (controller) => controller.close() }),
+    duplex: 'half',
+    method: 'POST',
+  } as RequestInit)
+  const clone = vi.spyOn(request, 'clone')
+  const { response } = await client.send(fetch as never, request, { streamed: true })
+  expect(response.status).toBe(402)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(paymentRequired).not.toHaveBeenCalled()
+  expect(clone).not.toHaveBeenCalled()
+})

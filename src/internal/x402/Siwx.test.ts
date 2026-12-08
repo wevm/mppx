@@ -971,6 +971,31 @@ describe('Siwx.prover', () => {
     expect(settled).toEqual(['settle'])
   })
 
+  test('does not hold a streamed upload to resend it with a proof', async () => {
+    const { handler } = createRoute()
+    const requests: Request[] = []
+    const mppx = ClientMppx.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        requests.push(request)
+        return handler(request)
+      },
+      identity: [Siwx.prover({ account, scope: [origin] })],
+      methods: [client_evm({ account, currencies: [client_evm.assets.baseSepolia.USDC] })],
+      polyfill: false,
+    })
+    // mppx can't pay again with a stream it already sent, so only the unpaid attempt goes out.
+    await mppx
+      .fetch(url, {
+        body: new ReadableStream({ start: (controller) => controller.close() }),
+        duplex: 'half',
+        method: 'POST',
+      } as RequestInit)
+      .catch(() => undefined)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.headers.has(Siwx.header)).toBe(false)
+  })
+
   test('does not sign a challenge naming another site', async () => {
     const { handler } = createRoute()
     const prover = Siwx.prover({ account, scope: '*' })

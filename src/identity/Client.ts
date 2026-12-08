@@ -27,6 +27,11 @@ export type SendContext = {
    * attempt before a 402. They are set before the provers run, so the paid attempt carries them.
    */
   readonly headers?: ResendHeaders | undefined
+  /**
+   * The body is a stream that can't be sent again without holding all of it in memory. Provers'
+   * `paymentRequired` hooks are skipped for it, so the upload isn't buffered for a resend.
+   */
+  readonly streamed?: boolean | undefined
 }
 
 /** Sends HTTP attempts with every in-scope prover applied. */
@@ -231,7 +236,7 @@ export function from(provers: readonly Types.Prover[]): Client {
       const retriers = inScope(request.url).filter((prover) => prover.retry)
       // Provers that may answer a 402 to an unpaid attempt with proof instead of payment.
       const unlockers =
-        attempt.phase === 'sent'
+        attempt.phase === 'sent' && !context.streamed
           ? inScope(request.url).filter((prover) => prover.paymentRequired)
           : []
       // A paid attempt may be resent only with the Payment credential for the transport's Challenge.

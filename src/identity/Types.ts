@@ -271,7 +271,8 @@ export type Prover = {
    * `context.request` is the request that got the 402, as sent. The headers are set before every
    * in-scope prover proves the resend, and payment credential headers are ignored. They stay on
    * that one resend: when the server still answers 402, the client pays that new 402 without them.
-   * Paid attempts never reach this hook.
+   * Paid attempts never reach this hook, nor do requests whose body is a stream that can't be sent
+   * again without buffering it.
    */
   readonly paymentRequired?:
     | ((response: Response, context: RetryContext) => MaybePromise<HeadersInit | undefined>)
