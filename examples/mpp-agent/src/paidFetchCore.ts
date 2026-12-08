@@ -1,5 +1,6 @@
-import { Receipt } from 'mppx'
-import { pad, type Address, type Hex } from 'viem'
+import { Credential, Receipt } from 'mppx'
+import { TxEnvelopeTempo } from 'ox/tempo'
+import { decodeFunctionData, keccak256, pad, parseAbi, type Address, type Hex } from 'viem'
 
 import { config } from './config.ts'
 import { emit, truncate, type Events, type Run, type Status } from './events.ts'
@@ -31,6 +32,20 @@ export type ReceiptLog = {
 export type TransactionReceiptLike = {
   status?: 'success' | 'reverted' | 'pending'
   logs: readonly ReceiptLog[]
+}
+
+export type ExpectedTransfer = {
+  token: string
+  to: string
+  amount: bigint
+  memo?: string
+}
+
+export type PaymentBinding = {
+  kind: 'push' | 'pull' | 'proof'
+  expectedTxHash?: Hex
+  expectedTransfers: ExpectedTransfer[]
+  minAtomicAmount: bigint
 }
 
 export type PreparedPaymentLike = {
@@ -75,6 +90,10 @@ export type PaidFetchDeps = {
 }
 
 const TRANSFER: Hex = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+const TIP20_TRANSFER_ABI = parseAbi([
+  'function transfer(address to, uint256 amount) returns (bool)',
+  'function transferWithMemo(address to, uint256 amount, bytes32 memo)',
+])
 const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve())
 
 /**
@@ -83,6 +102,80 @@ const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : 
 export function parseAtomicAmount(raw: unknown): bigint | null {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
   return BigInt(raw)
+}
+
+/**
+ * Extract the settlement mode, expected transaction hash (when deterministic), and signed
+ * transfer calls from a serialized MPP credential.
+ */
+export function parseCredential(credential: string, minAtomicAmount: bigint): PaymentBinding {
+  try {
+    const { payload } = Credential.deserialize<{
+      type?: string
+      hash?: string
+      signature?: string
+    }>(credential)
+    if (payload.type === 'proof')
+      return { kind: 'proof', expectedTransfers: [], minAtomicAmount: 0n }
+    if ((payload.type === 'hash' || payload.type === 'zone') && typeof payload.hash === 'string') {
+      return {
+        kind: 'push',
+        expectedTxHash: /^0x[0-9a-fA-F]{64}$/.test(payload.hash)
+          ? (payload.hash.toLowerCase() as Hex)
+          : undefined,
+        expectedTransfers: [],
+        minAtomicAmount,
+      }
+    }
+    if (payload.type === 'transaction' && typeof payload.signature === 'string') {
+      const serialized = payload.signature as TxEnvelopeTempo.Serialized
+      const expectedTransfers: ExpectedTransfer[] = []
+      let expectedTxHash: Hex | undefined
+      if (serialized.startsWith(TxEnvelopeTempo.serializedType)) {
+        try {
+          const tx = TxEnvelopeTempo.deserialize(serialized)
+          for (const call of tx.calls ?? []) {
+            if (!call.to || !call.data) continue
+            try {
+              const decoded = decodeFunctionData({
+                abi: TIP20_TRANSFER_ABI,
+                data: call.data,
+              })
+              if (decoded.functionName === 'transfer') {
+                expectedTransfers.push({
+                  token: call.to.toLowerCase(),
+                  to: decoded.args[0].toLowerCase(),
+                  amount: decoded.args[1],
+                })
+              } else if (decoded.functionName === 'transferWithMemo') {
+                expectedTransfers.push({
+                  token: call.to.toLowerCase(),
+                  to: decoded.args[0].toLowerCase(),
+                  amount: decoded.args[1],
+                  memo: decoded.args[2].toLowerCase(),
+                })
+              }
+            } catch {
+              // ignore non-transfer calls
+            }
+          }
+          if (
+            tx.signature &&
+            tx.feePayerSignature !== null &&
+            TxEnvelopeTempo.serialize(tx) === serialized
+          ) {
+            expectedTxHash = keccak256(serialized).toLowerCase() as Hex
+          }
+        } catch {
+          // leave expectedTxHash / expectedTransfers empty if envelope cannot be decoded
+        }
+      }
+      return { kind: 'pull', expectedTxHash, expectedTransfers, minAtomicAmount }
+    }
+  } catch {
+    // fall through to conservative pull binding
+  }
+  return { kind: 'pull', expectedTransfers: [], minAtomicAmount }
 }
 
 /** A payment-auth problem (application/problem+json from paymentauth.org) in a response body, if any. */
@@ -304,16 +397,27 @@ export function createPaidFetch(deps: PaidFetchDeps) {
         })
 
       await deps.ensureActive() // register the access key on chain first (once); fee-sponsored payments need it
-      const paid = await payment.pay()
-      sent = true // pull mode has sent the credential; push mode marks the error if the tx was broadcast
+      // Create and inspect the credential before dispatching it so any lost response after dispatch still counts.
+      const credential = await payment.createCredential()
+      const binding = parseCredential(credential, atomicAmount!)
+      if (binding.kind === 'push') sent = true
+      let paid: Response
+      try {
+        paid = await payment.pay()
+        if (binding.kind !== 'proof') sent = true
+      } catch (err) {
+        if (binding.kind === 'pull' && !(err instanceof deps.BlockedError)) sent = true
+        throw err
+      }
       const res = await followResult(paid, method, signal)
       const text = await res.text()
       const receiptHeader = res.headers.get('payment-receipt')
-      // Rejected, not settled: the server refused the payment credential (still 402, or a verification-failed problem)
+      // Rejected, not settled: the server refused the pull credential (still 402, or a verification-failed problem)
       // and sent no receipt. Nothing was charged, so count $0 and no payment.
       const problem = paymentProblem(text)
       if (
         !receiptHeader &&
+        binding.kind !== 'push' &&
         (res.status === 402 || problem?.type.endsWith('/verification-failed'))
       ) {
         const why = (
