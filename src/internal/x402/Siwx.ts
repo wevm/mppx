@@ -3,6 +3,7 @@ import { getAddress, recoverMessageAddress, type Account, type Address, type Cli
 import { getChainId, verifyMessage } from 'viem/actions'
 import { createSiweMessage } from 'viem/siwe'
 
+import type * as Identity from '../../identity/Types.js'
 import * as Store from '../../Store.js'
 import * as z from '../../zod.js'
 import * as Types from './Types.js'
@@ -469,51 +470,112 @@ export function wrapFetch(
     )
       return response
 
-    const value = response.headers.get(Types.paymentRequiredHeader)
-    if (!value) return response
-    let extension: Extension | undefined
-    try {
-      extension = fromPaymentRequired(JSON.parse(Base64.toString(value)))
-    } catch {
-      return response
-    }
-    if (!extension) return response
-
-    const chain = extension.supportedChains.find(
-      (entry) => entry.chainId.startsWith('eip155:') && entry.type === 'eip191',
-    )
-    if (!chain) return response
-
-    // A challenge naming another site must never get this wallet's signature. The retry
-    // goes to the requested URL, so a challenge reached through a cross-origin redirect
-    // is refused too: signing it would hand the redirecting site the proof.
-    const target = new URL(request.url)
-    if (response.url && new URL(response.url).origin !== target.origin) return response
-    if (extension.info.domain !== target.host || originOf(extension.info.uri) !== target.origin)
-      return response
-
-    const unsigned = {
-      ...extension.info,
-      address: account.address,
-      chainId: chain.chainId,
-      type: chain.type,
-      ...(chain.signatureScheme ? { signatureScheme: chain.signatureScheme } : {}),
-    }
-    let message: string
-    try {
-      message = toMessage(unsigned)
-    } catch {
-      // A challenge the SIWE format can't encode can't be signed: leave the 402 to payment.
-      return response
-    }
-    const signature = await account.signMessage({ message })
+    const proof = await answer(response, request.url, account)
+    if (!proof) return response
     // Not awaited: a fetch that kept a clone of the response would hold the cancel open.
     response.body?.cancel().catch(() => {})
     const headers = new Headers(retry.headers)
-    headers.set(header, encode({ ...unsigned, signature }))
+    headers.set(header, proof)
     // Redirects aren't followed, so no redirect can carry the proof to another site.
     return fetch(new Request(retry, { headers, redirect: 'manual' }), controls)
   }
+}
+
+/**
+ * Creates an identity prover that answers a 402 offering SIWX with a proof signed by
+ * `account`, before any payment. mppx resends the request once with the proof; when the
+ * server still answers 402 because it doesn't grant this wallet, mppx pays that 402 as usual.
+ *
+ * It signs only when the challenge's `domain` and `uri` origin match the URL that
+ * returned the 402, and only for `eip155` chains. As an identity prover it runs with the
+ * client's other provers, which prove the resend again, so single-use proofs such as HTTP
+ * message signatures stay valid.
+ *
+ * @example
+ * ```ts
+ * import { Mppx, evm } from 'mppx/client'
+ * import { Siwx } from 'mppx/x402'
+ *
+ * const mppx = Mppx.create({
+ *   identity: [Siwx.prover({ account, scope: ['https://api.example.com'] })],
+ *   methods: [evm({ account })],
+ * })
+ * ```
+ */
+export function prover(parameters: prover.Parameters): Identity.Prover {
+  const { account, scope } = parameters
+  return {
+    scope,
+    headers: [header],
+    prove: (request) => request,
+    async paymentRequired(response, { request }) {
+      if (request.headers.has(header) || !account.signMessage) return undefined
+      const proof = await answer(response, request.url, account)
+      return proof ? { [header]: proof } : undefined
+    },
+  }
+}
+
+export declare namespace prover {
+  type Parameters = {
+    /** Account that signs SIWX challenges. Must be able to sign messages. */
+    account: Account
+    /** Origins the prover may sign for, such as `['https://api.example.com']`, or `'*'` for any. */
+    scope: Identity.Prover['scope']
+  }
+}
+
+/**
+ * Signs the SIWX challenge of a 402 that `url` returned, as an encoded proof header value.
+ * Returns `undefined` when the 402 offers no SIWX challenge this account can answer: one
+ * without an `eip155` EIP-191 chain, one reached from another origin, or one naming
+ * another site.
+ */
+async function answer(
+  response: Response,
+  url: string,
+  account: Account,
+): Promise<string | undefined> {
+  if (!account.signMessage) return undefined
+  const value = response.headers.get(Types.paymentRequiredHeader)
+  if (!value) return undefined
+  let extension: Extension | undefined
+  try {
+    extension = fromPaymentRequired(JSON.parse(Base64.toString(value)))
+  } catch {
+    return undefined
+  }
+  if (!extension) return undefined
+
+  const chain = extension.supportedChains.find(
+    (entry) => entry.chainId.startsWith('eip155:') && entry.type === 'eip191',
+  )
+  if (!chain) return undefined
+
+  // A challenge naming another site must never get this wallet's signature. The retry
+  // goes to the requested URL, so a challenge reached through a cross-origin redirect
+  // is refused too: signing it would hand the redirecting site the proof.
+  const target = new URL(url)
+  if (response.url && new URL(response.url).origin !== target.origin) return undefined
+  if (extension.info.domain !== target.host || originOf(extension.info.uri) !== target.origin)
+    return undefined
+
+  const unsigned = {
+    ...extension.info,
+    address: account.address,
+    chainId: chain.chainId,
+    type: chain.type,
+    ...(chain.signatureScheme ? { signatureScheme: chain.signatureScheme } : {}),
+  }
+  let message: string
+  try {
+    message = toMessage(unsigned)
+  } catch {
+    // A challenge the SIWE format can't encode can't be signed: leave the 402 to payment.
+    return undefined
+  }
+  const signature = await account.signMessage({ message })
+  return encode({ ...unsigned, signature })
 }
 
 /** The symbol-keyed entries of a fetch `init`, which a `Request` doesn't keep. */
