@@ -19,8 +19,10 @@ import { createRun, runs } from '../src/events.ts'
 import {
   createGuardedFetch,
   createPaidFetch,
+  matchesExpectedTransfers,
   parseAtomicAmount,
   parseCredential,
+  type ExpectedTransfer,
   type PreparedRequestLike,
   type ReceiptLog,
   type TransactionReceiptLike,
@@ -1161,6 +1163,277 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
       `costUsd=${res.costUsd}, tx=${String((paidEvent?.txHashes as string[])?.[0])}`,
     )
   }
+}
+
+// ---------------------------------------------------------------- Multi-split receipt matching
+{
+  const fromPadded = pad(walletAddress).toLowerCase()
+  const splitTxHash = ('0x' + '55'.repeat(32)) as Hex
+  const memo1 = ('0x' + '11'.repeat(32)) as Hex
+  const memo2 = ('0x' + '22'.repeat(32)) as Hex
+  const makeRecipient = (i: number): Address =>
+    `0x${(0x1000 + i).toString(16).padStart(40, '0')}` as Address
+  const makeMemo = (i: number): Hex => `0x${(0x2000 + i).toString(16).padStart(64, '0')}` as Hex
+
+  // Build 100 split legs covering unique recipients, duplicate memo legs, duplicate non-memo legs,
+  // and mixed memo + non-memo legs sharing the same (token, to, amount).
+  const expected: ExpectedTransfer[] = []
+  const logs: ReceiptLog[] = [
+    // Unrelated fee transfer and non-uint256 Transfer-topic log (e.g. empty data) should be ignored.
+    ...makeTransferLogs({
+      txHash: splitTxHash,
+      to: feeManagerAddress,
+      amount: 500n,
+    }),
+    {
+      address: otherTokenAddress,
+      transactionHash: splitTxHash,
+      topics: [TRANSFER, fromPadded as Hex, pad(recipientAddress).toLowerCase() as Hex],
+      data: '0x',
+    },
+  ]
+
+  const addLeg = (leg: { token?: Address; to: Address; amount: bigint; memo?: Hex }) => {
+    const token = (leg.token ?? config.token).toLowerCase()
+    expected.push({
+      token,
+      to: leg.to.toLowerCase(),
+      amount: leg.amount,
+      ...(leg.memo ? { memo: leg.memo.toLowerCase() } : {}),
+    })
+    logs.push(
+      ...makeTransferLogs({
+        txHash: splitTxHash,
+        token: leg.token ?? config.token,
+        to: leg.to,
+        amount: leg.amount,
+        memo: leg.memo,
+      }),
+    )
+  }
+
+  // 80 distinct memo-bearing legs
+  for (let i = 0; i < 80; i++) {
+    addLeg({ to: makeRecipient(i), amount: BigInt(1_000 + i), memo: makeMemo(i) })
+  }
+  // 6 duplicate identical memo-bearing legs (3 pairs)
+  for (let i = 0; i < 3; i++) {
+    const to = makeRecipient(200 + i)
+    const memo = makeMemo(200 + i)
+    addLeg({ to, amount: 5_000n, memo })
+    addLeg({ to, amount: 5_000n, memo })
+  }
+  // 6 duplicate non-memo legs (3 pairs)
+  for (let i = 0; i < 3; i++) {
+    const to = makeRecipient(300 + i)
+    addLeg({ to, amount: 7_500n })
+    addLeg({ to, amount: 7_500n })
+  }
+  // 4 legs sharing (token, to, amount): two with distinct memos and two without memo
+  addLeg({ to: recipientAddress, amount: 9_000n, memo: memo1 })
+  addLeg({ to: recipientAddress, amount: 9_000n })
+  addLeg({ to: recipientAddress, amount: 9_000n, memo: memo2 })
+  addLeg({ to: recipientAddress, amount: 9_000n })
+  // 4 legs on a secondary token
+  for (let i = 0; i < 4; i++) {
+    addLeg({ token: otherTokenAddress, to: makeRecipient(400 + i), amount: 2_000n, memo: memo1 })
+  }
+
+  check(
+    'matchesExpectedTransfers: matches 100-leg split receipt with duplicate and memo legs',
+    expected.length === 100 && matchesExpectedTransfers(logs, fromPadded, expected),
+    `legs=${expected.length}, logs=${logs.length}`,
+  )
+
+  // Dropping one duplicate leg's TransferWithMemo log must fail even when Transfer count still matches.
+  const dupMemoIdx = logs.findIndex(
+    (l) =>
+      l.topics[0]?.toLowerCase() === TRANSFER_WITH_MEMO &&
+      l.topics[2]?.toLowerCase() === pad(makeRecipient(200)).toLowerCase(),
+  )
+  const missingOneDupMemo = logs.filter((_, i) => i !== dupMemoIdx)
+  check(
+    'matchesExpectedTransfers: rejects duplicate memo leg when one TransferWithMemo log is missing',
+    dupMemoIdx !== -1 && !matchesExpectedTransfers(missingOneDupMemo, fromPadded, expected),
+    `removedIdx=${dupMemoIdx}`,
+  )
+
+  // Dropping one duplicate non-memo leg's Transfer log must fail.
+  const dupTransferIdx = logs.findIndex(
+    (l) =>
+      l.topics[0]?.toLowerCase() === TRANSFER &&
+      l.topics[2]?.toLowerCase() === pad(makeRecipient(300)).toLowerCase(),
+  )
+  const missingOneDupTransfer = logs.filter((_, i) => i !== dupTransferIdx)
+  check(
+    'matchesExpectedTransfers: rejects duplicate non-memo leg when one Transfer log is missing',
+    dupTransferIdx !== -1 && !matchesExpectedTransfers(missingOneDupTransfer, fromPadded, expected),
+    `removedIdx=${dupTransferIdx}`,
+  )
+
+  // Order-independence for mixed memo + non-memo legs sharing (token, to, amount).
+  const sharedLogs = [
+    ...makeTransferLogs({ txHash: splitTxHash, to: recipientAddress, amount: 4_000n, memo: memo1 }),
+    ...makeTransferLogs({ txHash: splitTxHash, to: recipientAddress, amount: 4_000n }),
+  ]
+  const memoLeg: ExpectedTransfer = {
+    token: config.token.toLowerCase(),
+    to: recipientAddress.toLowerCase(),
+    amount: 4_000n,
+    memo: memo1.toLowerCase(),
+  }
+  const plainLeg: ExpectedTransfer = {
+    token: config.token.toLowerCase(),
+    to: recipientAddress.toLowerCase(),
+    amount: 4_000n,
+  }
+  check(
+    'matchesExpectedTransfers: matches mixed memo and non-memo legs regardless of order',
+    matchesExpectedTransfers(sharedLogs, fromPadded, [memoLeg, plainLeg]) &&
+      matchesExpectedTransfers(sharedLogs, fromPadded, [plainLeg, memoLeg]) &&
+      !matchesExpectedTransfers(
+        makeTransferLogs({
+          txHash: splitTxHash,
+          to: recipientAddress,
+          amount: 4_000n,
+          memo: memo1,
+        }),
+        fromPadded,
+        [plainLeg, memoLeg],
+      ),
+  )
+
+  // End-to-end 84-leg sponsored pull credential through parseCredential + createPaidFetch.
+  const splitAbi = parseAbi([
+    'function transfer(address to, uint256 amount) returns (bool)',
+    'function transferWithMemo(address to, uint256 amount, bytes32 memo)',
+  ])
+  const splitCalls: Array<{ to: Address; data: Hex }> = []
+  const splitReceiptLogs: ReceiptLog[] = []
+  let splitTotalAtomic = 0n
+  for (let i = 0; i < 84; i++) {
+    // Include duplicate recipients/memos every 10 legs and mix memo + plain transfers.
+    const to = i < 80 ? makeRecipient(500 + (i % 70)) : recipientAddress
+    const amount = 5_000n
+    const hasMemo = i % 3 !== 0
+    const memo = hasMemo ? makeMemo(500 + (i % 70)) : undefined
+    splitTotalAtomic += amount
+    splitCalls.push({
+      to: config.token,
+      data: memo
+        ? encodeFunctionData({
+            abi: splitAbi,
+            functionName: 'transferWithMemo',
+            args: [to, amount, memo],
+          })
+        : encodeFunctionData({
+            abi: splitAbi,
+            functionName: 'transfer',
+            args: [to, amount],
+          }),
+    })
+    splitReceiptLogs.push(
+      ...makeTransferLogs({
+        txHash: splitTxHash,
+        to,
+        amount,
+        memo,
+      }),
+    )
+  }
+  const splitEnvelope = TxEnvelopeTempo.from({
+    chainId: config.chain.id,
+    calls: splitCalls,
+    maxFeePerGas: 1n,
+    maxPriorityFeePerGas: 1n,
+    gas: 5_000_000n,
+    nonce: 0n,
+    nonceKey: 1n,
+    validBefore: Math.floor(Date.now() / 1000) + 60,
+    feePayerSignature: null,
+  })
+  const splitSerialized = TxEnvelopeTempo.serialize(splitEnvelope, {
+    format: 'feePayer',
+    sender: walletAddress,
+    signature: { r: 1n, s: 2n, yParity: 0 },
+  })
+  const splitCredential = Credential.serialize({
+    challenge: {
+      id: 'chal-multi-split',
+      realm: 'api.example',
+      method: 'tempo',
+      intent: 'charge',
+      request: {
+        amount: splitTotalAtomic.toString(),
+        currency: config.token,
+        recipient: recipientAddress,
+        methodDetails: { chainId: config.chain.id, feePayer: true },
+      },
+    },
+    payload: { type: 'transaction', signature: splitSerialized },
+  })
+  const splitBinding = parseCredential(splitCredential, splitTotalAtomic)
+  check(
+    'parseCredential: decodes all 84 calls from a multi-split 0x78 envelope',
+    splitBinding.kind === 'pull' && splitBinding.expectedTransfers.length === 84,
+    `transfers=${splitBinding.expectedTransfers.length}`,
+  )
+
+  const splitFetcher = createPaidFetch({
+    getMppx: () => ({
+      prepareRequest: async (url): Promise<PreparedRequestLike> => ({
+        request: { url },
+        response: new Response(null, { status: 402 }),
+        payment: {
+          challenge: {
+            id: 'chal-multi-split',
+            realm: 'api.example',
+            request: {
+              amount: splitTotalAtomic.toString(),
+              currency: config.token,
+              recipient: recipientAddress,
+              methodDetails: { chainId: config.chain.id, feePayer: true },
+            },
+          },
+          createCredential: async () => splitCredential,
+          pay: async () =>
+            new Response('ok', {
+              status: 200,
+              headers: { 'payment-receipt': receiptHeaderFor(splitTxHash) },
+            }),
+        },
+      }),
+    }),
+    walletAddress,
+    getTransactionReceipt: async () => ({
+      status: 'success',
+      logs: splitReceiptLogs,
+    }),
+    ensureActive: async () => {},
+    allowance: async () => ({ remainingUsd: 100 }),
+    walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+    BlockedError: TestBlockedError,
+    blockedHost: async () => null,
+    receiptRetryAttempts: 1,
+    receiptRetryDelayMs: 0,
+  })
+  const splitRun = newRun({ totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perCallUsd: 0.6 })
+  const splitRes = await splitFetcher(
+    splitRun,
+    { step: 1, kind: 'http', reason: 'multi-split receipt attribution' },
+    'https://api.example/split',
+  )
+  const splitPaidEvent = splitRun.events.find((e) => e.type === 'call.paid')
+  const expectedSplitUsd = Number(splitTotalAtomic) / 10 ** config.decimals
+  check(
+    'receipt binding: attributes 84-leg multi-split sponsored receipt on chain',
+    splitRes.status === 'paid' &&
+      splitRes.costIsQuote === false &&
+      Math.abs((splitRes.costUsd ?? 0) - expectedSplitUsd) < 1e-9 &&
+      Array.isArray(splitPaidEvent?.txHashes) &&
+      splitPaidEvent.txHashes[0] === splitTxHash,
+    `costUsd=${splitRes.costUsd}, costIsQuote=${splitRes.costIsQuote}`,
+  )
 }
 
 for (const id of made) {

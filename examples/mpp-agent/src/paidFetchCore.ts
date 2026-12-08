@@ -252,39 +252,63 @@ function parseReceiptReference(header: string | null): Hex | undefined {
   }
 }
 
-function matchesExpectedTransfers(
+/**
+ * Verify that `logs` contains distinct matching `Transfer` (and, when expected,
+ * `TransferWithMemo`) events for every transfer in `expected`, indexing logs in a single pass.
+ */
+export function matchesExpectedTransfers(
   logs: readonly ReceiptLog[],
   fromPadded: string,
   expected: readonly ExpectedTransfer[],
 ): boolean {
-  const usedTransfers = new Set<number>()
-  const usedMemos = new Set<number>()
+  if (expected.length === 0) return true
+  const from = fromPadded.toLowerCase()
+  const expectedTokens = new Set<string>()
+  for (const exp of expected) expectedTokens.add(exp.token.toLowerCase())
+
+  const transferCounts = new Map<string, number>()
+  const memoCounts = new Map<string, number>()
+  for (const log of logs) {
+    const address = log.address?.toLowerCase()
+    if (!address || !expectedTokens.has(address)) continue
+    const topic0 = log.topics[0]?.toLowerCase()
+    if (topic0 !== TRANSFER && topic0 !== TRANSFER_WITH_MEMO) continue
+    if (log.topics[1]?.toLowerCase() !== from) continue
+    const to = log.topics[2]?.toLowerCase()
+    if (!to) continue
+    if (topic0 === TRANSFER_WITH_MEMO && !log.topics[3]) continue
+    if (!log.data || log.data === '0x') continue
+
+    let amount: bigint
+    try {
+      amount = BigInt(log.data)
+    } catch {
+      continue
+    }
+
+    if (topic0 === TRANSFER) {
+      const key = `${address}:${to}:${amount}`
+      transferCounts.set(key, (transferCounts.get(key) ?? 0) + 1)
+    } else {
+      const memo = log.topics[3]!.toLowerCase()
+      const key = `${address}:${to}:${memo}:${amount}`
+      memoCounts.set(key, (memoCounts.get(key) ?? 0) + 1)
+    }
+  }
+
   for (const exp of expected) {
+    const token = exp.token.toLowerCase()
     const toPadded = pad(exp.to as Address).toLowerCase()
-    const transferIdx = logs.findIndex(
-      (l, i) =>
-        !usedTransfers.has(i) &&
-        l.address?.toLowerCase() === exp.token &&
-        l.topics[0]?.toLowerCase() === TRANSFER &&
-        l.topics[1]?.toLowerCase() === fromPadded &&
-        l.topics[2]?.toLowerCase() === toPadded &&
-        BigInt(l.data) === exp.amount,
-    )
-    if (transferIdx === -1) return false
-    usedTransfers.add(transferIdx)
+    const transferKey = `${token}:${toPadded}:${exp.amount}`
+    const availableTransfers = transferCounts.get(transferKey) ?? 0
+    if (availableTransfers === 0) return false
+    transferCounts.set(transferKey, availableTransfers - 1)
+
     if (exp.memo) {
-      const memoIdx = logs.findIndex(
-        (l, i) =>
-          !usedMemos.has(i) &&
-          l.address?.toLowerCase() === exp.token &&
-          l.topics[0]?.toLowerCase() === TRANSFER_WITH_MEMO &&
-          l.topics[1]?.toLowerCase() === fromPadded &&
-          l.topics[2]?.toLowerCase() === toPadded &&
-          l.topics[3]?.toLowerCase() === exp.memo &&
-          BigInt(l.data) === exp.amount,
-      )
-      if (memoIdx === -1) return false
-      usedMemos.add(memoIdx)
+      const memoKey = `${token}:${toPadded}:${exp.memo.toLowerCase()}:${exp.amount}`
+      const availableMemos = memoCounts.get(memoKey) ?? 0
+      if (availableMemos === 0) return false
+      memoCounts.set(memoKey, availableMemos - 1)
     }
   }
   return true
