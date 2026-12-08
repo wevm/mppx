@@ -1,5 +1,15 @@
 # mppx
 
+## 0.22.9
+
+### Patch Changes
+
+- 0db3162: Committed spending reservations immediately when Zone settlement enters pending recovery so aborting or failing during recovery keeps the withdrawal charged against `Budget`.
+- 09b17c0: Prevented payment-aware HTTP and MCP clients from creating a second payment when a caller-attached broadcast Tempo credential receives a payment-required response without an `invalid-challenge` problem, throwing `PaymentOutcomeUnknownError` with the transaction hash instead.
+- c3a1cfb: Enforced the local `maxDeposit` voucher cap during HTTP 402 session retries and automatic top-up resolution before signing or sending vouchers.
+- c7295f5: Returned `CredentialReplayedError` (`invalid-challenge`) when Stripe reports an idempotently replayed PaymentIntent so clients stop instead of paying the replacement challenge.
+- d79577c: Fixed `tempo.subscription` reusing an active subscription for a credential signed by a root key that an in-place account upgrade (TIP-1113) retired. Reuse now reads the signer's config commitment and rejects the credential when it is nonzero.
+
 ## 0.22.8
 
 ### Patch Changes
