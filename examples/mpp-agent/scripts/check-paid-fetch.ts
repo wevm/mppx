@@ -1,15 +1,16 @@
 // Offline paidFetch budget and accounting checks: `pnpm exec tsx scripts/check-paid-fetch.ts`
 import { rmSync } from 'node:fs'
 
-import { Credential } from 'mppx'
+import { Credential, Receipt } from 'mppx'
 import { TxEnvelopeTempo } from 'ox/tempo'
-import { encodeFunctionData, parseAbi, type Address, type Hex } from 'viem'
+import { encodeFunctionData, keccak256, pad, parseAbi, toHex, type Address, type Hex } from 'viem'
 
 import { config } from '../src/config.ts'
 import { createRun, runs } from '../src/events.ts'
 import {
   createPaidFetch,
   type PreparedRequestLike,
+  type ReceiptLog,
   type TransactionReceiptLike,
 } from '../src/paidFetchCore.ts'
 
@@ -22,6 +23,10 @@ const check = (name: string, ok: boolean, detail = '') => {
 config.dryRun = false
 const walletAddress: Address = '0x1111111111111111111111111111111111111111'
 const recipientAddress: Address = '0x2222222222222222222222222222222222222222'
+const feeManagerAddress: Address = '0x3333333333333333333333333333333333333333'
+const otherTokenAddress: Address = '0x9999999999999999999999999999999999999999'
+const TRANSFER: Hex = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+const TRANSFER_WITH_MEMO: Hex = '0x57bc7354aa85aed339e000bccffabbc529466af35f0772c8f8ee1145927de7f0'
 class TestBlockedError extends Error {}
 
 const TIP20_ABI = parseAbi(['function transferWithMemo(address to, uint256 amount, bytes32 memo)'])
@@ -31,7 +36,7 @@ function makePullCredential(opts: {
   amount: bigint
   memo: Hex
   sponsored: boolean
-}): string {
+}): { credential: string; txHash: Hex } {
   const data = encodeFunctionData({
     abi: TIP20_ABI,
     functionName: 'transferWithMemo',
@@ -51,7 +56,7 @@ function makePullCredential(opts: {
   const signature = TxEnvelopeTempo.serialize(envelope, {
     signature: { r: 1n, s: 2n, yParity: 0 },
   })
-  return Credential.serialize({
+  const credential = Credential.serialize({
     challenge: {
       id: opts.challengeId,
       realm: 'api.example',
@@ -65,6 +70,42 @@ function makePullCredential(opts: {
       },
     },
     payload: { type: 'transaction', signature },
+  })
+  return { credential, txHash: keccak256(signature).toLowerCase() as Hex }
+}
+
+function makeTransferLogs(opts: {
+  txHash: Hex
+  token?: Address
+  from?: Address
+  to: Address
+  amount: bigint
+  memo?: Hex
+}): ReceiptLog[] {
+  const address = opts.token ?? config.token
+  const from = pad(opts.from ?? walletAddress).toLowerCase() as Hex
+  const to = pad(opts.to).toLowerCase() as Hex
+  const data = toHex(opts.amount, { size: 32 })
+  const logs: ReceiptLog[] = [
+    { address, transactionHash: opts.txHash, topics: [TRANSFER, from, to], data },
+  ]
+  if (opts.memo) {
+    logs.push({
+      address,
+      transactionHash: opts.txHash,
+      topics: [TRANSFER_WITH_MEMO, from, to, opts.memo],
+      data,
+    })
+  }
+  return logs
+}
+
+function receiptHeaderFor(reference: Hex): string {
+  return Receipt.serialize({
+    method: 'tempo',
+    reference,
+    status: 'success',
+    timestamp: new Date().toISOString(),
   })
 }
 
@@ -163,7 +204,7 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
 // ---------------------------------------------------------------- Lost pull-payment responses
 {
   let payCalls = 0
-  const cred = makePullCredential({
+  const { credential: cred } = makePullCredential({
     challengeId: 'chal-lost-1',
     amount: 600_000n, // $0.60
     memo: ('0x' + '11'.repeat(32)) as Hex,
@@ -335,6 +376,296 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     preDispatchRes.status === 'blocked' && preDispatchRun.spent.totalUsd === 0,
     `status=${preDispatchRes.status}, spent=${preDispatchRun.spent.totalUsd}`,
   )
+}
+
+// ---------------------------------------------------------------- Receipt binding
+{
+  const memoA = ('0x' + 'aa'.repeat(32)) as Hex
+  const memoB = ('0x' + 'bb'.repeat(32)) as Hex
+  const unrelatedSmallTx = ('0x' + '01'.repeat(32)) as Hex
+  const wrongMemoTx = ('0x' + '02'.repeat(32)) as Hex
+  const wrongTokenTx = ('0x' + '03'.repeat(32)) as Hex
+  const revertedTx = ('0x' + '04'.repeat(32)) as Hex
+  const matchingSponsoredTx = ('0x' + '05'.repeat(32)) as Hex
+
+  const sponsored = makePullCredential({
+    challengeId: 'chal-receipt-sponsored',
+    amount: 600_000n, // $0.60
+    memo: memoA,
+    sponsored: true,
+  })
+  const unsponsored = makePullCredential({
+    challengeId: 'chal-receipt-unsponsored',
+    amount: 600_000n, // $0.60
+    memo: memoA,
+    sponsored: false,
+  })
+
+  const receipts = new Map<string, TransactionReceiptLike>([
+    [
+      unrelatedSmallTx,
+      {
+        status: 'success',
+        logs: makeTransferLogs({
+          txHash: unrelatedSmallTx,
+          to: feeManagerAddress,
+          amount: 1_000n, // $0.001 unrelated transfer
+        }),
+      },
+    ],
+    [
+      wrongMemoTx,
+      {
+        status: 'success',
+        logs: makeTransferLogs({
+          txHash: wrongMemoTx,
+          to: recipientAddress,
+          amount: 600_000n,
+          memo: memoB,
+        }),
+      },
+    ],
+    [
+      wrongTokenTx,
+      {
+        status: 'success',
+        logs: makeTransferLogs({
+          txHash: wrongTokenTx,
+          token: otherTokenAddress,
+          to: recipientAddress,
+          amount: 600_000n,
+          memo: memoA,
+        }),
+      },
+    ],
+    [
+      revertedTx,
+      {
+        status: 'reverted',
+        logs: makeTransferLogs({
+          txHash: revertedTx,
+          to: recipientAddress,
+          amount: 600_000n,
+          memo: memoA,
+        }),
+      },
+    ],
+    [
+      matchingSponsoredTx,
+      {
+        status: 'success',
+        logs: makeTransferLogs({
+          txHash: matchingSponsoredTx,
+          to: recipientAddress,
+          amount: 600_000n,
+          memo: memoA,
+        }),
+      },
+    ],
+    [
+      unsponsored.txHash,
+      {
+        status: 'success',
+        logs: [
+          ...makeTransferLogs({
+            txHash: unsponsored.txHash,
+            to: recipientAddress,
+            amount: 600_000n,
+            memo: memoA,
+          }),
+          ...makeTransferLogs({
+            txHash: unsponsored.txHash,
+            to: feeManagerAddress,
+            amount: 500n, // $0.0005 gas fee in same tx
+          }),
+        ],
+      },
+    ],
+  ])
+
+  const makeReceiptFetcher = (opts: {
+    credential: string
+    receiptRef: Hex
+    feePayer: boolean
+    attributed?: Set<string>
+  }) => {
+    let payCalls = 0
+    const fetcher = createPaidFetch({
+      getMppx: () => ({
+        prepareRequest: async (url): Promise<PreparedRequestLike> => ({
+          request: { url },
+          response: new Response(null, { status: 402 }),
+          payment: {
+            challenge: {
+              id: 'chal-receipt',
+              realm: 'api.example',
+              request: {
+                amount: '600000',
+                currency: config.token,
+                recipient: recipientAddress,
+                methodDetails: { chainId: config.chain.id, feePayer: opts.feePayer },
+              },
+            },
+            createCredential: async () => opts.credential,
+            pay: async () => {
+              payCalls++
+              return new Response('ok', {
+                status: 200,
+                headers: { 'payment-receipt': receiptHeaderFor(opts.receiptRef) },
+              })
+            },
+          },
+        }),
+      }),
+      walletAddress,
+      getTransactionReceipt: async ({ hash }) => {
+        const r = receipts.get(hash.toLowerCase())
+        if (!r) throw new Error('not found')
+        return r
+      },
+      ensureActive: async () => {},
+      allowance: async () => ({ remainingUsd: 100 }),
+      walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+      BlockedError: TestBlockedError,
+      blockedHost: async () => null,
+      receiptRetryAttempts: 1,
+      receiptRetryDelayMs: 0,
+      attributed: opts.attributed,
+    })
+    return { fetcher, getPayCalls: () => payCalls }
+  }
+
+  // 1) Unrelated smaller wallet transfer in receipt must not undercount or admit a second payment over budget.
+  {
+    const run = newRun({ totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perCallUsd: 0.6 })
+    const { fetcher, getPayCalls } = makeReceiptFetcher({
+      credential: sponsored.credential,
+      receiptRef: unrelatedSmallTx,
+      feePayer: true,
+    })
+    const first = await fetcher(
+      run,
+      { step: 1, kind: 'http', reason: 'unrelated small receipt' },
+      'https://api.example/paid',
+    )
+    const paidEvent = run.events.find((e) => e.type === 'call.paid')
+    check(
+      'receipt binding: ignores smaller unrelated wallet transfer and counts quote',
+      first.status === 'paid' &&
+        first.costUsd === 0.6 &&
+        first.costIsQuote === true &&
+        Array.isArray(paidEvent?.txHashes) &&
+        paidEvent.txHashes.length === 0 &&
+        Math.abs(run.spent.totalUsd - 0.6) < 1e-9,
+      `costUsd=${first.costUsd}, costIsQuote=${first.costIsQuote}, spent=${run.spent.totalUsd}`,
+    )
+    const second = await fetcher(
+      run,
+      { step: 2, kind: 'http', reason: 'second call exceeding budget' },
+      'https://api.example/paid',
+    )
+    check(
+      'receipt binding: blocks second call beyond run budget after unrelated receipt',
+      second.status === 'blocked' && getPayCalls() === 1,
+      `status=${second.status}, payCalls=${getPayCalls()}`,
+    )
+  }
+
+  // 2) Wrong memo, wrong token, and reverted receipts must all be rejected.
+  for (const [label, txHash] of [
+    ['wrong memo', wrongMemoTx],
+    ['wrong token', wrongTokenTx],
+    ['reverted tx', revertedTx],
+  ] as const) {
+    const run = newRun()
+    const { fetcher } = makeReceiptFetcher({
+      credential: sponsored.credential,
+      receiptRef: txHash,
+      feePayer: true,
+    })
+    const res = await fetcher(
+      run,
+      { step: 1, kind: 'http', reason: label },
+      'https://api.example/paid',
+    )
+    const paidEvent = run.events.find((e) => e.type === 'call.paid')
+    check(
+      `receipt binding: rejects ${label} receipt and falls back to quote`,
+      res.status === 'paid' &&
+        res.costUsd === 0.6 &&
+        res.costIsQuote === true &&
+        Array.isArray(paidEvent?.txHashes) &&
+        paidEvent.txHashes.length === 0,
+      `costUsd=${res.costUsd}, costIsQuote=${res.costIsQuote}`,
+    )
+  }
+
+  // 3) Valid matching sponsored receipt is attributed on chain, and cannot be reused on a later call.
+  {
+    const attributed = new Set<string>()
+    const run = newRun({ totalUsd: 2.0, inferenceUsd: 0.5, toolsUsd: 2.0, perCallUsd: 0.6 })
+    const { fetcher } = makeReceiptFetcher({
+      credential: sponsored.credential,
+      receiptRef: matchingSponsoredTx,
+      feePayer: true,
+      attributed,
+    })
+    const first = await fetcher(
+      run,
+      { step: 1, kind: 'http', reason: 'matching sponsored receipt' },
+      'https://api.example/paid',
+    )
+    const paid1 = run.events.filter((e) => e.type === 'call.paid')[0]
+    check(
+      'receipt binding: attributes matching sponsored receipt on chain',
+      first.status === 'paid' &&
+        first.costUsd === 0.6 &&
+        first.costIsQuote === false &&
+        Array.isArray(paid1?.txHashes) &&
+        paid1.txHashes[0] === matchingSponsoredTx,
+      `costUsd=${first.costUsd}, costIsQuote=${first.costIsQuote}`,
+    )
+    const second = await fetcher(
+      run,
+      { step: 2, kind: 'http', reason: 'replayed sponsored receipt' },
+      'https://api.example/paid',
+    )
+    const paid2 = run.events.filter((e) => e.type === 'call.paid')[1]
+    check(
+      'receipt binding: rejects already-attributed receipt on subsequent call',
+      second.status === 'paid' &&
+        second.costUsd === 0.6 &&
+        second.costIsQuote === true &&
+        Array.isArray(paid2?.txHashes) &&
+        paid2.txHashes.length === 0,
+      `costUsd=${second.costUsd}, costIsQuote=${second.costIsQuote}`,
+    )
+  }
+
+  // 4) Unsponsored pull uses deterministic expectedTxHash even when server reports an unrelated hash.
+  {
+    const run = newRun()
+    const { fetcher } = makeReceiptFetcher({
+      credential: unsponsored.credential,
+      receiptRef: unrelatedSmallTx,
+      feePayer: false,
+    })
+    const res = await fetcher(
+      run,
+      { step: 1, kind: 'http', reason: 'unsponsored deterministic hash' },
+      'https://api.example/paid',
+    )
+    const paidEvent = run.events.find((e) => e.type === 'call.paid')
+    check(
+      'receipt binding: unsponsored pull resolves signed tx hash (including gas fee) and ignores unrelated receipt ref',
+      res.status === 'paid' &&
+        Math.abs((res.costUsd ?? 0) - 0.6005) < 1e-9 &&
+        res.costIsQuote === false &&
+        Array.isArray(paidEvent?.txHashes) &&
+        paidEvent.txHashes[0] === unsponsored.txHash,
+      `costUsd=${res.costUsd}, tx=${String((paidEvent?.txHashes as string[])?.[0])}`,
+    )
+  }
 }
 
 for (const id of made) {

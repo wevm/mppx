@@ -90,6 +90,7 @@ export type PaidFetchDeps = {
 }
 
 const TRANSFER: Hex = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+const TRANSFER_WITH_MEMO: Hex = '0x57bc7354aa85aed339e000bccffabbc529466af35f0772c8f8ee1145927de7f0'
 const TIP20_TRANSFER_ABI = parseAbi([
   'function transfer(address to, uint256 amount) returns (bool)',
   'function transferWithMemo(address to, uint256 amount, bytes32 memo)',
@@ -178,6 +179,54 @@ export function parseCredential(credential: string, minAtomicAmount: bigint): Pa
   return { kind: 'pull', expectedTransfers: [], minAtomicAmount }
 }
 
+function parseReceiptReference(header: string | null): Hex | undefined {
+  if (!header) return undefined
+  try {
+    const ref = Receipt.deserialize(header).reference
+    return /^0x[0-9a-fA-F]{64}$/.test(ref ?? '') ? (ref.toLowerCase() as Hex) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function matchesExpectedTransfers(
+  logs: readonly ReceiptLog[],
+  fromPadded: string,
+  expected: readonly ExpectedTransfer[],
+): boolean {
+  const usedTransfers = new Set<number>()
+  const usedMemos = new Set<number>()
+  for (const exp of expected) {
+    const toPadded = pad(exp.to as Address).toLowerCase()
+    const transferIdx = logs.findIndex(
+      (l, i) =>
+        !usedTransfers.has(i) &&
+        l.address?.toLowerCase() === exp.token &&
+        l.topics[0]?.toLowerCase() === TRANSFER &&
+        l.topics[1]?.toLowerCase() === fromPadded &&
+        l.topics[2]?.toLowerCase() === toPadded &&
+        BigInt(l.data) === exp.amount,
+    )
+    if (transferIdx === -1) return false
+    usedTransfers.add(transferIdx)
+    if (exp.memo) {
+      const memoIdx = logs.findIndex(
+        (l, i) =>
+          !usedMemos.has(i) &&
+          l.address?.toLowerCase() === exp.token &&
+          l.topics[0]?.toLowerCase() === TRANSFER_WITH_MEMO &&
+          l.topics[1]?.toLowerCase() === fromPadded &&
+          l.topics[2]?.toLowerCase() === toPadded &&
+          l.topics[3]?.toLowerCase() === exp.memo &&
+          BigInt(l.data) === exp.amount,
+      )
+      if (memoIdx === -1) return false
+      usedMemos.add(memoIdx)
+    }
+  }
+  return true
+}
+
 /** A payment-auth problem (application/problem+json from paymentauth.org) in a response body, if any. */
 function paymentProblem(
   text: string,
@@ -206,39 +255,55 @@ export function createPaidFetch(deps: PaidFetchDeps) {
   const attributed = deps.attributed ?? new Set<string>()
   const checkHost = deps.blockedHost ?? defaultBlockedHost
   const fetchFn = deps.fetchFn ?? fetch
+  const token = (deps.token ?? config.token).toLowerCase()
   const tokenDecimals = deps.tokenDecimals ?? config.decimals
   const explorer = deps.explorer ?? config.explorer
   const maxAttempts = deps.receiptRetryAttempts ?? 6
   const retryDelayMs = deps.receiptRetryDelayMs ?? 1000
 
   /**
-   * Sum the wallet's outgoing token transfers in the receipt's transaction.
-   * The Tempo Wallet is the user's own wallet, so other spending must never be counted as the agent's:
-   * without a receipt tx, the charge stays unknown and the caller counts the quote.
+   * Sum the wallet's outgoing configured-token transfers in the transaction that settled this
+   * payment. Unrelated, reverted, already-attributed, or under-funded receipts are ignored so
+   * the caller falls back to the signed quote.
    */
-  async function findCharges(txHash?: Hex) {
+  async function findCharges(receiptTxHash: Hex | undefined, binding: PaymentBinding) {
+    if (binding.kind === 'proof' || binding.minAtomicAmount === 0n)
+      return { usd: 0, hashes: [] as Hex[] }
+    const txHash = binding.expectedTxHash ?? (receiptTxHash?.toLowerCase() as Hex | undefined)
     if (!txHash) return { usd: undefined, hashes: [] as Hex[] }
-    const from = pad(deps.walletAddress).toLowerCase() as Hex
+    if (!binding.expectedTxHash && binding.expectedTransfers.length === 0)
+      return { usd: undefined, hashes: [] as Hex[] }
+    if (attributed.has(txHash)) return { usd: undefined, hashes: [] as Hex[] }
+
+    const from = pad(deps.walletAddress).toLowerCase()
     for (let attempt = 0; attempt < maxAttempts; attempt++, await sleep(retryDelayMs)) {
-      const logs: readonly ReceiptLog[] = await deps
-        .getTransactionReceipt({ hash: txHash })
-        .then((r) => r.logs)
-        .catch(() => [])
-      const mine = logs.filter(
+      const receipt = await deps.getTransactionReceipt({ hash: txHash }).catch(() => null)
+      if (!receipt || receipt.status === 'pending') continue
+      if (receipt.status === 'reverted') break
+
+      const mine = receipt.logs.filter(
         (l) =>
-          l.topics[0] === TRANSFER &&
-          l.topics[1]?.toLowerCase() === from &&
-          !attributed.has(l.transactionHash),
+          l.address?.toLowerCase() === token &&
+          l.topics[0]?.toLowerCase() === TRANSFER &&
+          l.topics[1]?.toLowerCase() === from,
       )
-      if (!mine.length) continue
-      const hashes = [...new Set(mine.map((l) => l.transactionHash))]
-      hashes.forEach((h) => attributed.add(h)) // includes any fee-manager transfer in the same tx
+      if (!mine.length) break
+      if (
+        binding.expectedTransfers.length > 0 &&
+        !matchesExpectedTransfers(receipt.logs, from, binding.expectedTransfers)
+      )
+        break
+
+      const totalRaw = mine.reduce((s, l) => s + BigInt(l.data), 0n)
+      if (totalRaw < binding.minAtomicAmount) break
+
+      attributed.add(txHash) // includes any fee-manager transfer in the same tx
       return {
-        usd: mine.reduce((s, l) => s + Number(BigInt(l.data)) / 10 ** tokenDecimals, 0),
-        hashes,
+        usd: Number(totalRaw) / 10 ** tokenDecimals,
+        hashes: [txHash],
       }
     }
-    return { usd: undefined, hashes: txHash ? [txHash] : ([] as Hex[]) }
+    return { usd: undefined, hashes: [] as Hex[] }
   }
 
   /**
@@ -427,11 +492,9 @@ export function createPaidFetch(deps: PaidFetchDeps) {
         ).split('\n')[0]
         return finish('failed', res.status, text, { reason: `payment not accepted: ${why}` })
       }
-      const ref = receiptHeader ? Receipt.deserialize(receiptHeader).reference : undefined
-      const charge = await findCharges(
-        /^0x[0-9a-fA-F]{64}$/.test(ref ?? '') ? (ref as Hex) : undefined,
-      )
-      const chargedUsd = charge.usd ?? quotedUsd // accepted but no on-chain evidence yet: count the quote, to be safe
+      const ref = parseReceiptReference(receiptHeader)
+      const charge = await findCharges(ref, binding)
+      const chargedUsd = charge.usd !== undefined ? Math.max(charge.usd, quotedUsd) : quotedUsd // accepted without bound on-chain evidence: count the quote
       countSpend(chargedUsd, charge.hashes)
       emit(run, 'wallet.balance', {
         ...(await deps.walletSnapshot()),
