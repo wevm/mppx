@@ -1,5 +1,12 @@
 # mppx
 
+## 0.22.8
+
+### Patch Changes
+
+- b3d4203: Added `Siwx.prover`, an identity prover that answers an x402 `sign-in-with-x` 402 before mppx pays: `Mppx.create({ identity: [Siwx.prover({ account, scope })] })`. Identity provers can now return headers from a new `paymentRequired` hook to resend an unpaid 402 once; when the server still answers 402, mppx pays that 402 without those headers.
+- b5f98ea: Added `livemode` to Stripe charge challenges (`methodDetails.livemode`) and to `stripe.charge` on the client, which refuses a challenge for the other mode before creating an SPT.
+
 ## 0.22.7
 
 ### Patch Changes
