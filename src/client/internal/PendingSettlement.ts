@@ -1,4 +1,5 @@
 import { ZoneSettlementPendingError } from '../../Errors.js'
+import * as FundsMoved from './FundsMoved.js'
 
 /**
  * Creates a credential and, while the Zone withdrawal that pays its challenge is still
@@ -26,7 +27,7 @@ export async function resume(
       return await create()
     } catch (error) {
       if (!(error instanceof ZoneSettlementPendingError)) throw error
-      onPending?.()
+      if (!FundsMoved.isNotMoved(error)) onPending?.()
       if (attempt >= attempts) throw error
     }
   }

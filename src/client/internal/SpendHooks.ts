@@ -9,18 +9,29 @@ export type Hooks = {
    */
   assert?: ((challenge: Challenge.Challenge, context?: unknown) => void) | undefined
   /**
-   * Projects `context` to the part that affects `fee` or `resumes`, so an override changing only
-   * unrelated fields reuses a finished spending preparation without re-running `authorize` or funders.
+   * Projects `(challenge, context)` to the part that affects `fee` or `resumes`, so an override
+   * changing only unrelated fields reuses a finished spending preparation without re-running
+   * `authorize` or funders.
    */
-  contextKey?: ((context?: unknown) => unknown) | undefined
+  contextKey?: ((challenge: Challenge.Challenge, context?: unknown) => unknown) | undefined
   /**
    * Returns any extra atomic amount the method pays on top of the challenge's `amount` in the
    * same asset (such as a Zone withdrawal fee), so `maxPayment`, `authorize` and `funders`
-   * cover the full debit.
+   * cover the full debit. When `credential` is provided, the quote applies to that replacement
+   * credential.
    */
   fee?:
-    | ((challenge: Challenge.Challenge, context?: unknown) => Promise<bigint | undefined>)
+    | ((
+        challenge: Challenge.Challenge,
+        context?: unknown,
+        credential?: string | undefined,
+      ) => Promise<bigint | undefined>)
     | undefined
+  /**
+   * Whether this method knows how to quote and account for `credential` (for example, a Zone
+   * credential matching this method's configured Zone ID).
+   */
+  matchesCredential?: ((credential: string, challenge: Challenge.Challenge) => boolean) | undefined
   /**
    * Whether a credential for `challenge` resumes a payment the method already made, such as an
    * outstanding Zone withdrawal, which the spending options counted when it started.

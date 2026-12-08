@@ -542,6 +542,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           selectedChallenge,
           resolveRequestSignal(input, init),
           selected.method,
+          methods,
         )
         let checkedCredential: Promise<string> | undefined
         const createCredential = memoizeCreateCredential(

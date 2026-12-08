@@ -1,4 +1,4 @@
-import { Challenge } from 'mppx'
+import { Challenge, Credential } from 'mppx'
 import { Budget, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, tempo } from 'mppx/server'
 import { createClient, custom, defineChain } from 'viem'
@@ -1824,6 +1824,563 @@ describe('tempo.charge client zone withdrawal fee', () => {
       name: 'PaymentLimitExceededError',
       reason: 'amount',
     })
+  })
+
+  test('includes the Zone withdrawal fee when a handler returns a replacement Zone credential for another offer', async () => {
+    const selectedOffer = await challenge({ amount: '0.5' })
+    const otherOffer = await challenge({ amount: '1' })
+    const replacement = Credential.serialize({
+      challenge: otherOffer,
+      payload: {
+        hash: `0x${'aa'.repeat(32)}`,
+        senderTag: `0x${'bb'.repeat(32)}`,
+        type: 'zone',
+        zoneId: 3,
+      },
+    })
+    const twoOfferResponse = () =>
+      new Response(null, {
+        headers: {
+          'WWW-Authenticate': `${Challenge.serialize(selectedOffer)}, ${Challenge.serialize(otherOffer)}`,
+        },
+        status: 402,
+      })
+
+    // maxPayment below otherOffer amount + Zone fee rejects the replacement credential.
+    const callsTight: string[] = []
+    const tightFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Headers(init?.headers).has('Authorization') ? new Response('OK') : twoOfferResponse(),
+    )
+    const tightMppx = Mppx_client.create({
+      fetch: tightFetch as never,
+      maxPayment: [{ network: `eip155:${tempoModerato.id}`, asset: currency, amount: 1_000_004n }],
+      methods: [
+        tempo_client.charge({
+          account: payer,
+          getClient: () => l1,
+          zone: { client: feeZoneClient(callsTight) },
+        }),
+      ],
+      onChallenge: async () => replacement,
+      polyfill: false,
+    })
+    await expect(tightMppx.fetch('https://example.com/resource')).rejects.toMatchObject({
+      limit: 'maxPayment',
+      name: 'PaymentLimitExceededError',
+      reason: 'amount',
+    })
+
+    // Budget debits otherOffer principal + Zone fee (1_000_005n), not principal alone.
+    const callsBudget: string[] = []
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+    })
+    const okFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Headers(init?.headers).has('Authorization') ? new Response('OK') : twoOfferResponse(),
+    )
+    const budgetMppx = Mppx_client.create({
+      authorize: budget,
+      fetch: okFetch as never,
+      methods: [
+        tempo_client.charge({
+          account: payer,
+          getClient: () => l1,
+          zone: { client: feeZoneClient(callsBudget) },
+        }),
+      ],
+      onChallenge: async () => replacement,
+      polyfill: false,
+    })
+    const response = await budgetMppx.fetch('https://example.com/resource')
+    expect(response.status).toBe(200)
+    expect(budget.spent().amount).toBe(1_000_005n)
+    expect(budget.remaining().amount).toBe(999_995n)
+    expect(budget.reserved().amount).toBe(0n)
+  })
+
+  test('includes the Zone withdrawal fee for a replacement Zone credential after a used or resumed reservation', async () => {
+    const minedReceipt = {
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockNumber: '0x1',
+      contractAddress: null,
+      cumulativeGasUsed: '0x1',
+      effectiveGasPrice: '0x1',
+      from: payer.address,
+      gasUsed: '0x1',
+      logs: [],
+      logsBloom: `0x${'00'.repeat(256)}`,
+      status: '0x1',
+      to: null,
+      transactionHash: `0x${'66'.repeat(32)}`,
+      transactionIndex: '0x0',
+      type: '0x76',
+    }
+    const c = await challenge()
+    const replacement = Credential.serialize({
+      challenge: c,
+      payload: {
+        hash: `0x${'cc'.repeat(32)}`,
+        senderTag: `0x${'dd'.repeat(32)}`,
+        type: 'zone',
+        zoneId: 3,
+      },
+    })
+    const makeZone = () =>
+      createClient({
+        account: payer,
+        chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+        transport: custom(
+          {
+            async request({ method, params }) {
+              if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+              if (method === 'eth_call') {
+                const blockTag = (params as [unknown, string | undefined])?.[1]
+                if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+                if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+                return `0x${fee.toString(16).padStart(64, '0')}`
+              }
+              if (method === 'eth_sendRawTransactionSync') return minedReceipt
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+    const l1Pending = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            if (method === 'eth_blockNumber') return '0x10'
+            if (method === 'eth_getLogs') return []
+            throw new Error(`unexpected l1 call: ${method}`)
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    // Case 1: used reservation — createCredential commits the first withdrawal (pending), then
+    // the handler catches and returns a replacement Zone credential for the same challenge.
+    {
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 3_000_000n },
+      })
+      const mppx = Mppx_client.create({
+        authorize: budget,
+        fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+          (input instanceof Request ? input.headers : new Headers(init?.headers)).has(
+            'Authorization',
+          )
+            ? new Response('OK')
+            : new Response(null, {
+                headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+                status: 402,
+              }),
+        ) as never,
+        methods: [
+          tempo_client.charge({
+            getClient: () => l1Pending,
+            zone: { client: makeZone(), settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+      mppx.onChallengeReceived(async ({ createCredential }) => {
+        try {
+          await createCredential()
+        } catch {
+          // Return a replacement Zone credential after the own reservation was already used.
+        }
+        return replacement
+      })
+      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+        requirePayment: true,
+      })
+      const response = await prepared.payment.pay()
+      expect(response.status).toBe(200)
+      expect(budget.spent().amount).toBe(2_000_010n)
+      expect(budget.reserved().amount).toBe(0n)
+    }
+
+    // Case 2: resumed reservation — pending withdrawal exists so prepare skips reserving, then
+    // the handler returns a replacement Zone credential without calling createCredential.
+    {
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_009n },
+      })
+      const method = tempo_client.charge({
+        getClient: () => l1Pending,
+        zone: { client: makeZone(), settlementTimeoutMs: 0 },
+      })
+      const mppx = Mppx_client.create({
+        authorize: budget,
+        fetch: vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Headers(init?.headers).has('Authorization')
+            ? new Response('OK')
+            : new Response(null, {
+                headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+                status: 402,
+              }),
+        ) as never,
+        methods: [method],
+        polyfill: false,
+      })
+      // First attempt starts the Zone withdrawal and debits 1_000_005n, leaving 1_000_004n.
+      await expect(
+        mppx.createCredential(
+          new Response(null, {
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+            status: 402,
+          }),
+        ),
+      ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      expect(budget.spent().amount).toBe(1_000_005n)
+      expect(budget.remaining().amount).toBe(1_000_004n)
+
+      // Second attempt sees resumes=true on prepareRequest, then handler returns a replacement Zone
+      // credential requiring 1_000_005n (> 1_000_004n remaining): must be rejected by Budget.
+      mppx.onChallengeReceived(async () => replacement)
+      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+        requirePayment: true,
+      })
+      await expect(prepared.payment.pay()).rejects.toMatchObject({
+        limit: 'budget',
+        name: 'PaymentLimitExceededError',
+        reason: 'amount',
+      })
+      expect(budget.spent().amount).toBe(1_000_005n)
+      expect(budget.reserved().amount).toBe(0n)
+    }
+  })
+
+  test('keeps the reserved Zone withdrawal fee when a failed pull override falls back to a replacement Zone credential', async () => {
+    const c = await challenge()
+    const replacement = Credential.serialize({
+      challenge: c,
+      payload: {
+        hash: `0x${'ee'.repeat(32)}`,
+        senderTag: `0x${'ff'.repeat(32)}`,
+        type: 'zone',
+        zoneId: 3,
+      },
+    })
+    const zoneCalls: string[] = []
+    const failingL1 = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            throw new Error('pull signing failed')
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+    })
+    const authorize = vi.fn((plan) => budget(plan))
+    const fund = vi.fn(async () => {})
+    const mppx = Mppx_client.create({
+      authorize,
+      fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+        (input instanceof Request ? input.headers : new Headers(init?.headers)).has('Authorization')
+          ? new Response('OK')
+          : new Response(null, {
+              headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+              status: 402,
+            }),
+      ) as never,
+      funders: [{ fund }],
+      methods: [
+        tempo_client.charge({
+          getClient: () => failingL1,
+          zone: { client: feeZoneClient(zoneCalls) },
+        }),
+      ],
+      polyfill: false,
+    })
+
+    mppx.onChallengeReceived(async ({ createCredential }) => {
+      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+      return replacement
+    })
+
+    const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+      requirePayment: true,
+    })
+    const response = await prepared.payment.pay()
+    expect(response.status).toBe(200)
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(fund).toHaveBeenCalledTimes(1)
+    expect(budget.spent().amount).toBe(1_000_005n)
+    expect(budget.remaining().amount).toBe(999_995n)
+    expect(budget.reserved().amount).toBe(0n)
+  })
+
+  test('reuses spending preparation and funds only the fee delta when a challenge.received handler overrides mode from pull to push', async () => {
+    const minedReceipt = {
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockNumber: '0x1',
+      contractAddress: null,
+      cumulativeGasUsed: '0x1',
+      effectiveGasPrice: '0x1',
+      from: payer.address,
+      gasUsed: '0x1',
+      logs: [],
+      logsBloom: `0x${'00'.repeat(256)}`,
+      status: '0x1',
+      to: null,
+      transactionHash: `0x${'77'.repeat(32)}`,
+      transactionIndex: '0x0',
+      type: '0x76',
+    }
+    const c = await challenge()
+    const makeZone = () =>
+      createClient({
+        account: payer,
+        chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+        transport: custom(
+          {
+            async request({ method, params }) {
+              if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+              if (method === 'eth_call') {
+                const blockTag = (params as [unknown, string | undefined])?.[1]
+                if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+                if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+                return `0x${fee.toString(16).padStart(64, '0')}`
+              }
+              if (method === 'eth_sendRawTransactionSync') return minedReceipt
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+    const l1Settled = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            if (method === 'eth_blockNumber') return '0x10'
+            if (method === 'eth_getLogs') return []
+            throw new Error(`unexpected l1 call: ${method}`)
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    // Case 1: enough budget — authorize runs once and funders receive only the +5n fee delta.
+    {
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+      })
+      const authorize = vi.fn((plan) => budget(plan))
+      const fundedAmounts: bigint[] = []
+      const fund = vi.fn(async (requirement: { amount: bigint }) => {
+        fundedAmounts.push(requirement.amount)
+      })
+      const mppx = Mppx_client.create({
+        authorize,
+        fetch: vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Headers(init?.headers).has('Authorization')
+            ? new Response('OK')
+            : new Response(null, {
+                headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+                status: 402,
+              }),
+        ) as never,
+        funders: [{ fund }],
+        methods: [
+          tempo_client.charge({
+            account: payer,
+            getClient: () => l1Settled,
+            mode: 'pull',
+            zone: { client: makeZone(), settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'push' }))
+
+      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+        requirePayment: true,
+      })
+      await expect(prepared.payment.pay()).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      expect(authorize).toHaveBeenCalledTimes(1)
+      expect(fundedAmounts).toEqual([1_000_000n, 5n])
+      expect(budget.spent().amount).toBe(1_000_005n)
+      expect(budget.reserved().amount).toBe(0n)
+    }
+
+    // Case 2: budget fits principal but not principal + fee — rejects before sending and releases.
+    {
+      const calls: string[] = []
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 1_000_004n },
+      })
+      const authorize = vi.fn((plan) => budget(plan))
+      const fund = vi.fn(async () => {})
+      const mppx = Mppx_client.create({
+        authorize,
+        fetch: vi.fn(
+          async () =>
+            new Response(null, {
+              headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+              status: 402,
+            }),
+        ) as never,
+        funders: [{ fund }],
+        methods: [
+          tempo_client.charge({
+            account: payer,
+            getClient: () => l1Settled,
+            mode: 'pull',
+            zone: { client: feeZoneClient(calls) },
+          }),
+        ],
+        polyfill: false,
+      })
+      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'push' }))
+
+      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+        requirePayment: true,
+      })
+      await expect(prepared.payment.pay()).rejects.toMatchObject({
+        limit: 'budget',
+        name: 'PaymentLimitExceededError',
+        reason: 'amount',
+      })
+      expect(authorize).toHaveBeenCalledTimes(1)
+      expect(fund).toHaveBeenCalledTimes(1)
+      expect(calls).not.toContain('eth_sendRawTransactionSync')
+      expect(budget.spent().amount).toBe(0n)
+      expect(budget.reserved().amount).toBe(0n)
+    }
+  })
+
+  test('releases the Budget reservation of a pull call refused by an in-flight Zone withdrawal that fails before sending', async () => {
+    const c = await challenge()
+    const otherPayer = privateKeyToAccount(
+      '0x0000000000000000000000000000000000000000000000000000000000000002',
+    )
+    let feeCalls = 0
+    let sendCalls = 0
+    let pushInWithdrawal!: () => void
+    const pushReady = new Promise<void>((resolve) => {
+      pushInWithdrawal = resolve
+    })
+    let releasePush!: () => void
+    const pushGate = new Promise<void>((resolve) => {
+      releasePush = resolve
+    })
+    const zone = createClient({
+      account: payer,
+      chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+            if (method === 'eth_call') {
+              feeCalls++
+              // Call 1: SpendGate.prepare; Call 2: requestZoneWithdrawal before sending.
+              if (feeCalls === 2) {
+                pushInWithdrawal()
+                await pushGate
+                throw new Error('zone rpc failed before signing')
+              }
+              return `0x${fee.toString(16).padStart(64, '0')}`
+            }
+            if (method === 'eth_sendRawTransactionSync') {
+              sendCalls++
+              throw new Error('unexpected send')
+            }
+            return '0x1'
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+    let pullPaused!: () => void
+    const pullInFunder = new Promise<void>((resolve) => {
+      pullPaused = resolve
+    })
+    let releasePull!: () => void
+    const pullGate = new Promise<void>((resolve) => {
+      releasePull = resolve
+    })
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 3_000_000n },
+    })
+    let fundCalls = 0
+    const mppx = Mppx_client.create({
+      authorize: budget,
+      fetch: vi.fn() as never,
+      funders: [
+        {
+          fund: async () => {
+            fundCalls++
+            if (fundCalls === 1) {
+              pullPaused()
+              await pullGate
+            }
+          },
+        },
+      ],
+      methods: [
+        tempo_client.charge({
+          account: payer,
+          getClient: () => l1,
+          zone: { client: zone },
+        }),
+      ],
+      polyfill: false,
+    })
+    const response = () =>
+      new Response(null, {
+        headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+        status: 402,
+      })
+
+    // 1. Pull call reserves 1_000_000n in Budget and pauses in funder (nothing pending yet).
+    const pullCall = mppx
+      .createCredential(response(), { account: otherPayer, mode: 'pull' })
+      .catch((error: unknown) => error)
+    await pullInFunder
+    expect(budget.reserved().amount).toBe(1_000_000n)
+
+    // 2. Push call reserves 1_000_005n, inserts pending entry, and pauses before sending.
+    const pushCall = mppx.createCredential(response()).catch((error: unknown) => error)
+    await pushReady
+    expect(budget.reserved().amount).toBe(2_000_005n)
+
+    // 3. Pull call resumes, detects the pending entry, and is refused without sending:
+    // its 1_000_000n reservation must be released, not committed.
+    releasePull()
+    const pullError = await pullCall
+    expect(pullError).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(FundsMoved.isNotMoved(pullError)).toBe(true)
+    expect(budget.spent().amount).toBe(0n)
+    expect(budget.reserved().amount).toBe(1_000_005n)
+
+    // 4. Push call fails before sending: its 1_000_005n reservation is released too.
+    releasePush()
+    const pushError = await pushCall
+    expect(pushError).toBeInstanceOf(Error)
+    expect(sendCalls).toBe(0)
+    expect(budget.spent().amount).toBe(0n)
+    expect(budget.reserved().amount).toBe(0n)
+    expect(budget.remaining().amount).toBe(3_000_000n)
   })
 })
 

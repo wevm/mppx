@@ -133,4 +133,23 @@ describe('PendingSettlement.resume', () => {
     expect(FundsMoved.has(error)).toBe(false)
     expect(pendingNotified).toBe(0)
   })
+
+  test('does not notify onPending when a ZoneSettlementPendingError is marked not moved', async () => {
+    let calls = 0
+    let pendingNotified = 0
+    const error = await PendingSettlement.resume(
+      async () => {
+        calls++
+        throw FundsMoved.markNotMoved(pending())
+      },
+      {
+        attempts: 2,
+        onPending: () => pendingNotified++,
+      },
+    ).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(FundsMoved.isNotMoved(error)).toBe(true)
+    expect(calls).toBe(2)
+    expect(pendingNotified).toBe(0)
+  })
 })

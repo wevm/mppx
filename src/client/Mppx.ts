@@ -393,6 +393,7 @@ export function create<
         selectedChallenge,
         requestSignal(options?.request),
         selectedMethod,
+        methods,
       )
       const createPreparedCredential = memoizeCreateCredential<FlattenMethods<methods>>(
         async (context) => {

@@ -108,7 +108,14 @@ export function create<const total extends Total>(options: create.Options<total>
       },
     })
     SpendGate.registerAdjustment(authorization, (actualAmount) => {
-      if (!open || actualAmount < 0n || actualAmount > reservedAmount) return
+      if (!open || actualAmount < 0n || actualAmount === reservedAmount) return
+      if (actualAmount > reservedAmount) {
+        const delta = cost(actualAmount - reservedAmount)
+        if (delta > limit - spent - reserved) throw refuse('amount')
+        reserved += delta
+        reservedAmount = actualAmount
+        return
+      }
       reserved -= cost(reservedAmount - actualAmount)
       reservedAmount = actualAmount
     })
