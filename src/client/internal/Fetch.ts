@@ -1705,15 +1705,17 @@ function getInitialBroadcastPayment(
   headers: Headers,
   request: RequestInit | undefined,
 ): PaymentOutcomeUnknownError | undefined {
-  const candidates: unknown[] = []
   for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization]) {
     const value = headers.get(field)
-    if (value) candidates.push(...Credential.paymentSchemes(value))
+    if (!value) continue
+    for (const candidate of Credential.paymentSchemes(value)) {
+      const broadcast = MethodResponse.getAttachedBroadcastPayment(methods, candidate)
+      if (broadcast) return new PaymentOutcomeUnknownError(broadcast)
+    }
   }
   const mcpCredential = Mcp_protocol.getCredential(request)
-  if (mcpCredential !== undefined) candidates.push(mcpCredential)
-  for (const candidate of candidates) {
-    const broadcast = MethodResponse.getAttachedBroadcastPayment(methods, candidate)
+  if (mcpCredential !== undefined) {
+    const broadcast = MethodResponse.getDecodedAttachedBroadcastPayment(methods, mcpCredential)
     if (broadcast) return new PaymentOutcomeUnknownError(broadcast)
   }
   return undefined

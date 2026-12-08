@@ -351,7 +351,10 @@ function createPaymentAwareCallTool<methods extends Methods>(
     const credentialSent = attachedCredential != null
     const attachedBroadcast = (cause: unknown) => {
       if (!credentialSent) return undefined
-      const broadcast = MethodResponse.getAttachedBroadcastPayment(methods, attachedCredential)
+      const broadcast = MethodResponse.getDecodedAttachedBroadcastPayment(
+        methods,
+        attachedCredential,
+      )
       return broadcast ? new PaymentOutcomeUnknownError({ ...broadcast, cause }) : undefined
     }
     try {

@@ -2958,6 +2958,97 @@ describe('Fetch.from: 402 retry path', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 
+  test.each([
+    {
+      label: 'Tempo push credential with large description',
+      attached: {
+        challenge: Challenge.from({
+          description: 'x'.repeat(70 * 1024),
+          id: 'oversized-fetch-mcp-hash',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'example.com',
+          request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+        }),
+        payload: { hash: `0x${'11'.repeat(32)}`, type: 'hash' },
+      },
+      expectedHash: `0x${'11'.repeat(32)}`,
+    },
+    {
+      label: 'Tempo zone credential with large request metadata',
+      attached: {
+        challenge: Challenge.from({
+          id: 'oversized-fetch-mcp-zone',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'example.com',
+          request: {
+            amount: '100',
+            currency: '0x0000000000000000000000000000000000000001',
+            metadata: 'y'.repeat(70 * 1024),
+          },
+        }),
+        payload: {
+          hash: `0x${'22'.repeat(32)}`,
+          senderTag: `0x${'33'.repeat(32)}`,
+          type: 'zone',
+          zoneId: 1,
+        },
+      },
+      expectedHash: `0x${'22'.repeat(32)}`,
+    },
+  ])(
+    'throws PaymentOutcomeUnknownError on MCP-over-HTTP when caller-attached decoded broadcast credential exceeds 64 KiB ($label)',
+    async ({ attached, expectedHash }) => {
+      expect(Credential.serialize(attached).length).toBeGreaterThan(64 * 1024)
+      const createCredential = vi.fn(async () => 'second-credential')
+      const replacementChallenge = Challenge.from({
+        id: 'fresh-mcp-challenge',
+        intent: 'test',
+        method: 'test',
+        realm: 'example.com',
+        request: { amount: '1' },
+      })
+      const mockFetch = vi.fn(async () =>
+        Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          error: {
+            code: Mcp.paymentRequiredCode,
+            message: 'Payment Required',
+            data: { challenges: [replacementChallenge], httpStatus: 402 },
+          },
+        }),
+      )
+      const fetch = Fetch.from({
+        fetch: mockFetch as typeof globalThis.fetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+
+      const error = await fetch('https://example.com/mcp', {
+        method: 'POST',
+        headers: { accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'paid-tool',
+            _meta: { [Mcp.credentialMetaKey]: attached },
+          },
+        }),
+      }).catch((e) => e)
+
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: attached.challenge.id },
+        transactionHash: expectedHash,
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    },
+  )
+
   test('pays when an unrelated Authorization scheme gets a 402', async () => {
     const createCredential = vi.fn(async () => 'credential')
     let requests = 0
