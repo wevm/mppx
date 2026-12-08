@@ -1,5 +1,11 @@
 # mppx
 
+## 0.22.10
+
+### Patch Changes
+
+- 3ad7bff: Included Zone withdrawal fees in global client spending limit checks (`maxPayment`, `authorize`, `Budget`, and `funders`) and refused withdrawals whose fee increases above the authorized amount.
+
 ## 0.22.9
 
 ### Patch Changes
