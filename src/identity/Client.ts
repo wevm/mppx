@@ -287,6 +287,8 @@ export function from(provers: readonly Types.Prover[]): Client {
         return { request: result.request, response: fallback!, headers: carried }
       }
       const headers = mergeHeaders(carried, attempt.headers)
+      // An unpaid resend after a retry may still get a 402 that a prover answers with proof.
+      const followUp = !unlock && unlockers.length > 0
       let started = false
       let resent: Awaited<ReturnType<typeof sendOnce>>
       try {
@@ -294,7 +296,7 @@ export function from(provers: readonly Types.Prover[]): Client {
           context,
           fetch,
           headers,
-          keepReadable: false,
+          keepReadable: followUp,
           // The Challenge may expire while provers refresh identity: a paid attempt is checked
           // again right before the resend, and an expired one returns the 401 instead.
           proceed() {
@@ -311,6 +313,35 @@ export function from(provers: readonly Types.Prover[]): Client {
       }
       transition(attempt, { type: 'response', resend: undefined })
       if (!resent) return rejected()
+      if (followUp) {
+        let proof: ResendHeaders | undefined
+        try {
+          if (resent.response.status === 402)
+            proof = await resendHeaders(
+              unlockers,
+              resent.response,
+              resent.request,
+              'paymentRequired',
+            )
+        } catch (error) {
+          discard(request)
+          throw error
+        }
+        if (proof === undefined) {
+          discard(request)
+          return { ...resent, headers }
+        }
+        release([resent.response])
+        // The proof answers this one 402, so the retry's headers carry on without it.
+        const proved = (await sendOnce({
+          context,
+          fetch,
+          headers: mergeHeaders(headers, proof),
+          keepReadable: false,
+          request,
+        }))!
+        return { ...proved, headers }
+      }
       return { ...resent, headers: unlock ? carried : headers }
     },
     async challenge(response, { challenge }, url) {

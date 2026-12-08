@@ -898,3 +898,27 @@ test('paymentRequired never runs for a streamed body, so the upload is not buffe
   expect(paymentRequired).not.toHaveBeenCalled()
   expect(clone).not.toHaveBeenCalled()
 })
+
+test('paymentRequired answers a 402 that follows a retried 401', async () => {
+  const paymentRequired = vi.fn(() => ({ 'X-Proof': 'signed' }))
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, retry: () => ({ 'X-Attest': 'fresh' }) },
+    { scope: '*', prove: (request) => request, paymentRequired },
+  ])
+  const statuses = [401, 402, 200]
+  const sent: Request[] = []
+  const fetch = vi.fn(async (request: Request) => {
+    sent.push(request)
+    return new Response(null, { status: statuses[sent.length - 1]! })
+  })
+  const { headers, response } = await client.send(
+    fetch as never,
+    new Request('https://merchant.example', { body: 'hello', method: 'POST' }),
+  )
+  expect(response.status).toBe(200)
+  expect(sent.map((request) => request.headers.get('X-Attest'))).toEqual([null, 'fresh', 'fresh'])
+  expect(sent.map((request) => request.headers.get('X-Proof'))).toEqual([null, null, 'signed'])
+  expect(await sent[2]!.text()).toBe('hello')
+  expect(paymentRequired).toHaveBeenCalledTimes(1)
+  expect(headers).toEqual([['x-attest', 'fresh']])
+})
