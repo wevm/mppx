@@ -261,11 +261,10 @@ export function from(config: Config): Spender {
             }
             const delta = nextFee - fundedFee
             if (delta > 0n && funders.length > 0) {
-              const deltaRequirement = withDeltaAmount(baseRequirement, delta)
               try {
                 for (const funder of funders) {
                   signal?.throwIfAborted()
-                  await funder.fund(deltaRequirement, context)
+                  await funder.fund(nextRequirement, context)
                 }
                 signal?.throwIfAborted()
               } catch (error) {
@@ -700,14 +699,16 @@ function resolveMethod(
   add(preferred)
   if (methods) for (const candidate of methods) add(candidate)
   if (candidates.length === 0) return undefined
-  for (const candidate of candidates) {
+  const compatible = candidates.filter(
+    (candidate) => !candidate.canHandleChallenge || candidate.canHandleChallenge({ challenge }),
+  )
+  for (const candidate of compatible) {
     if (SpendHooks.get(candidate)?.matchesCredential?.(credential, challenge)) return candidate
   }
   for (const candidate of candidates) {
-    if (!candidate.canHandleChallenge || candidate.canHandleChallenge({ challenge }))
-      return candidate
+    if (SpendHooks.get(candidate)?.matchesCredential?.(credential, challenge)) return candidate
   }
-  return candidates[0]
+  return compatible[0] ?? candidates[0]
 }
 
 /**
@@ -939,14 +940,6 @@ function requirementJson(this: Spend.Requirement) {
 /** Returns a frozen copy of `requirement` with `extra` added to `amount`, keeping `toJSON`. */
 function withAdditionalAmount(requirement: Spend.Requirement, extra: bigint): Spend.Requirement {
   const value = { ...requirement, amount: requirement.amount + extra }
-  Object.defineProperty(value, 'toJSON', { value: requirementJson })
-  return Object.freeze(value)
-}
-
-/** Returns a frozen copy of `requirement` representing a positive fee delta, without splits. */
-function withDeltaAmount(requirement: Spend.Requirement, delta: bigint): Spend.Requirement {
-  const { splits: _, ...rest } = requirement
-  const value = { ...rest, amount: delta }
   Object.defineProperty(value, 'toJSON', { value: requirementJson })
   return Object.freeze(value)
 }
