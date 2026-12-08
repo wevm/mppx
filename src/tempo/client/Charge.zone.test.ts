@@ -6,6 +6,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { tempoModerato } from 'viem/chains'
 import { describe, expect, test, vi } from 'vp/test'
 
+import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
 
@@ -246,6 +247,229 @@ describe('tempo.charge client zone selection', () => {
     expect(budget.spent().amount).toBe(1_000_000n)
     expect(budget.reserved().amount).toBe(0n)
   })
+
+  test.each([
+    { name: 'default AbortError', abort: (c: AbortController) => c.abort() },
+    { name: 'non-Error abort reason', abort: (c: AbortController) => c.abort('canceled') },
+  ])(
+    'keeps an aborted Zone settlement recovery charged to the budget ($name)',
+    async ({ abort }) => {
+      const calls: string[] = []
+      const controller = new AbortController()
+      const l1Slow = createClient({
+        chain: tempoModerato,
+        transport: custom(
+          {
+            async request({ method }) {
+              if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+              if (method === 'eth_blockNumber') return '0x10'
+              if (method === 'eth_getLogs') {
+                abort(controller)
+                return []
+              }
+              throw new Error(`unexpected l1 call: ${method}`)
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      // Also answer lastFallbackNonce so senderTagCandidates returns 1 candidate.
+      const zoneWithNonce = createClient({
+        account: payer,
+        chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+        transport: custom(
+          {
+            async request({ method, params }) {
+              calls.push(method)
+              if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+              if (method === 'eth_call') {
+                const blockTag = (params as [unknown, string | undefined])?.[1]
+                if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+                if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+                return `0x${'00'.repeat(32)}`
+              }
+              if (method === 'eth_sendRawTransactionSync')
+                return { ...revertedReceipt, status: '0x1' }
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 1_500_000n },
+      })
+      let issued = 0
+      const serverFetch = vi.fn(async () => {
+        issued++
+        const c = await challenge({ amount: issued === 1 ? '1' : '0.6' })
+        return new Response(null, {
+          headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+          status: 402,
+        })
+      })
+      const mppx = Mppx_client.create({
+        authorize: budget,
+        fetch: serverFetch as never,
+        methods: [
+          tempo_client.charge({
+            getClient: () => l1Slow,
+            zone: { client: zoneWithNonce, settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+
+      await expect(
+        mppx.fetch('https://example.com/resource', { signal: controller.signal }),
+      ).rejects.toBeDefined()
+      expect(calls).toContain('eth_sendRawTransactionSync')
+      expect(budget.spent().amount).toBe(1_000_000n)
+      expect(budget.reserved().amount).toBe(0n)
+
+      // A subsequent payment for a new challenge must not bypass the remaining budget.
+      await expect(mppx.fetch('https://example.com/resource')).rejects.toMatchObject({
+        limit: 'budget',
+        name: 'PaymentLimitExceededError',
+        reason: 'amount',
+      })
+    },
+  )
+
+  test.each([
+    { name: 'default AbortError', abort: (c: AbortController) => c.abort() },
+    {
+      name: 'custom Error abort reason',
+      abort: (c: AbortController) => c.abort(new Error('canceled')),
+    },
+  ])(
+    'does not charge a second payment sharing an AbortController when the first aborts during Zone recovery ($name)',
+    async ({ abort }) => {
+      const controller = new AbortController()
+      const l1Slow = createClient({
+        chain: tempoModerato,
+        transport: custom(
+          {
+            async request({ method }) {
+              if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+              if (method === 'eth_blockNumber') return '0x10'
+              if (method === 'eth_getLogs') {
+                abort(controller)
+                return []
+              }
+              throw new Error(`unexpected l1 call: ${method}`)
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const zoneWithNonce = createClient({
+        account: payer,
+        chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+        transport: custom(
+          {
+            async request({ method, params }) {
+              if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+              if (method === 'eth_call') {
+                const blockTag = (params as [unknown, string | undefined])?.[1]
+                if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+                if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+                return `0x${'00'.repeat(32)}`
+              }
+              if (method === 'eth_sendRawTransactionSync')
+                return { ...revertedReceipt, status: '0x1' }
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+      })
+
+      let resolvePayment2Entered!: () => void
+      const payment2Entered = new Promise<void>((resolve) => {
+        resolvePayment2Entered = resolve
+      })
+      let resolvePayment1Done!: () => void
+      const payment1Done = new Promise<void>((resolve) => {
+        resolvePayment1Done = resolve
+      })
+
+      const c1 = await challenge({ amount: '1' })
+      const c2 = await challenge({ amount: '0.5' })
+
+      const mppx1 = Mppx_client.create({
+        authorize: budget,
+        fetch: vi.fn(
+          async () =>
+            new Response(null, {
+              headers: { 'WWW-Authenticate': Challenge.serialize(c1) },
+              status: 402,
+            }),
+        ) as never,
+        methods: [
+          tempo_client.charge({
+            getClient: () => l1Slow,
+            zone: { client: zoneWithNonce, settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+      const mppx2 = Mppx_client.create({
+        authorize: budget,
+        fetch: vi.fn(
+          async () =>
+            new Response(null, {
+              headers: { 'WWW-Authenticate': Challenge.serialize(c2) },
+              status: 402,
+            }),
+        ) as never,
+        methods: [
+          tempo_client.charge({
+            account: payer,
+            getClient: async () => {
+              resolvePayment2Entered()
+              await payment1Done
+              controller.signal.throwIfAborted()
+              return l1
+            },
+          }),
+        ],
+        polyfill: false,
+      })
+
+      // Start payment 2 so it reserves 500_000n in Budget and pauses before dispatch.
+      const payment2 = mppx2
+        .fetch('https://example.com/resource-2', { signal: controller.signal })
+        .catch((e: unknown) => e)
+      await payment2Entered
+      expect(budget.reserved().amount).toBe(500_000n)
+
+      // Payment 1 enters Zone pending settlement recovery and aborts the shared controller.
+      const payment1Error = await mppx1
+        .fetch('https://example.com/resource-1', { signal: controller.signal })
+        .catch((e: unknown) => e)
+      expect(payment1Error).toBe(controller.signal.reason)
+      expect(FundsMoved.has(controller.signal.reason)).toBe(false)
+
+      // Now let payment 2 abort before dispatch with the same signal.reason.
+      resolvePayment1Done()
+      const payment2Error = await payment2
+      expect(payment2Error).toBe(controller.signal.reason)
+      expect(FundsMoved.has(payment2Error)).toBe(false)
+
+      // Payment 1 stays charged to Budget; payment 2 is released and not charged.
+      expect(budget.spent().amount).toBe(1_000_000n)
+      expect(budget.reserved().amount).toBe(0n)
+      expect(budget.remaining().amount).toBe(1_000_000n)
+    },
+  )
 
   test.each([1_500_000n, 3_000_000n])(
     'resumes an outstanding withdrawal on a later payment without counting it again (budget %s)',

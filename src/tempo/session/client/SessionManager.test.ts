@@ -1354,6 +1354,65 @@ describe('Session', () => {
       })
     })
 
+    test('refuses to sign an over-cap voucher during HTTP 402 retry on a channel funded above maxDeposit', async () => {
+      const { store } = makeChannelStore([
+        channelEntry({
+          cumulativeAmount: 1_000_000n,
+          deposit: 20_000_000n,
+        }),
+      ])
+
+      const postedPayloads: SessionCredentialPayload[] = []
+      const mockFetch = vi.fn().mockImplementation((_input, init?: RequestInit) => {
+        const authorization = new Headers(init?.headers).get('Authorization')
+        const payload = authorization
+          ? Credential.deserialize<SessionCredentialPayload>(authorization).payload
+          : undefined
+        if (payload) postedPayloads.push(payload)
+
+        return Promise.resolve(
+          make402Response(
+            makeChallenge({
+              methodDetails: {
+                escrowContract: tip20ChannelEscrow,
+                chainId: 4217,
+                sessionProtocol: Constants.SessionProtocols.v2,
+                sessionSnapshot: {
+                  acceptedCumulative: '1000000',
+                  chainId: 4217,
+                  channelId: storedChannelId,
+                  deposit: '20000000',
+                  descriptor: storedDescriptor,
+                  escrow: tip20ChannelEscrow,
+                  requiredCumulative: '10000000',
+                  settled: '0',
+                  spent: '1000000',
+                  units: 1,
+                },
+              },
+            }),
+          ),
+        )
+      })
+
+      const s = sessionManager({
+        account,
+        channelStore: store,
+        client,
+        fetch: mockFetch as typeof globalThis.fetch,
+        maxDeposit: '5',
+      })
+
+      await expect(s.fetch('https://api.example.com/data')).rejects.toThrow(
+        'requested voucher amount 10000000 exceeds local maxDeposit 5000000',
+      )
+
+      const overCapVouchers = postedPayloads.filter(
+        (payload) => payload.action === 'voucher' && BigInt(payload.cumulativeAmount) > 5_000_000n,
+      )
+      expect(overCapVouchers).toHaveLength(0)
+    })
+
     test('preserves a snapshot-acknowledged open when its voucher fails', async () => {
       const { backend, store } = makeDurableChannelStore()
       const payloads: SessionCredentialPayload[] = []

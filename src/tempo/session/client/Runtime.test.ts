@@ -998,6 +998,12 @@ describe('LocalAuthorization', () => {
       )
     })
 
+    test('rejects requiredCumulative above maxDeposit even when channel deposit covers it', () => {
+      expect(() =>
+        resolveAutomaticTopUp({ deposit: 500n, maxDeposit: 100n, requiredCumulative: 200n }),
+      ).toThrow('requested voucher amount 200 exceeds local maxDeposit 100')
+    })
+
     test('enforces optional maxDeposit through the compatibility helper', () => {
       expect(() => assertWithinMaxDeposit(101n, 100n)).toThrow(
         'requested voucher amount 101 exceeds local maxDeposit 100',
