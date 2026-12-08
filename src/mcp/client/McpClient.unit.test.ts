@@ -622,6 +622,231 @@ describe('MCP client replayed credentials', () => {
     expect(calls).toHaveLength(1)
   })
 
+  test.each(['error', 'result'] as const)(
+    'throws PaymentOutcomeUnknownError instead of paying again when a caller-attached broadcast credential gets a plain payment-required %s',
+    async (mode) => {
+      const priorChallenge = Challenge.from({
+        id: 'prior-mcp-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'api.example.com',
+        request: { amount: '1000', currency: '0x0000000000000000000000000000000000000001' },
+      })
+      const attached = Credential.from({
+        challenge: priorChallenge,
+        payload: { hash: '0xmcp-broadcast', type: 'hash' },
+      })
+      const plainPaymentRequired = {
+        challenges: [challenge],
+        httpStatus: 402,
+      }
+      const { calls, createCredential, mcp } = setup(() => {
+        if (mode === 'error')
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', plainPaymentRequired)
+        return {
+          _meta: { [core_Mcp.paymentRequiredMetaKey]: plainPaymentRequired },
+          content: [{ type: 'text', text: 'payment required' }],
+          isError: true,
+        }
+      })
+
+      const error = await mcp
+        .callTool({
+          name: 'paid_tool',
+          _meta: { [core_Mcp.credentialMetaKey]: attached },
+        })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'prior-mcp-push' },
+        transactionHash: '0xmcp-broadcast',
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(calls).toHaveLength(1)
+    },
+  )
+
+  test.each([
+    {
+      label: 'Tempo hash with large description',
+      mode: 'error' as const,
+      attached: {
+        challenge: Challenge.from({
+          description: 'a'.repeat(70 * 1024),
+          id: 'oversized-mcp-hash',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'api.example.com',
+          request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+        }),
+        payload: { hash: `0x${'ab'.repeat(32)}`, type: 'hash' },
+      },
+      expectedHash: `0x${'ab'.repeat(32)}`,
+    },
+    {
+      label: 'Tempo zone with large opaque and request metadata',
+      mode: 'result' as const,
+      attached: {
+        challenge: Challenge.from({
+          id: 'oversized-mcp-zone',
+          intent: 'charge',
+          method: 'tempo',
+          opaque: 'b'.repeat(40 * 1024),
+          realm: 'api.example.com',
+          request: {
+            amount: '100',
+            currency: '0x0000000000000000000000000000000000000001',
+            metadata: 'c'.repeat(40 * 1024),
+          },
+        }),
+        payload: {
+          hash: `0x${'cd'.repeat(32)}`,
+          senderTag: `0x${'ef'.repeat(32)}`,
+          type: 'zone',
+          zoneId: 1,
+        },
+      },
+      expectedHash: `0x${'cd'.repeat(32)}`,
+    },
+  ])(
+    'throws PaymentOutcomeUnknownError when caller-attached decoded MCP broadcast credential exceeds 64 KiB ($label)',
+    async ({ attached, expectedHash, mode }) => {
+      expect(Credential.serialize(attached).length).toBeGreaterThan(64 * 1024)
+      const plainPaymentRequired = {
+        challenges: [challenge],
+        httpStatus: 402,
+      }
+      const { calls, createCredential, mcp } = setup(() => {
+        if (mode === 'error')
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', plainPaymentRequired)
+        return {
+          _meta: { [core_Mcp.paymentRequiredMetaKey]: plainPaymentRequired },
+          content: [{ type: 'text', text: 'payment required' }],
+          isError: true,
+        }
+      })
+
+      const error = await mcp
+        .callTool({
+          name: 'paid_tool',
+          _meta: { [core_Mcp.credentialMetaKey]: attached },
+        })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: attached.challenge.id },
+        transactionHash: expectedHash,
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(calls).toHaveLength(1)
+    },
+  )
+
+  test('uses a method decoded broadcast extractor for oversized MCP credentials', async () => {
+    const createCredential = vi.fn(async () =>
+      Credential.serialize({ challenge, payload: { hash: '0xsecond' } }),
+    )
+    const method = MethodResponse.registerBroadcastHash(
+      Method.toClient(
+        Method.from({
+          intent: 'charge',
+          name: 'test',
+          schema: {
+            credential: { payload: Methods.charge.schema.credential.payload },
+            request: Methods.charge.schema.request,
+          },
+        }),
+        { createCredential: createCredential as never },
+      ),
+      (credential) => Credential.deserialize<{ hash?: string }>(credential).payload.hash,
+      (credential) => (credential.payload as { hash?: string }).hash,
+    )
+    const calls: unknown[] = []
+    const client = {
+      callTool: vi.fn(async (params: unknown) => {
+        calls.push(params)
+        throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+          challenges: [challenge],
+          httpStatus: 402,
+        })
+      }),
+    }
+    const mcp = McpClient.wrap(client as unknown as Client, {
+      methods: [method],
+      requireHttps: false,
+    })
+    const attached = {
+      challenge: Challenge.from({
+        description: 'd'.repeat(70 * 1024),
+        id: 'oversized-custom-push',
+        intent: 'charge',
+        method: 'test',
+        realm: 'api.example.com',
+        request: {},
+      }),
+      payload: { hash: '0xcustom-oversized-broadcast' },
+    }
+    expect(Credential.serialize(attached).length).toBeGreaterThan(64 * 1024)
+
+    const error = await mcp
+      .callTool({
+        name: 'paid_tool',
+        _meta: { [core_Mcp.credentialMetaKey]: attached },
+      })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'oversized-custom-push' },
+      transactionHash: '0xcustom-oversized-broadcast',
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+  })
+
+  test('does not repay when attached decoded broadcast credential has null opaque', async () => {
+    const { calls, createCredential, mcp } = setup(() => {
+      throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+        challenges: [challenge],
+        httpStatus: 402,
+      })
+    })
+    const attached = {
+      challenge: {
+        ...Challenge.from({
+          id: 'null-opaque-tempo-push',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'api.example.com',
+          request: {
+            amount: '1000',
+            currency: '0x20c0000000000000000000000000000000000000',
+            recipient: '0x0000000000000000000000000000000000000001',
+          },
+        }),
+        opaque: null,
+      },
+      payload: { hash: '0xnullopaquehash', type: 'hash' },
+    }
+
+    const error = await mcp
+      .callTool({
+        name: 'paid_tool',
+        _meta: { [core_Mcp.credentialMetaKey]: attached },
+      })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'null-opaque-tempo-push' },
+      transactionHash: '0xnullopaquehash',
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+  })
+
   test('still pays a fresh Challenge after another verification failure', async () => {
     const { calls, createCredential, mcp } = setup((call) => {
       if (call === 1)

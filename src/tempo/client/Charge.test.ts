@@ -2077,6 +2077,51 @@ describe('tempo.charge client', () => {
       expect(MethodResponse.getBroadcastHash(charge(), zone)).toBe(hash)
       expect(MethodResponse.getBroadcastHash(charge(), pull)).toBeUndefined()
     })
+
+    test('extracts broadcast hashes directly from oversized decoded credentials', () => {
+      const hash = `0x${'ab'.repeat(32)}` as const
+      const method = charge()
+      const oversizedChallenge = Challenge.from({
+        ...createChallenge(),
+        description: 'z'.repeat(70 * 1024),
+      })
+      const push = { challenge: oversizedChallenge, payload: { hash, type: 'hash' } }
+      const zone = {
+        challenge: oversizedChallenge,
+        payload: { hash, senderTag: `0x${'cd'.repeat(32)}`, type: 'zone', zoneId: 1 },
+      }
+      const pull = {
+        challenge: oversizedChallenge,
+        payload: { signature: unsponsored, type: 'transaction' },
+      }
+
+      expect(Credential.serialize(push).length).toBeGreaterThan(64 * 1024)
+      expect(MethodResponse.getBroadcastHash(method, push)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(method, zone)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(method, pull)).toBeUndefined()
+
+      expect(MethodResponse.getDecodedAttachedBroadcastPayment([method], push)).toMatchObject({
+        challenge: { id: oversizedChallenge.id },
+        transactionHash: hash,
+      })
+      expect(MethodResponse.getDecodedAttachedBroadcastPayment([method], zone)).toMatchObject({
+        challenge: { id: oversizedChallenge.id },
+        transactionHash: hash,
+      })
+      expect(MethodResponse.getDecodedAttachedBroadcastPayment([method], pull)).toBeUndefined()
+      expect(
+        MethodResponse.getDecodedAttachedBroadcastPayment([method], {
+          challenge: { id: '' },
+          payload: { hash, type: 'hash' },
+        }),
+      ).toBeUndefined()
+      expect(
+        MethodResponse.getDecodedAttachedBroadcastPayment([method], {
+          challenge: oversizedChallenge,
+          payload: null,
+        }),
+      ).toBeUndefined()
+    })
   })
 
   describe('chain pinning', () => {

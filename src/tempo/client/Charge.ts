@@ -563,6 +563,7 @@ export function charge(parameters: charge.Parameters = {}) {
     MethodResponse.registerBroadcastHash(
       MethodResponse.registerTransactionHash({ ...method, createCredential }, transactionHash),
       pushedHash,
+      (credential) => pushedHashFromPayload(credential.payload),
     ),
     {
       // The client's spending options refuse what this policy refuses before any funder runs.
@@ -601,9 +602,16 @@ async function getMachineTokenFundingError(
  * Returns the hash of the Tempo transaction a push (`hash`) or Zone (`zone`) credential names,
  * which moved funds before the credential was sent.
  */
+function pushedHashFromPayload(payload: unknown): Hex.Hex | undefined {
+  const { hash, type } = (payload ?? {}) as { hash?: unknown; type?: unknown }
+  return (type === 'hash' || type === 'zone') && typeof hash === 'string' && hash.length > 0
+    ? (hash as Hex.Hex)
+    : undefined
+}
+
 function pushedHash(credential: string): Hex.Hex | undefined {
   const { payload } = Credential.deserialize<{ hash?: Hex.Hex; type?: string }>(credential)
-  return payload.type === 'hash' || payload.type === 'zone' ? payload.hash : undefined
+  return pushedHashFromPayload(payload)
 }
 
 /**
