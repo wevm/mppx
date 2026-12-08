@@ -972,6 +972,7 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
         let attemptedHttpManagement = false
         if (paymentResponse.status === 402) {
           const retry = await retryHttpPaymentRequired({
+            assertVoucherWithinLocalLimit,
             input,
             init: effectiveInit,
             response: paymentResponse,

@@ -542,11 +542,11 @@ export function resolveAutomaticTopUp(parameters: {
   topUpAmount?: bigint | null | undefined
 }): bigint {
   const { deposit, maxDeposit, requiredCumulative, suggestedDeposit, topUpAmount } = parameters
-  if (requiredCumulative <= deposit) return 0n
   assertVoucherWithinLocalLimit({
     cumulativeAmount: requiredCumulative,
     maxVoucherCumulative: maxDeposit ?? null,
   })
+  if (requiredCumulative <= deposit) return 0n
   const shortfall = requiredCumulative - deposit
   const preferred = topUpAmount ?? suggestedDeposit ?? shortfall
   const proposed = preferred > shortfall ? preferred : shortfall
