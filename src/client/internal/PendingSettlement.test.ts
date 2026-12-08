@@ -64,13 +64,45 @@ describe('PendingSettlement.resume', () => {
         signal: controller.signal,
       },
     ).catch((e: unknown) => e)
-    expect(error).toBeInstanceOf(Error)
-    expect(FundsMoved.has(error)).toBe(true)
+    expect(error).toBe(controller.signal.reason)
+    expect(FundsMoved.has(controller.signal.reason)).toBe(false)
     expect(pendingNotified).toBe(1)
     expect(calls).toBe(1)
   })
 
-  test('marks a later failure after a pending settlement and notifies onPending even for non-Error abort reasons', async () => {
+  test('does not mutate a shared AbortSignal reason across independent resume calls', async () => {
+    const controller = new AbortController()
+    const reason = new Error('shared abort')
+    let firstPending = 0
+    let secondPending = 0
+
+    const firstError = await PendingSettlement.resume(
+      async () => {
+        controller.abort(reason)
+        throw pending()
+      },
+      {
+        attempts: 3,
+        onPending: () => firstPending++,
+        signal: controller.signal,
+      },
+    ).catch((e: unknown) => e)
+
+    const secondError = await PendingSettlement.resume(async () => 'credential', {
+      attempts: 3,
+      onPending: () => secondPending++,
+      signal: controller.signal,
+    }).catch((e: unknown) => e)
+
+    expect(FundsMoved.has(reason)).toBe(false)
+    expect(FundsMoved.has(controller.signal.reason)).toBe(false)
+    expect(firstError).toBe(reason)
+    expect(secondError).toBe(reason)
+    expect(firstPending).toBe(1)
+    expect(secondPending).toBe(0)
+  })
+
+  test('notifies onPending even for non-Error abort reasons', async () => {
     const controller = new AbortController()
     let pendingNotified = 0
     const error = await PendingSettlement.resume(

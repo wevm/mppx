@@ -1,5 +1,4 @@
 import { ZoneSettlementPendingError } from '../../Errors.js'
-import * as FundsMoved from './FundsMoved.js'
 
 /**
  * Creates a credential and, while the Zone withdrawal that pays its challenge is still
@@ -9,7 +8,8 @@ import * as FundsMoved from './FundsMoved.js'
  *
  * Once any attempt throws {@link ZoneSettlementPendingError}, funds may have moved: `onPending`
  * runs immediately so spending limits keep counting the payment even if an abort or later
- * error ends recovery, and any subsequent `Error` is marked with {@link FundsMoved}.
+ * error ends recovery, without mutating caller-supplied or shared error objects such as
+ * `signal.reason`.
  */
 export async function resume(
   create: () => Promise<string>,
@@ -20,23 +20,14 @@ export async function resume(
   },
 ): Promise<string> {
   const { attempts, onPending, signal } = options
-  let pending = false
   for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted()
     try {
-      signal?.throwIfAborted()
       return await create()
     } catch (error) {
-      if (error instanceof ZoneSettlementPendingError) {
-        pending = true
-        onPending?.()
-        if (attempt >= attempts) throw error
-        continue
-      }
-      if (pending && error instanceof Error)
-        try {
-          FundsMoved.mark(error)
-        } catch {}
-      throw error
+      if (!(error instanceof ZoneSettlementPendingError)) throw error
+      onPending?.()
+      if (attempt >= attempts) throw error
     }
   }
 }
