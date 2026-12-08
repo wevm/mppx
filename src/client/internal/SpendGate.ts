@@ -95,6 +95,16 @@ const issued = new WeakSet<object>()
 const scopes = new WeakMap<SpendHooks.Constraints, Spend.Authorize | undefined>()
 /** Constraints of payments whose credential committed a reservation, so their signing is counted. */
 const counted = new WeakSet<SpendHooks.Constraints>()
+/** Adjusters registered by Budget authorizations so unused quoted fees can be released before commit. */
+const adjustments = new WeakMap<Spend.Authorization, (amount: bigint) => void>()
+
+/** Registers a Budget reservation adjuster for lowering a reserved amount before commit. */
+export function registerAdjustment(
+  authorization: Spend.Authorization,
+  adjust: (amount: bigint) => void,
+): void {
+  adjustments.set(authorization, adjust)
+}
 const decimalPattern = /^(\d+)(?:\.(\d+))?$/
 const maxDecimalLength = 1_024
 
@@ -143,6 +153,7 @@ export function from(config: Config): Spender {
             })
           const key = identity(challenge)
           let requirement = resolve(challenge)
+          const baseAmount = requirement.amount
           if (maxPayment !== undefined) assertWithin(requirement, maxPayment)
           // Refuse what the method would refuse before anything is reserved or funded.
           hooks?.assert?.(challenge, parsedContext)
@@ -152,6 +163,12 @@ export function from(config: Config): Spender {
             throw new Error('Cannot check spending limits: payment fee must be non-negative.')
           if (identity(challenge) !== key)
             throw new Error('Cannot check spending limits: the challenge changed while checked.')
+          // A same-terms payment may have become resumable while awaiting the fee quote.
+          if (hooks?.resumes?.(challenge, parsedContext))
+            return Object.freeze({
+              settlement: once(undefined),
+              constraints: constraints(true),
+            })
           if (fee > 0n) {
             requirement = withAdditionalAmount(requirement, fee)
             if (maxPayment !== undefined) assertWithin(requirement, maxPayment)
@@ -163,7 +180,9 @@ export function from(config: Config): Spender {
           })
           const plan: Spend.Plan = Object.freeze({ requirement })
           issued.add(plan)
-          const settlement = once((await authorize?.(plan, context)) ?? undefined)
+          const rawAuthorization = (await authorize?.(plan, context)) ?? undefined
+          const settlement = once(rawAuthorization)
+          const adjust = rawAuthorization ? adjustments.get(rawAuthorization) : undefined
           try {
             for (const funder of funders) {
               signal?.throwIfAborted()
@@ -178,16 +197,52 @@ export function from(config: Config): Spender {
             settlement.release()
             throw error
           }
+          // A same-terms payment may also have become resumable while `authorize` or funders ran.
+          if (hooks?.resumes?.(challenge, parsedContext)) {
+            settlement.release()
+            return Object.freeze({
+              settlement: once(undefined),
+              constraints: constraints(true),
+            })
+          }
           return Object.freeze({
             settlement,
-            constraints: constraints(false, fee),
+            constraints: constraints(
+              false,
+              fee,
+              adjust ? (actualFee) => adjust(baseAmount + actualFee) : undefined,
+            ),
           })
         }
       : undefined,
   }
 
-  function constraints(resume: boolean, fee?: bigint | undefined): SpendHooks.Constraints {
-    const value = Object.freeze({ ...(fee !== undefined ? { fee } : {}), limit, resume })
+  function constraints(
+    resume: boolean,
+    fee?: bigint | undefined,
+    onSetFee?: ((fee: bigint) => void) | undefined,
+  ): SpendHooks.Constraints {
+    let effectiveFee = fee
+    const setFee =
+      fee !== undefined
+        ? (actualFee: bigint) => {
+            if (actualFee < 0n || actualFee > effectiveFee!) return
+            effectiveFee = actualFee
+            onSetFee?.(actualFee)
+          }
+        : undefined
+    const value: SpendHooks.Constraints = Object.freeze({
+      ...(fee !== undefined
+        ? {
+            get fee() {
+              return effectiveFee
+            },
+          }
+        : {}),
+      limit,
+      resume,
+      ...(setFee ? { setFee } : {}),
+    })
     scopes.set(value, authorize)
     return value
   }
@@ -353,17 +408,48 @@ export function payment(
   return {
     prepare,
     async track(create, context) {
-      // A handler overriding context after prepareRequest ran can change the method's fee or
-      // resume state, so release the prior reservation and re-prepare with the effective context.
-      if (
-        prepared &&
-        !used &&
-        !Object.is(preparedContext, context) &&
-        method &&
-        (SpendHooks.get(method)?.fee || SpendHooks.get(method)?.resumes)
-      ) {
-        ;(await prepared.catch(() => undefined))?.settlement.release()
-        prepared = undefined
+      // A handler overriding context after prepareRequest ran only needs a fresh preparation when
+      // the override actually changes resume state or increases the required fee.
+      if (prepared && !used && !Object.is(preparedContext, context) && method) {
+        const hooks = SpendHooks.get(method)
+        if (hooks?.fee || hooks?.resumes) {
+          const existing = await prepared.catch(() => undefined)
+          if (existing) {
+            const parsedContext =
+              method.context && context !== undefined ? method.context.parse(context) : context
+            const nextResumes = Boolean(hooks.resumes?.(challenge, parsedContext))
+            if (existing.constraints.resume !== nextResumes) {
+              existing.settlement.release()
+              prepared = undefined
+            } else if (!nextResumes && hooks.fee) {
+              const parsedPrepared =
+                method.context && preparedContext !== undefined
+                  ? method.context.parse(preparedContext)
+                  : preparedContext
+              const sameSpendContext =
+                hooks.contextKey !== undefined &&
+                Object.is(hooks.contextKey(parsedPrepared), hooks.contextKey(parsedContext))
+              if (!sameSpendContext) {
+                const nextFee = (await hooks.fee(challenge, parsedContext)) ?? 0n
+                signal?.throwIfAborted()
+                if (nextFee < 0n)
+                  throw new Error('Cannot check spending limits: payment fee must be non-negative.')
+                if (hooks.resumes?.(challenge, parsedContext)) {
+                  existing.settlement.release()
+                  prepared = undefined
+                } else if (nextFee <= (existing.constraints.fee ?? 0n)) {
+                  existing.constraints.setFee?.(nextFee)
+                  preparedContext = context
+                } else {
+                  existing.settlement.release()
+                  prepared = undefined
+                }
+              }
+            }
+          } else {
+            prepared = undefined
+          }
+        }
       }
       const own = await prepare(context)
       // The request may have been canceled since its payment was prepared: sign nothing.

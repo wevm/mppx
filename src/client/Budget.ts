@@ -87,8 +87,9 @@ export function create<const total extends Total>(options: create.Options<total>
     )
       throw refuse('asset')
     rescale(decimals)
+    let reservedAmount = requirement.amount
     // Read at the current scale, which a later payment with more decimals can raise.
-    const cost = () => requirement.amount * 10n ** BigInt(scale - decimals)
+    const cost = (value = reservedAmount) => value * 10n ** BigInt(scale - decimals)
     if (cost() > limit - spent - reserved) throw refuse('amount')
     reserved += cost()
     let open = true
@@ -98,7 +99,7 @@ export function create<const total extends Total>(options: create.Options<total>
       reserved -= cost()
       return true
     }
-    return Object.freeze({
+    const authorization = Object.freeze({
       commit() {
         if (close()) spent += cost()
       },
@@ -106,6 +107,12 @@ export function create<const total extends Total>(options: create.Options<total>
         close()
       },
     })
+    SpendGate.registerAdjustment(authorization, (actualAmount) => {
+      if (!open || actualAmount < 0n || actualAmount > reservedAmount) return
+      reserved -= cost(reservedAmount - actualAmount)
+      reservedAmount = actualAmount
+    })
+    return authorization
   }
   return Object.freeze(
     Object.assign(authorize, {

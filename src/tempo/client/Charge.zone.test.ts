@@ -1007,6 +1007,498 @@ describe('tempo.charge client zone withdrawal fee', () => {
     expect(budget.spent().amount).toBe(1_000_000n)
     expect(budget.remaining().amount).toBe(0n)
   })
+
+  test('reuses spending preparation when a challenge.received handler overrides context without increasing the fee', async () => {
+    const c = await challenge()
+    const l1Pull = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            if (method === 'eth_getTransactionCount') return '0x0'
+            if (method === 'eth_estimateGas') return '0x5208'
+            if (method === 'eth_gasPrice' || method === 'eth_maxPriorityFeePerGas') return '0x1'
+            if (method === 'eth_getBlockByNumber')
+              return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+            return '0x1'
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    // Case 1: unrelated context field (account) keeps effective mode unchanged — no extra
+    // authorize or funder calls.
+    {
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_010n },
+      })
+      const authorize = vi.fn((plan) => budget(plan))
+      const fund = vi.fn(async () => {})
+      const minedReceipt = {
+        blockHash: `0x${'11'.repeat(32)}`,
+        blockNumber: '0x1',
+        contractAddress: null,
+        cumulativeGasUsed: '0x1',
+        effectiveGasPrice: '0x1',
+        from: payer.address,
+        gasUsed: '0x1',
+        logs: [],
+        logsBloom: `0x${'00'.repeat(256)}`,
+        status: '0x1',
+        to: null,
+        transactionHash: `0x${'22'.repeat(32)}`,
+        transactionIndex: '0x0',
+        type: '0x76',
+      }
+      const zone = createClient({
+        account: payer,
+        chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+        transport: custom(
+          {
+            async request({ method, params }) {
+              if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+              if (method === 'eth_call') {
+                const blockTag = (params as [unknown, string | undefined])?.[1]
+                if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+                if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+                return `0x${fee.toString(16).padStart(64, '0')}`
+              }
+              if (method === 'eth_sendRawTransactionSync') return minedReceipt
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const l1NoLogs = createClient({
+        chain: tempoModerato,
+        transport: custom(
+          {
+            async request({ method }) {
+              if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+              if (method === 'eth_blockNumber') return '0x10'
+              if (method === 'eth_getLogs') return []
+              throw new Error(`unexpected l1 call: ${method}`)
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const mppx = Mppx_client.create({
+        authorize,
+        fetch: vi.fn(
+          async () =>
+            new Response(null, {
+              headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+              status: 402,
+            }),
+        ) as never,
+        funders: [{ fund }],
+        methods: [
+          tempo_client.charge({
+            account: payer,
+            getClient: () => l1NoLogs,
+            zone: { client: zone, settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ account: payer }))
+
+      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+        requirePayment: true,
+      })
+      await expect(prepared.payment.createCredential()).rejects.toBeInstanceOf(
+        Errors.ZoneSettlementPendingError,
+      )
+      expect(authorize).toHaveBeenCalledTimes(1)
+      expect(fund).toHaveBeenCalledTimes(1)
+      expect(budget.spent().amount).toBe(1_000_005n)
+      expect(budget.reserved().amount).toBe(0n)
+    }
+
+    // Case 2: handler overrides mode to pull — reuses preparation without re-running authorize or
+    // funders and releases the unused Zone withdrawal fee before committing.
+    {
+      const zoneCalls: string[] = []
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+      })
+      const authorize = vi.fn((plan) => budget(plan))
+      const fund = vi.fn(async () => {})
+      const mppx = Mppx_client.create({
+        authorize,
+        fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const auth =
+            new Headers(init?.headers).get('Authorization') ??
+            (input instanceof Request ? input.headers.get('Authorization') : null)
+          if (auth) return new Response('ok', { status: 200 })
+          return new Response(null, {
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+            status: 402,
+          })
+        }) as never,
+        funders: [{ fund }],
+        methods: [
+          tempo_client.charge({
+            account: payer,
+            getClient: () => l1Pull,
+            zone: { client: feeZoneClient(zoneCalls) },
+          }),
+        ],
+        polyfill: false,
+      })
+      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'pull' }))
+
+      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+        requirePayment: true,
+      })
+      const response = await prepared.payment.pay()
+      expect(response.status).toBe(200)
+      expect(authorize).toHaveBeenCalledTimes(1)
+      expect(fund).toHaveBeenCalledTimes(1)
+      expect(budget.spent().amount).toBe(1_000_000n)
+      expect(budget.remaining().amount).toBe(1_000_000n)
+      expect(budget.reserved().amount).toBe(0n)
+    }
+  })
+
+  test('refuses a pull retry while a Zone withdrawal for the same challenge is still settling', async () => {
+    const minedReceipt = {
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockNumber: '0x1',
+      contractAddress: null,
+      cumulativeGasUsed: '0x1',
+      effectiveGasPrice: '0x1',
+      from: payer.address,
+      gasUsed: '0x1',
+      logs: [],
+      logsBloom: `0x${'00'.repeat(256)}`,
+      status: '0x1',
+      to: null,
+      transactionHash: `0x${'33'.repeat(32)}`,
+      transactionIndex: '0x0',
+      type: '0x76',
+    }
+    const l1Calls: string[] = []
+    const c = await challenge()
+    const zone = createClient({
+      account: payer,
+      chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+      transport: custom(
+        {
+          async request({ method, params }) {
+            if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+            if (method === 'eth_call') {
+              const blockTag = (params as [unknown, string | undefined])?.[1]
+              if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+              if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+              return `0x${fee.toString(16).padStart(64, '0')}`
+            }
+            if (method === 'eth_sendRawTransactionSync') return minedReceipt
+            if (method === 'eth_getBlockByNumber')
+              return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+            return '0x1'
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+    const l1Tracked = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            l1Calls.push(method)
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            if (method === 'eth_blockNumber') return '0x10'
+            if (method === 'eth_getLogs') return []
+            return '0x1'
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 3_000_000n },
+    })
+    const authorize = vi.fn((plan) => budget(plan))
+    const fund = vi.fn(async () => {})
+    const mppx = Mppx_client.create({
+      authorize,
+      fetch: vi.fn() as never,
+      funders: [{ fund }],
+      methods: [
+        tempo_client.charge({
+          account: payer,
+          getClient: () => l1Tracked,
+          zone: { client: zone, settlementTimeoutMs: 0 },
+        }),
+      ],
+      polyfill: false,
+    })
+    const response = () =>
+      new Response(null, {
+        headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+        status: 402,
+      })
+
+    await expect(mppx.createCredential(response())).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(fund).toHaveBeenCalledTimes(1)
+    expect(budget.spent().amount).toBe(1_000_005n)
+
+    const l1CallsBeforePull = l1Calls.length
+    await expect(mppx.createCredential(response(), { mode: 'pull' })).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(fund).toHaveBeenCalledTimes(1)
+    expect(l1Calls.slice(l1CallsBeforePull)).not.toContain('eth_getTransactionCount')
+    expect(l1Calls.slice(l1CallsBeforePull)).not.toContain('eth_estimateGas')
+    expect(budget.spent().amount).toBe(1_000_005n)
+    expect(budget.reserved().amount).toBe(0n)
+  })
+
+  test('releases the quoted Zone withdrawal fee from Budget when signing falls back to L1', async () => {
+    const start = Date.now()
+    let now = start
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const zoneCalls: string[] = []
+      // Expires just past the Zone settlement margin (0 + 15_000ms) so prepare quotes the fee,
+      // then time advances inside the funder so createCredential falls back to an L1 transfer.
+      const c1 = await challenge({
+        expires: new Date(start + 16_000).toISOString(),
+      })
+      const c2 = await challenge({
+        expires: new Date(start + 10_000).toISOString(),
+      })
+      const l1Pull = createClient({
+        chain: tempoModerato,
+        transport: custom(
+          {
+            async request({ method }) {
+              if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+              if (method === 'eth_getTransactionCount') return '0x0'
+              if (method === 'eth_estimateGas') return '0x5208'
+              if (method === 'eth_gasPrice' || method === 'eth_maxPriorityFeePerGas') return '0x1'
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      // Fits two 1_000_000n L1 payments, but not 1_000_005n + 1_000_000n.
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+      })
+      let fundingCalls = 0
+      const mppx = Mppx_client.create({
+        authorize: budget,
+        fetch: vi.fn() as never,
+        funders: [
+          {
+            fund: async () => {
+              fundingCalls++
+              if (fundingCalls === 1) now = start + 2_000
+            },
+          },
+        ],
+        methods: [
+          tempo_client.charge({
+            account: payer,
+            getClient: () => l1Pull,
+            zone: { client: feeZoneClient(zoneCalls), settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+
+      const cred1 = await mppx.createCredential(
+        new Response(null, {
+          headers: { 'WWW-Authenticate': Challenge.serialize(c1) },
+          status: 402,
+        }),
+      )
+      expect(cred1).toMatch(/^Payment /)
+      expect(zoneCalls).toContain('eth_call')
+      expect(zoneCalls).not.toContain('eth_sendRawTransactionSync')
+      expect(budget.spent().amount).toBe(1_000_000n)
+      expect(budget.remaining().amount).toBe(1_000_000n)
+      expect(budget.reserved().amount).toBe(0n)
+
+      const cred2 = await mppx.createCredential(
+        new Response(null, {
+          headers: { 'WWW-Authenticate': Challenge.serialize(c2) },
+          status: 402,
+        }),
+      )
+      expect(cred2).toMatch(/^Payment /)
+      expect(budget.spent().amount).toBe(2_000_000n)
+      expect(budget.remaining().amount).toBe(0n)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  test('does not double-count Budget when a same-terms Zone withdrawal becomes resumable during the fee quote', async () => {
+    const minedReceipt = {
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockNumber: '0x1',
+      contractAddress: null,
+      cumulativeGasUsed: '0x1',
+      effectiveGasPrice: '0x1',
+      from: payer.address,
+      gasUsed: '0x1',
+      logs: [],
+      logsBloom: `0x${'00'.repeat(256)}`,
+      status: '0x1',
+      to: null,
+      transactionHash: `0x${'44'.repeat(32)}`,
+      transactionIndex: '0x0',
+      type: '0x76',
+    }
+    const baseChallenge = await challenge()
+    const challengeA = { ...baseChallenge, id: 'challenge-a' }
+    const challengeB = { ...baseChallenge, id: 'challenge-b' }
+
+    let releaseAWait!: () => void
+    const aWaiting = new Promise<void>((resolve) => {
+      releaseAWait = resolve
+    })
+    let aInLogs!: () => void
+    const aReachedLogs = new Promise<void>((resolve) => {
+      aInLogs = resolve
+    })
+    let releaseBFee!: () => void
+    const bFeeGate = new Promise<void>((resolve) => {
+      releaseBFee = resolve
+    })
+    let bInFee!: () => void
+    const bReachedFee = new Promise<void>((resolve) => {
+      bInFee = resolve
+    })
+
+    let feeCalls = 0
+    let sendCalls = 0
+    const zone = createClient({
+      account: payer,
+      chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+      transport: custom(
+        {
+          async request({ method, params }) {
+            if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+            if (method === 'eth_call') {
+              const blockTag = (params as [unknown, string | undefined])?.[1]
+              if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+              if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+              feeCalls++
+              // Call 1: A's SpendGate.prepare; Call 2: A's requestZoneWithdrawal; Call 3: B's SpendGate.prepare.
+              if (feeCalls === 3) {
+                bInFee()
+                await bFeeGate
+              }
+              return `0x${fee.toString(16).padStart(64, '0')}`
+            }
+            if (method === 'eth_sendRawTransactionSync') {
+              sendCalls++
+              return minedReceipt
+            }
+            if (method === 'eth_getBlockByNumber')
+              return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+            return '0x1'
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    let logCalls = 0
+    const l1Controlled = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            if (method === 'eth_blockNumber') return '0x10'
+            if (method === 'eth_getLogs') {
+              logCalls++
+              if (logCalls === 1) {
+                aInLogs()
+                await aWaiting
+              }
+              return []
+            }
+            throw new Error(`unexpected l1 call: ${method}`)
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 3_000_000n },
+    })
+    const authorize = vi.fn((plan) => budget(plan))
+    const fund = vi.fn(async () => {})
+    const mppx = Mppx_client.create({
+      authorize,
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input)
+        const c = url.endsWith('/a') ? challengeA : challengeB
+        return new Response(null, {
+          headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+          status: 402,
+        })
+      }) as never,
+      funders: [{ fund }],
+      methods: [
+        tempo_client.charge({
+          getClient: () => l1Controlled,
+          zone: { client: zone, settlementTimeoutMs: 0 },
+        }),
+      ],
+      polyfill: false,
+    })
+
+    const callA = mppx
+      .fetch('https://example.com/a', { maxPaymentRetries: 0 } as never)
+      .catch((error: unknown) => error)
+    await aReachedLogs
+
+    // Start B while A is actively waiting on settlement (waiters === 1), so B's initial resumes()
+    // check is false and B pauses inside the withdrawal-fee RPC.
+    const callB = mppx
+      .fetch('https://example.com/b', { maxPaymentRetries: 0 } as never)
+      .catch((error: unknown) => error)
+    await bReachedFee
+
+    // Let A time out so its withdrawal becomes resumable (waiters === 0) and commits to Budget.
+    releaseAWait()
+    const errorA = await callA
+    expect(errorA).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(budget.spent().amount).toBe(1_000_005n)
+
+    // Resume B's fee RPC: B re-checks resumes() after the fee quote, skips authorize/funders, and
+    // resumes A's withdrawal without counting a second debit.
+    releaseBFee()
+    const errorB = await callB
+    expect(errorB).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(sendCalls).toBe(1)
+    expect(authorize).toHaveBeenCalledTimes(1)
+    expect(fund).toHaveBeenCalledTimes(1)
+    expect(budget.spent().amount).toBe(1_000_005n)
+    expect(budget.reserved().amount).toBe(0n)
+  })
 })
 
 describe('tempo.charge client zone selection of a sponsored offer', () => {

@@ -9,6 +9,11 @@ export type Hooks = {
    */
   assert?: ((challenge: Challenge.Challenge, context?: unknown) => void) | undefined
   /**
+   * Projects `context` to the part that affects `fee` or `resumes`, so an override changing only
+   * unrelated fields reuses a finished spending preparation without re-running `authorize` or funders.
+   */
+  contextKey?: ((context?: unknown) => unknown) | undefined
+  /**
    * Returns any extra atomic amount the method pays on top of the challenge's `amount` in the
    * same asset (such as a Zone withdrawal fee), so `maxPayment`, `authorize` and `funders`
    * cover the full debit.
@@ -34,6 +39,11 @@ export type Constraints = Readonly<{
    * checks were skipped, so a new payment must not start.
    */
   resume: boolean
+  /**
+   * Lowers the reserved fee when signing takes a path with a smaller actual fee (such as falling
+   * back to L1 or a lower Zone withdrawal fee), freeing the unused portion before commit.
+   */
+  setFee?: ((fee: bigint) => void) | undefined
 }>
 
 const hooks = new WeakMap<Method.AnyClient, Hooks>()
