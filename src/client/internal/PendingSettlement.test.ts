@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vp/test'
 
 import * as Errors from '../../Errors.js'
+import * as FundsMoved from './FundsMoved.js'
 import * as PendingSettlement from './PendingSettlement.js'
 
 const pending = () => new Errors.ZoneSettlementPendingError({ challengeId: 'abc', zoneId: 3 })
@@ -50,16 +51,54 @@ describe('PendingSettlement.resume', () => {
   test('stops when the request is aborted', async () => {
     const controller = new AbortController()
     let calls = 0
-    await expect(
-      PendingSettlement.resume(
-        async () => {
-          calls++
-          controller.abort()
-          throw pending()
-        },
-        { attempts: 3, signal: controller.signal },
-      ),
-    ).rejects.toThrow()
+    let pendingNotified = 0
+    const error = await PendingSettlement.resume(
+      async () => {
+        calls++
+        controller.abort()
+        throw pending()
+      },
+      {
+        attempts: 3,
+        onPending: () => pendingNotified++,
+        signal: controller.signal,
+      },
+    ).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect(FundsMoved.has(error)).toBe(true)
+    expect(pendingNotified).toBe(1)
     expect(calls).toBe(1)
+  })
+
+  test('marks a later failure after a pending settlement and notifies onPending even for non-Error abort reasons', async () => {
+    const controller = new AbortController()
+    let pendingNotified = 0
+    const error = await PendingSettlement.resume(
+      async () => {
+        controller.abort('canceled')
+        throw pending()
+      },
+      {
+        attempts: 3,
+        onPending: () => pendingNotified++,
+        signal: controller.signal,
+      },
+    ).catch((e: unknown) => e)
+    expect(error).toBe('canceled')
+    expect(pendingNotified).toBe(1)
+  })
+
+  test('does not notify onPending or mark error when aborted before the first attempt', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    let pendingNotified = 0
+    const error = await PendingSettlement.resume(async () => 'credential', {
+      attempts: 3,
+      onPending: () => pendingNotified++,
+      signal: controller.signal,
+    }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect(FundsMoved.has(error)).toBe(false)
+    expect(pendingNotified).toBe(0)
   })
 })

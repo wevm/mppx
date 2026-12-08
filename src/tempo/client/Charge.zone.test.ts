@@ -247,6 +247,96 @@ describe('tempo.charge client zone selection', () => {
     expect(budget.reserved().amount).toBe(0n)
   })
 
+  test.each([
+    { name: 'default AbortError', abort: (c: AbortController) => c.abort() },
+    { name: 'non-Error abort reason', abort: (c: AbortController) => c.abort('canceled') },
+  ])(
+    'keeps an aborted Zone settlement recovery charged to the budget ($name)',
+    async ({ abort }) => {
+      const calls: string[] = []
+      const controller = new AbortController()
+      const l1Slow = createClient({
+        chain: tempoModerato,
+        transport: custom(
+          {
+            async request({ method }) {
+              if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+              if (method === 'eth_blockNumber') return '0x10'
+              if (method === 'eth_getLogs') {
+                abort(controller)
+                return []
+              }
+              throw new Error(`unexpected l1 call: ${method}`)
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      // Also answer lastFallbackNonce so senderTagCandidates returns 1 candidate.
+      const zoneWithNonce = createClient({
+        account: payer,
+        chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+        transport: custom(
+          {
+            async request({ method, params }) {
+              calls.push(method)
+              if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+              if (method === 'eth_call') {
+                const blockTag = (params as [unknown, string | undefined])?.[1]
+                if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+                if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+                return `0x${'00'.repeat(32)}`
+              }
+              if (method === 'eth_sendRawTransactionSync')
+                return { ...revertedReceipt, status: '0x1' }
+              if (method === 'eth_getBlockByNumber')
+                return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+              return '0x1'
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const budget = Budget.create({
+        total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 1_500_000n },
+      })
+      let issued = 0
+      const serverFetch = vi.fn(async () => {
+        issued++
+        const c = await challenge({ amount: issued === 1 ? '1' : '0.6' })
+        return new Response(null, {
+          headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+          status: 402,
+        })
+      })
+      const mppx = Mppx_client.create({
+        authorize: budget,
+        fetch: serverFetch as never,
+        methods: [
+          tempo_client.charge({
+            getClient: () => l1Slow,
+            zone: { client: zoneWithNonce, settlementTimeoutMs: 0 },
+          }),
+        ],
+        polyfill: false,
+      })
+
+      await expect(
+        mppx.fetch('https://example.com/resource', { signal: controller.signal }),
+      ).rejects.toBeDefined()
+      expect(calls).toContain('eth_sendRawTransactionSync')
+      expect(budget.spent().amount).toBe(1_000_000n)
+      expect(budget.reserved().amount).toBe(0n)
+
+      // A subsequent payment for a new challenge must not bypass the remaining budget.
+      await expect(mppx.fetch('https://example.com/resource')).rejects.toMatchObject({
+        limit: 'budget',
+        name: 'PaymentLimitExceededError',
+        reason: 'amount',
+      })
+    },
+  )
+
   test.each([1_500_000n, 3_000_000n])(
     'resumes an outstanding withdrawal on a later payment without counting it again (budget %s)',
     async (total) => {

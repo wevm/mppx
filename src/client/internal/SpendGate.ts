@@ -266,10 +266,15 @@ export type Payment = {
   /**
    * Prepares the payment, then tracks the credential mppx creates for it, as {@link track} does,
    * except that a failure keeps the reservation for a credential a handler returns instead.
-   * `create` gets the constraints to attach to the method's credential parameters.
+   * `create` gets the constraints to attach to the method's credential parameters and a callback
+   * to commit the reservation immediately once funds may have moved (such as a pending Zone
+   * settlement whose recovery may later abort).
    */
   track(
-    create: (constraints: SpendHooks.Constraints | undefined) => Promise<string>,
+    create: (
+      constraints: SpendHooks.Constraints | undefined,
+      markFundsMoved: () => void,
+    ) => Promise<string>,
   ): Promise<string>
   /**
    * Commits the payment for a credential mppx did not create. It reuses the prepared reservation,
@@ -344,18 +349,20 @@ export function payment(
           own.settlement.release()
           throw error
         }
+      const commitOwn = () => {
+        if (!own) return
+        used = true
+        // A signing another payment under this authorization started is counted there.
+        if (sharesSigning(own.constraints)) own.settlement.release()
+        else {
+          own.settlement.commit()
+          if (!own.constraints.resume) counted.add(own.constraints)
+        }
+      }
       const credential = track(
-        create(own?.constraints),
+        create(own?.constraints, commitOwn),
         own && {
-          commit() {
-            used = true
-            // A signing another payment under this authorization started is counted there.
-            if (sharesSigning(own.constraints)) own.settlement.release()
-            else {
-              own.settlement.commit()
-              if (!own.constraints.resume) counted.add(own.constraints)
-            }
-          },
+          commit: commitOwn,
           release() {},
         },
       )

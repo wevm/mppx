@@ -195,11 +195,13 @@ async function createCredential(
     constraints?: SpendHooks.Constraints | undefined
     context?: unknown
     method: Method.AnyClient
+    /** Commits spending reservations once a Zone withdrawal is pending settlement. */
+    onPending?: (() => void) | undefined
     /** Stops resuming a pending Zone settlement once the call is aborted. */
     signal?: AbortSignal | undefined
   },
 ): Promise<string> {
-  const { constraints, context, method, signal } = config
+  const { constraints, context, method, onPending, signal } = config
 
   if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
 
@@ -213,7 +215,7 @@ async function createCredential(
       if (constraints) SpendHooks.constrain(parameters, constraints)
       return method.createCredential(parameters as never)
     },
-    { attempts: maxPaymentAttempts, signal },
+    { attempts: maxPaymentAttempts, onPending, signal },
   )
 }
 
@@ -283,11 +285,12 @@ function createPaymentAwareCallTool<methods extends Methods>(
     const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method)
     let credential: string
     try {
-      credential = await spend.track((constraints) =>
+      credential = await spend.track((constraints, markFundsMoved) =>
         createCredential(selected.challenge, {
           constraints,
           context: call.context,
           method: selected.method,
+          onPending: markFundsMoved,
           signal,
         }),
       )
