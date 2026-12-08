@@ -63,6 +63,18 @@ check(
 check('per-call cap at limit allowed', decide({ quotedUsd: 0.1 }).decision === 'allow')
 check('per-call cap exceeded', decide({ quotedUsd: 0.11 }).reason.includes('per-call cap'))
 check(
+  'invalid NaN quote denied',
+  decide({ quotedUsd: Number.NaN }).reason === 'invalid payment quote',
+)
+check(
+  'invalid negative quote denied',
+  decide({ quotedUsd: -0.01 }).reason === 'invalid payment quote',
+)
+check(
+  'invalid Infinity quote denied',
+  decide({ quotedUsd: Number.POSITIVE_INFINITY }).reason === 'invalid payment quote',
+)
+check(
   'total budget',
   decide({ quotedUsd: 0.05 }, { totalUsd: 0.98, llm: 0.49, http: 0.49 }).reason.includes('total'),
 )

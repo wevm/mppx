@@ -14,7 +14,7 @@ import { Actions } from 'viem/tempo'
 import { accessKeyAccount, activate, keyState, type KeyState } from './activate.ts'
 import { config } from './config.ts'
 import { describeAccessKey, readAccessKey, type AccessKeyRecord } from './keystore.ts'
-import { blockedHost } from './policy.ts'
+import { createGuardedFetch } from './paidFetchCore.ts'
 
 if (config.proxy) {
   // route ALL outbound fetch traffic (incl. viem RPC) through the egress proxy
@@ -80,12 +80,7 @@ export const keyAddress: Address = account.accessKeyAddress
 
 export class BlockedError extends Error {}
 /** Every request mppx sends (probe, redirects, paid retry) goes through the host blocklist. */
-async function guardedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = new URL(input instanceof Request ? input.url : input)
-  const reason = await blockedHost(url.hostname)
-  if (reason) throw new BlockedError(reason)
-  return fetch(input, init)
-}
+const guardedFetch = createGuardedFetch({ BlockedError })
 
 const TRANSFER = toFunctionSelector('function transfer(address,uint256)')
 const TRANSFER_MEMO = toFunctionSelector('function transferWithMemo(address,uint256,bytes32)')

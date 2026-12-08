@@ -100,6 +100,7 @@ export function checkPayment(q: Quote, spent: Spend, budget = config.budget): De
   if (isSideEffectHost(q.host, q.path)) return deny('side effect')
   if (q.chainId !== config.chain.id || q.currency.toLowerCase() !== config.token.toLowerCase())
     return deny('unsupported payment method')
+  if (!Number.isFinite(q.quotedUsd) || q.quotedUsd < 0) return deny('invalid payment quote')
   // Checked against the quote only: on non-fee-sponsored services the charged amount adds a little gas on top.
   if (q.quotedUsd > budget.perCallUsd)
     return deny(`quote $${q.quotedUsd} exceeds per-call cap $${budget.perCallUsd}`)
