@@ -509,6 +509,9 @@ async function activateSubscription(parameters: {
     source,
   } = parameters
   if (subscriptionParameters.activate) {
+    // Reuse reads the signer's config commitment on the source chain, so check it before the
+    // hook takes payment: a chain no client serves fails here rather than on every reuse.
+    if (source) await assertSignerCanSign({ getClient: auto.getClient, source })
     // A custom activate hook owns settlement and record creation.
     return subscriptionParameters.activate({
       accessKey,

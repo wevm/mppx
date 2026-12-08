@@ -761,6 +761,48 @@ describe('tempo.subscription', () => {
     expect(body.detail).toBe(`Payment verification failed: ${reason}.`)
   })
 
+  test('checks the signer before a custom activate hook takes payment', async () => {
+    let activated = false
+    const method = subscription({
+      activate: async () => {
+        activated = true
+        throw new Error('activation should not run when the signer cannot be checked')
+      },
+      amount: subscriptionAmount,
+      chainId,
+      currency: subscriptionCurrency,
+      getClient: async () => createCommitmentClient(null),
+      periodCount: subscriptionPeriodCount,
+      periodUnit: subscriptionPeriodUnit,
+      recipient: subscriptionRecipient,
+      requireCredential: true,
+      resolve: async () => ({ accessKey, key: subscriptionKey }),
+      store: Store.memory(),
+      subscriptionExpires: activeSubscriptionExpires,
+    })
+
+    const mppx = Mppx.create({ methods: [method], realm, secretKey })
+    const challengeResult = await mppx.tempo.subscription({})(
+      new Request('https://example.com/resource'),
+    )
+    if (challengeResult.status !== 402) throw new Error('expected activation challenge')
+
+    const credential = await createCredential(Challenge.fromResponse(challengeResult.challenge))
+    const rejected = await mppx.tempo.subscription({})(
+      new Request('https://example.com/resource', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+
+    expect(rejected.status).toBe(402)
+    if (rejected.status !== 402) throw new Error('expected unchecked signer challenge')
+    const body = await rejected.challenge.json()
+    expect(body.detail).toBe(
+      'Payment verification failed: keyAuthorization signer could not be checked.',
+    )
+    expect(activated).toBe(false)
+  })
+
   test('renews an overdue active subscription after credential-required payer proof', async () => {
     const store = Store.memory()
     const subscriptions = SubscriptionStore.fromStore(store)
