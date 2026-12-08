@@ -9,6 +9,7 @@ import {
   encodeEventTopics,
   type Address,
   type Hex,
+  zeroHash,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Abis, Transaction } from 'viem/tempo'
@@ -153,6 +154,23 @@ function createBillingClient(
     }),
   })
   return { callRequests, client, rpcMethods }
+}
+
+/** Mock client that answers TIP-1107 `getConfigCommitment` reads, or fails them when `commitment` is null. */
+function createCommitmentClient(commitment: Hex | null = zeroHash) {
+  return createClient({
+    chain: { ...tempo_chain, id: chainId },
+    transport: custom({
+      async request({ method }) {
+        if (method === 'eth_call') {
+          if (commitment === null) throw new Error('rpc unavailable')
+          return commitment
+        }
+        throw new Error(`unexpected rpc method: ${method}`)
+      },
+      retryCount: 0,
+    }),
+  })
 }
 
 async function activateFeeSponsoredSubscription(options?: {
@@ -516,6 +534,7 @@ describe('tempo.subscription', () => {
       amount: subscriptionAmount,
       chainId,
       currency: subscriptionCurrency,
+      getClient: async () => createCommitmentClient(),
       periodCount: subscriptionPeriodCount,
       periodUnit: subscriptionPeriodUnit,
       recipient: subscriptionRecipient,
@@ -689,6 +708,101 @@ describe('tempo.subscription', () => {
     expect(body.detail).toBe('Payment verification failed: subscription payer mismatch.')
   })
 
+  test.each([
+    [
+      'a retired root key',
+      `0x${'1'.repeat(64)}` as Hex,
+      'keyAuthorization signer is a retired root key',
+    ],
+    ['an unreadable config', null, 'keyAuthorization signer could not be checked'],
+  ] as const)('rejects active subscription reuse signed with %s', async (_, commitment, reason) => {
+    const store = Store.memory()
+    const subscriptions = SubscriptionStore.fromStore(store)
+    await subscriptions.put(
+      createRecord({
+        accessKey,
+        payer: { address: rootAccount.address, chainId },
+      }),
+    )
+    const method = subscription({
+      activate: async () => {
+        throw new Error('active subscription reuse should not activate')
+      },
+      amount: subscriptionAmount,
+      chainId,
+      currency: subscriptionCurrency,
+      getClient: async () => createCommitmentClient(commitment),
+      periodCount: subscriptionPeriodCount,
+      periodUnit: subscriptionPeriodUnit,
+      recipient: subscriptionRecipient,
+      requireCredential: true,
+      resolve: async () => ({ accessKey, key: subscriptionKey }),
+      store,
+      subscriptionExpires: activeSubscriptionExpires,
+    })
+
+    const mppx = Mppx.create({ methods: [method], realm, secretKey })
+    const challengeResult = await mppx.tempo.subscription({})(
+      new Request('https://example.com/resource'),
+    )
+    if (challengeResult.status !== 402) throw new Error('expected reuse challenge')
+
+    // The account was upgraded in place, so its root key still recovers to the stored payer.
+    const credential = await createCredential(Challenge.fromResponse(challengeResult.challenge))
+    const rejected = await mppx.tempo.subscription({})(
+      new Request('https://example.com/resource', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+
+    expect(rejected.status).toBe(402)
+    if (rejected.status !== 402) throw new Error('expected retired signer challenge')
+    const body = await rejected.challenge.json()
+    expect(body.detail).toBe(`Payment verification failed: ${reason}.`)
+  })
+
+  test('checks the signer before a custom activate hook takes payment', async () => {
+    let activated = false
+    const method = subscription({
+      activate: async () => {
+        activated = true
+        throw new Error('activation should not run when the signer cannot be checked')
+      },
+      amount: subscriptionAmount,
+      chainId,
+      currency: subscriptionCurrency,
+      getClient: async () => createCommitmentClient(null),
+      periodCount: subscriptionPeriodCount,
+      periodUnit: subscriptionPeriodUnit,
+      recipient: subscriptionRecipient,
+      requireCredential: true,
+      resolve: async () => ({ accessKey, key: subscriptionKey }),
+      store: Store.memory(),
+      subscriptionExpires: activeSubscriptionExpires,
+    })
+
+    const mppx = Mppx.create({ methods: [method], realm, secretKey })
+    const challengeResult = await mppx.tempo.subscription({})(
+      new Request('https://example.com/resource'),
+    )
+    if (challengeResult.status !== 402) throw new Error('expected activation challenge')
+
+    const credential = await createCredential(Challenge.fromResponse(challengeResult.challenge))
+    const rejected = await mppx.tempo.subscription({})(
+      new Request('https://example.com/resource', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+
+    expect(rejected.status).toBe(402)
+    if (rejected.status !== 402) throw new Error('expected unchecked signer challenge')
+    const body = await rejected.challenge.json()
+    expect(body.detail).toBe(
+      'Payment verification failed: keyAuthorization signer could not be checked.',
+    )
+    expect(activated).toBe(false)
+  })
+
   test('renews an overdue active subscription after credential-required payer proof', async () => {
     const store = Store.memory()
     const subscriptions = SubscriptionStore.fromStore(store)
@@ -708,6 +822,7 @@ describe('tempo.subscription', () => {
       amount: subscriptionAmount,
       chainId,
       currency: subscriptionCurrency,
+      getClient: async () => createCommitmentClient(),
       periodCount: subscriptionPeriodCount,
       periodUnit: subscriptionPeriodUnit,
       recipient: subscriptionRecipient,
@@ -1023,6 +1138,7 @@ describe('tempo.subscription', () => {
       amount: subscriptionAmount,
       chainId,
       currency: subscriptionCurrency,
+      getClient: async () => createCommitmentClient(),
       periodCount: subscriptionPeriodCount,
       periodUnit: subscriptionPeriodUnit,
       recipient: subscriptionRecipient,
