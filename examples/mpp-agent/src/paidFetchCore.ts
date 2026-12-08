@@ -132,7 +132,9 @@ export function parseCredential(credential: string, minAtomicAmount: bigint): Pa
       const serialized = payload.signature as TxEnvelopeTempo.Serialized
       const expectedTransfers: ExpectedTransfer[] = []
       let expectedTxHash: Hex | undefined
-      if (serialized.startsWith(TxEnvelopeTempo.serializedType)) {
+      const isStandardEnvelope = serialized.startsWith(TxEnvelopeTempo.serializedType)
+      const isFeePayerEnvelope = serialized.startsWith(TxEnvelopeTempo.feePayerMagic)
+      if (isStandardEnvelope || isFeePayerEnvelope) {
         try {
           const tx = TxEnvelopeTempo.deserialize(serialized)
           for (const call of tx.calls ?? []) {
@@ -161,6 +163,7 @@ export function parseCredential(credential: string, minAtomicAmount: bigint): Pa
             }
           }
           if (
+            isStandardEnvelope &&
             tx.signature &&
             tx.feePayerSignature !== null &&
             TxEnvelopeTempo.serialize(tx) === serialized

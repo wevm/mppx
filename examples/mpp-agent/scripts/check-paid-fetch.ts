@@ -9,6 +9,7 @@ import { config } from '../src/config.ts'
 import { createRun, runs } from '../src/events.ts'
 import {
   createPaidFetch,
+  parseCredential,
   type PreparedRequestLike,
   type ReceiptLog,
   type TransactionReceiptLike,
@@ -36,7 +37,8 @@ function makePullCredential(opts: {
   amount: bigint
   memo: Hex
   sponsored: boolean
-}): { credential: string; txHash: Hex } {
+  sponsoredFormat?: 'feePayer' | 'standard'
+}): { credential: string; serialized: Hex; txHash: Hex } {
   const data = encodeFunctionData({
     abi: TIP20_ABI,
     functionName: 'transferWithMemo',
@@ -53,9 +55,16 @@ function makePullCredential(opts: {
     validBefore: Math.floor(Date.now() / 1000) + 60,
     ...(opts.sponsored ? { feePayerSignature: null } : {}),
   })
-  const signature = TxEnvelopeTempo.serialize(envelope, {
-    signature: { r: 1n, s: 2n, yParity: 0 },
-  })
+  const useFeePayerEnvelope = opts.sponsored && (opts.sponsoredFormat ?? 'feePayer') === 'feePayer'
+  const signature = useFeePayerEnvelope
+    ? TxEnvelopeTempo.serialize(envelope, {
+        format: 'feePayer',
+        sender: walletAddress,
+        signature: { r: 1n, s: 2n, yParity: 0 },
+      })
+    : TxEnvelopeTempo.serialize(envelope, {
+        signature: { r: 1n, s: 2n, yParity: 0 },
+      })
   const credential = Credential.serialize({
     challenge: {
       id: opts.challengeId,
@@ -71,7 +80,7 @@ function makePullCredential(opts: {
     },
     payload: { type: 'transaction', signature },
   })
-  return { credential, txHash: keccak256(signature).toLowerCase() as Hex }
+  return { credential, serialized: signature, txHash: keccak256(signature).toLowerCase() as Hex }
 }
 
 function makeTransferLogs(opts: {
@@ -387,12 +396,21 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
   const wrongTokenTx = ('0x' + '03'.repeat(32)) as Hex
   const revertedTx = ('0x' + '04'.repeat(32)) as Hex
   const matchingSponsoredTx = ('0x' + '05'.repeat(32)) as Hex
+  const matchingSponsoredStandardTx = ('0x' + '06'.repeat(32)) as Hex
 
   const sponsored = makePullCredential({
     challengeId: 'chal-receipt-sponsored',
     amount: 600_000n, // $0.60
     memo: memoA,
     sponsored: true,
+    sponsoredFormat: 'feePayer',
+  })
+  const sponsoredStandard = makePullCredential({
+    challengeId: 'chal-receipt-sponsored-0x76',
+    amount: 600_000n, // $0.60
+    memo: memoA,
+    sponsored: true,
+    sponsoredFormat: 'standard',
   })
   const unsponsored = makePullCredential({
     challengeId: 'chal-receipt-unsponsored',
@@ -400,6 +418,45 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     memo: memoA,
     sponsored: false,
   })
+
+  // Direct parseCredential checks for 0x78 fee-payer, 0x76 awaiting fee-payer, and finalized 0x76 envelopes.
+  {
+    const binding78 = parseCredential(sponsored.credential, 600_000n)
+    const transfer78 = binding78.expectedTransfers[0]
+    check(
+      'parseCredential: decodes 0x78 fee-payer envelope transfers without assuming a deterministic txHash',
+      sponsored.serialized.startsWith(TxEnvelopeTempo.feePayerMagic) &&
+        binding78.kind === 'pull' &&
+        binding78.expectedTxHash === undefined &&
+        binding78.expectedTransfers.length === 1 &&
+        transfer78?.token === config.token.toLowerCase() &&
+        transfer78?.to === recipientAddress.toLowerCase() &&
+        transfer78?.amount === 600_000n &&
+        transfer78?.memo === memoA.toLowerCase(),
+      `prefix=${sponsored.serialized.slice(0, 4)}, expectedTxHash=${String(binding78.expectedTxHash)}, transfers=${binding78.expectedTransfers.length}`,
+    )
+
+    const binding76Sponsored = parseCredential(sponsoredStandard.credential, 600_000n)
+    check(
+      'parseCredential: decodes 0x76 awaiting-fee-payer envelope transfers without assuming a deterministic txHash',
+      sponsoredStandard.serialized.startsWith(TxEnvelopeTempo.serializedType) &&
+        binding76Sponsored.kind === 'pull' &&
+        binding76Sponsored.expectedTxHash === undefined &&
+        binding76Sponsored.expectedTransfers.length === 1 &&
+        binding76Sponsored.expectedTransfers[0]?.memo === memoA.toLowerCase(),
+      `prefix=${sponsoredStandard.serialized.slice(0, 4)}, expectedTxHash=${String(binding76Sponsored.expectedTxHash)}, transfers=${binding76Sponsored.expectedTransfers.length}`,
+    )
+
+    const binding76Final = parseCredential(unsponsored.credential, 600_000n)
+    check(
+      'parseCredential: computes deterministic expectedTxHash for finalized 0x76 envelope',
+      unsponsored.serialized.startsWith(TxEnvelopeTempo.serializedType) &&
+        binding76Final.kind === 'pull' &&
+        binding76Final.expectedTxHash === unsponsored.txHash &&
+        binding76Final.expectedTransfers.length === 1,
+      `prefix=${unsponsored.serialized.slice(0, 4)}, expectedTxHash=${String(binding76Final.expectedTxHash)}`,
+    )
+  }
 
   const receipts = new Map<string, TransactionReceiptLike>([
     [
@@ -458,6 +515,32 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
           txHash: matchingSponsoredTx,
           to: recipientAddress,
           amount: 600_000n,
+          memo: memoA,
+        }),
+      },
+    ],
+    [
+      matchingSponsoredStandardTx,
+      {
+        status: 'success',
+        logs: makeTransferLogs({
+          txHash: matchingSponsoredStandardTx,
+          to: recipientAddress,
+          amount: 600_000n,
+          memo: memoA,
+        }),
+      },
+    ],
+    [
+      // Decoy receipt keyed by keccak256 of the pre-cosign 0x78 envelope: must never be preferred
+      // over the co-signed transaction hash returned in Payment-Receipt.
+      sponsored.txHash,
+      {
+        status: 'success',
+        logs: makeTransferLogs({
+          txHash: sponsored.txHash,
+          to: recipientAddress,
+          amount: 900_000n,
           memo: memoA,
         }),
       },
@@ -617,13 +700,16 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     )
     const paid1 = run.events.filter((e) => e.type === 'call.paid')[0]
     check(
-      'receipt binding: attributes matching sponsored receipt on chain',
+      'receipt binding: attributes matching 0x78 sponsored receipt on chain with explorer link',
       first.status === 'paid' &&
         first.costUsd === 0.6 &&
         first.costIsQuote === false &&
         Array.isArray(paid1?.txHashes) &&
-        paid1.txHashes[0] === matchingSponsoredTx,
-      `costUsd=${first.costUsd}, costIsQuote=${first.costIsQuote}`,
+        paid1.txHashes[0] === matchingSponsoredTx &&
+        Array.isArray(paid1?.explorerUrls) &&
+        typeof paid1.explorerUrls[0] === 'string' &&
+        paid1.explorerUrls[0].includes(matchingSponsoredTx),
+      `costUsd=${first.costUsd}, costIsQuote=${first.costIsQuote}, tx=${String((paid1?.txHashes as string[])?.[0])}`,
     )
     const second = await fetcher(
       run,
@@ -639,6 +725,31 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
         Array.isArray(paid2?.txHashes) &&
         paid2.txHashes.length === 0,
       `costUsd=${second.costUsd}, costIsQuote=${second.costIsQuote}`,
+    )
+  }
+
+  // 3b) 0x76 awaiting-fee-payer envelope also attributes its matching on-chain receipt.
+  {
+    const run = newRun()
+    const { fetcher } = makeReceiptFetcher({
+      credential: sponsoredStandard.credential,
+      receiptRef: matchingSponsoredStandardTx,
+      feePayer: true,
+    })
+    const res = await fetcher(
+      run,
+      { step: 1, kind: 'http', reason: 'matching 0x76 sponsored receipt' },
+      'https://api.example/paid',
+    )
+    const paidEvent = run.events.find((e) => e.type === 'call.paid')
+    check(
+      'receipt binding: attributes matching 0x76 awaiting-fee-payer receipt on chain',
+      res.status === 'paid' &&
+        res.costUsd === 0.6 &&
+        res.costIsQuote === false &&
+        Array.isArray(paidEvent?.txHashes) &&
+        paidEvent.txHashes[0] === matchingSponsoredStandardTx,
+      `costUsd=${res.costUsd}, costIsQuote=${res.costIsQuote}`,
     )
   }
 
