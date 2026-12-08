@@ -122,6 +122,30 @@ export function charge(parameters: charge.Parameters = {}) {
     (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
   // Zone withdrawals still settling, by challenge, so a retry resumes waiting instead of paying again.
   const pendingZoneWithdrawals = new Map<string, PendingZoneWithdrawal>()
+  const isZonePayment = (
+    request: ChargeRequest,
+    chainId: number | undefined,
+    explicitMode: Methods.ChargeMode | undefined,
+  ) => {
+    const { amount, methodDetails } = request
+    const requiredMemo = (methodDetails as { memo?: string | undefined } | undefined)?.memo
+    const supportedModes = (
+      (methodDetails?.supportedModes as readonly Methods.ChargeMode[] | undefined) ?? [
+        'pull',
+        'push',
+      ]
+    ).filter((mode) => !(requiredMemo && mode === 'push'))
+    return (
+      BigInt(amount) > 0n &&
+      parameters.zone !== undefined &&
+      zoneId !== undefined &&
+      zoneParentChainId === chainId &&
+      supportedModes.includes('push') &&
+      (explicitMode === undefined || explicitMode === 'push') &&
+      Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
+      !methodDetails?.splits
+    )
+  }
 
   const method = Method.toClient(Methods.charge, {
     // Skip offers that violate client policy so an acceptable offer can be chosen.
@@ -197,19 +221,21 @@ export function charge(parameters: charge.Parameters = {}) {
       // Pay from a Zone balance when the challenge accepts the configured Zone.
       // Zone payments are push payments, so they follow the challenge's and client's modes.
       if (
-        BigInt(amount) > 0n &&
+        isZonePayment(request, chainId, explicitMode) &&
         parameters.zone &&
-        zoneId !== undefined &&
-        zoneParentChainId === chainId &&
-        supportedModes.includes('push') &&
-        (explicitMode === undefined || explicitMode === 'push') &&
-        Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
-        !methodDetails?.splits
+        zoneId !== undefined
       ) {
         const options = {
           // The withdrawal fee is paid on top of the amount, so both must fit the caps.
-          assertFee: (fee: bigint) =>
-            assertChallengePolicy(parameters, caps, request, chainId, fee),
+          assertFee: (fee: bigint) => {
+            assertChallengePolicy(parameters, caps, request, chainId, fee)
+            // Under global spending options, refuse any fee above what was checked and authorized.
+            if (spend && fee > (spend.fee ?? 0n))
+              throw new Errors.PaymentLimitExceededError({
+                limit: spend.limit,
+                reason: 'amount',
+              })
+          },
           challenge,
           clientId,
           client,
@@ -568,6 +594,30 @@ export function charge(parameters: charge.Parameters = {}) {
       // The client's spending options refuse what this policy refuses before any funder runs.
       assert: (challenge) =>
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest),
+      // Include the Zone withdrawal fee in global spending checks before authorizing or funding.
+      fee: async (challenge) => {
+        if (!parameters.zone || zoneId === undefined) return 0n
+        const request = challenge.request as ChargeRequest
+        const challengeChainId = request.methodDetails?.chainId
+        const resolvedChainId =
+          challengeChainId ??
+          parameters.expectedChainId ??
+          (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined)
+        let chainId = resolvedChainId
+        if (chainId === undefined) {
+          const client = await getClient({ chainId: undefined })
+          chainId = client.chain?.id
+        }
+        if (
+          !isZonePayment(request, chainId, parameters.mode) ||
+          !settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs)
+        )
+          return 0n
+        if (!parameters.zone.client.account) throw new Error('`zone.client` requires an account.')
+        const fee = await Actions.zone.getWithdrawalFee(parameters.zone.client)
+        assertChallengePolicy(parameters, caps, request, chainId, fee)
+        return fee
+      },
       // A withdrawal already sent for this challenge was counted when it started.
       resumes: (challenge) =>
         hasZoneWithdrawal(

@@ -134,10 +134,20 @@ export function from(config: Config): Spender {
               constraints: constraints(true),
             })
           const key = identity(challenge)
-          const requirement = resolve(challenge)
+          let requirement = resolve(challenge)
           if (maxPayment !== undefined) assertWithin(requirement, maxPayment)
           // Refuse what the method would refuse before anything is reserved or funded.
           hooks?.assert?.(challenge)
+          const fee = (await hooks?.fee?.(challenge)) ?? 0n
+          signal?.throwIfAborted()
+          if (fee < 0n)
+            throw new Error('Cannot check spending limits: payment fee must be non-negative.')
+          if (identity(challenge) !== key)
+            throw new Error('Cannot check spending limits: the challenge changed while checked.')
+          if (fee > 0n) {
+            requirement = withAdditionalAmount(requirement, fee)
+            if (maxPayment !== undefined) assertWithin(requirement, maxPayment)
+          }
           // Hooks get a frozen copy, so they cannot change what is signed.
           const context: Spend.Context = Object.freeze({
             challenge: snapshot(challenge),
@@ -162,14 +172,14 @@ export function from(config: Config): Spender {
           }
           return Object.freeze({
             settlement,
-            constraints: constraints(false),
+            constraints: constraints(false, fee),
           })
         }
       : undefined,
   }
 
-  function constraints(resume: boolean): SpendHooks.Constraints {
-    const value = Object.freeze({ limit, resume })
+  function constraints(resume: boolean, fee?: bigint | undefined): SpendHooks.Constraints {
+    const value = Object.freeze({ ...(fee !== undefined ? { fee } : {}), limit, resume })
     scopes.set(value, authorize)
     return value
   }
@@ -607,6 +617,13 @@ function requirementJson(this: Spend.Requirement) {
       splits: this.splits.map((split) => ({ ...split, amount: split.amount.toString() })),
     }),
   }
+}
+
+/** Returns a frozen copy of `requirement` with `extra` added to `amount`, keeping `toJSON`. */
+function withAdditionalAmount(requirement: Spend.Requirement, extra: bigint): Spend.Requirement {
+  const value = { ...requirement, amount: requirement.amount + extra }
+  Object.defineProperty(value, 'toJSON', { value: requirementJson })
+  return Object.freeze(value)
 }
 
 function x402Fields(challenge: Challenge.Challenge) {

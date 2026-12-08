@@ -9,6 +9,12 @@ export type Hooks = {
    */
   assert?: ((challenge: Challenge.Challenge) => void) | undefined
   /**
+   * Returns any extra atomic amount the method pays on top of the challenge's `amount` in the
+   * same asset (such as a Zone withdrawal fee), so `maxPayment`, `authorize` and `funders`
+   * cover the full debit.
+   */
+  fee?: ((challenge: Challenge.Challenge) => Promise<bigint | undefined>) | undefined
+  /**
    * Whether a credential for `challenge` resumes a payment the method already made, such as an
    * outstanding Zone withdrawal, which the spending options counted when it started.
    */
@@ -17,6 +23,8 @@ export type Hooks = {
 
 /** How the client's spending options constrain one credential the method creates. */
 export type Constraints = Readonly<{
+  /** Extra atomic amount (such as a Zone withdrawal fee) included in the spending checks. */
+  fee?: bigint | undefined
   /** The limit a refusal names: `maxPayment` when it is set, else `budget`. */
   limit: 'maxPayment' | 'budget'
   /**
