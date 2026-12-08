@@ -1,6 +1,7 @@
 import type * as Challenge from '../../Challenge.js'
 import type * as Credential from '../../Credential.js'
 import {
+  CredentialReplayedError,
   InvalidChallengeError,
   PaymentActionRequiredError,
   VerificationFailedError,
@@ -233,7 +234,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           })
 
       if (pi.replayed)
-        throw new VerificationFailedError({ reason: 'Payment has already been processed.' })
+        throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
 
       if (pi.status === 'requires_action') {
         throw new PaymentActionRequiredError({ reason: 'Stripe PaymentIntent requires action' })
