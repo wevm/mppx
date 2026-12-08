@@ -334,10 +334,11 @@ export function subscription<const parameters extends subscription.Parameters>(
         assertSubscriptionPayer(subscription, verified.source, {
           required: parameters.requireCredential,
         })
+        // Read the period before the signer check awaits the chain, so expiry can't land between them.
+        const periodIndex = getPeriodIndex(subscription)
         // Reuse settles nothing on chain, so the signer's current authorization is checked here.
         await assertSignerCanSign({ getClient, source: verified.source })
 
-        const periodIndex = getPeriodIndex(subscription)
         if (periodIndex > subscription.lastChargedPeriod) {
           const renew = resolveRenewalHandler({
             feePayer,
@@ -707,6 +708,7 @@ async function assertSignerCanSign(parameters: {
   let commitment: `0x${string}`
   try {
     const client = await getClient({ chainId: source.chainId })
+    ClientResolver.assertChainId(client, source.chainId)
     commitment = await Actions.accounts.getConfigCommitment(client, { account: source.address })
   } catch {
     throw new VerificationFailedError({ reason: 'keyAuthorization signer could not be checked' })
