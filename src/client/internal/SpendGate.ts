@@ -65,8 +65,8 @@ export type Prepared = Readonly<{
   applyFee(actualFee: bigint): void
   /** Creates per-attempt constraints so a failed attempt never shrinks a shared reservation. */
   forAttempt(initialFee: bigint): Attempt
-  /** Raises the reservation and funds any positive delta when a fee increases above `quotedFee`. */
-  upgrade(nextFee: bigint): Promise<void>
+  /** Raises the reservation when a fee increases above `quotedFee`. */
+  upgrade(nextFee: bigint, options?: { fund?: boolean | undefined }): Promise<void>
 }>
 
 /** Spending rules resolved from {@link Config}. */
@@ -230,16 +230,20 @@ export function from(config: Config): Spender {
             return resumedPrepared()
           }
           let quotedFee = fee
-          let fundedFee = fee
+          const fundedFee = fee
           const applyFee = (actualFee: bigint) => {
             if (!open || actualFee < 0n || actualFee > quotedFee) return
             adjust?.(baseAmount + actualFee)
           }
-          const upgrade = async (nextFee: bigint) => {
+          const upgrade = async (nextFee: bigint, options?: { fund?: boolean | undefined }) => {
             if (nextFee <= quotedFee) return
             signal?.throwIfAborted()
             const nextRequirement = withAdditionalAmount(baseRequirement, nextFee)
             if (maxPayment !== undefined) assertWithin(nextRequirement, maxPayment)
+            if (options?.fund !== false && nextFee > fundedFee && funders.length > 0)
+              throw new Error(
+                'Cannot check spending limits: payment fee increased after funders ran.',
+              )
             const previousFee = quotedFee
             let upgradedInPlace = false
             let reauthorized = false
@@ -258,21 +262,6 @@ export function from(config: Config): Spender {
                 open = true
                 reauthorized = true
               }
-            }
-            const delta = nextFee - fundedFee
-            if (delta > 0n && funders.length > 0) {
-              try {
-                for (const funder of funders) {
-                  signal?.throwIfAborted()
-                  await funder.fund(nextRequirement, context)
-                }
-                signal?.throwIfAborted()
-              } catch (error) {
-                if (upgradedInPlace) adjust?.(baseAmount + previousFee)
-                else if (reauthorized) settlement.release()
-                throw error
-              }
-              fundedFee = nextFee
             }
             if (identity(challenge) !== key) {
               if (upgradedInPlace) adjust?.(baseAmount + previousFee)
@@ -535,7 +524,7 @@ export function payment(
           signal?.throwIfAborted()
           if (replacementFee < 0n)
             throw new Error('Cannot check spending limits: payment fee must be non-negative.')
-          if (replacementFee > own.quotedFee) await own.upgrade(replacementFee)
+          if (replacementFee > own.quotedFee) await own.upgrade(replacementFee, { fund: false })
           own.applyFee(replacementFee)
           own.settlement.commit()
           return

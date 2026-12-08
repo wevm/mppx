@@ -1023,11 +1023,12 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
     } else pending.delete(key)
   }
   const { hash, senderTag } = settled
-  recordSettledZoneFee(
-    options.settledFees,
-    settledZoneFeeKey(options.chainId, zoneId, hash, senderTag),
-    withdrawal.fee,
-  )
+  if (withdrawal.feeVerified)
+    recordSettledZoneFee(
+      options.settledFees,
+      settledZoneFeeKey(options.chainId, zoneId, hash, senderTag),
+      withdrawal.fee,
+    )
 
   return Credential.serialize({
     challenge,
@@ -1150,6 +1151,7 @@ const zoneReceiptRecoveryTimeoutMs = 15_000
 type ZoneWithdrawal = {
   blockNumber: bigint
   fee: bigint
+  feeVerified: boolean
   sender: Address
   senderTags: readonly Hex.Hex[] | undefined
   transactionHash: Hex.Hex
@@ -1220,16 +1222,26 @@ async function requestZoneWithdrawal(
     state.sent = false
     throw new Error(`Zone withdrawal transaction ${receipt.transactionHash} reverted.`)
   }
-  const [requested] = parseEventLogs({
+  const requested = parseEventLogs({
     abi: Abis.zoneOutbox,
     eventName: 'WithdrawalRequested',
-    logs: receipt.logs,
-  })
+    logs: receipt.logs.filter(
+      (log) => log.address.toLowerCase() === Addresses.zoneOutbox.toLowerCase(),
+    ),
+  }).find(
+    (log) =>
+      log.args.sender.toLowerCase() === account.address.toLowerCase() &&
+      log.args.token.toLowerCase() === currency.toLowerCase() &&
+      log.args.to.toLowerCase() === recipient.toLowerCase() &&
+      log.args.amount === amount &&
+      log.args.memo.toLowerCase() === memo.toLowerCase(),
+  )
   const paidFee = requested?.args.fee ?? fee
   if (paidFee !== fee) spend?.setFee?.(paidFee)
   return {
     blockNumber: receipt.blockNumber,
     fee: paidFee,
+    feeVerified: requested !== undefined,
     sender: account.address,
     // A Zone RPC that redacts logs leaves the outbox's event out of the payer's receipt.
     senderTags: requested
