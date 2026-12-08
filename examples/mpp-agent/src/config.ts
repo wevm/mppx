@@ -14,11 +14,13 @@ const NETWORKS = {
   mainnet: {
     chain: tempo,
     token: usdce(tempo.id).address.toLowerCase() as `0x${string}`,
+    decimals: usdce(tempo.id).decimals,
     symbol: 'USDC.e',
   },
   testnet: {
     chain: tempoModerato,
     token: pathusd(tempoModerato.id).address.toLowerCase() as `0x${string}`,
+    decimals: pathusd(tempoModerato.id).decimals,
     symbol: 'pathUSD',
   },
 } as const
