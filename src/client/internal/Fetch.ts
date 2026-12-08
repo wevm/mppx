@@ -366,7 +366,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                 : nextInit,
             ),
           new Request(input, init),
-          context,
+          // A streamed body isn't held for a resend that answers a 402 with proof.
+          isStreamBody(init) ? { ...context, streamed: true } : context,
         )
       : { response: await baseFetch(input, init), headers: [] }
 
@@ -1415,6 +1416,11 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
     current = current[MPPX_FETCH_WRAPPER] as WrappedFetch
   }
   return current as typeof globalThis.fetch
+}
+
+/** Whether `init` sends a stream body, which can't be sent again without buffering it. */
+function isStreamBody(init: RequestInit | undefined): boolean {
+  return typeof ReadableStream !== 'undefined' && init?.body instanceof ReadableStream
 }
 
 function cloneRequestInput(input: RequestInfo | URL): RequestInfo | URL {

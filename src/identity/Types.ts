@@ -263,4 +263,18 @@ export type Prover = {
         context: RetryContext,
       ) => MaybePromise<HeadersInit | boolean | undefined>)
     | undefined
+  /**
+   * Inspects a 402 to an unpaid attempt and decides whether to resend it once, still unpaid, with
+   * proof that may let the server grant access without payment, such as an x402 `sign-in-with-x`
+   * signature. Return headers to resend with, or `undefined` to pay as usual.
+   *
+   * `context.request` is the request that got the 402, as sent. The headers are set before every
+   * in-scope prover proves the resend, and payment credential headers are ignored. They stay on
+   * that one resend: when the server still answers 402, the client pays that new 402 without them.
+   * Paid attempts never reach this hook, nor do requests whose body is a stream that can't be sent
+   * again without buffering it.
+   */
+  readonly paymentRequired?:
+    | ((response: Response, context: RetryContext) => MaybePromise<HeadersInit | undefined>)
+    | undefined
 }

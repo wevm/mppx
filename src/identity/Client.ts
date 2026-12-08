@@ -27,6 +27,11 @@ export type SendContext = {
    * attempt before a 402. They are set before the provers run, so the paid attempt carries them.
    */
   readonly headers?: ResendHeaders | undefined
+  /**
+   * The body is a stream that can't be sent again without holding all of it in memory. Provers'
+   * `paymentRequired` hooks are skipped for it, so the upload isn't buffered for a resend.
+   */
+  readonly streamed?: boolean | undefined
 }
 
 /** Sends HTTP attempts with every in-scope prover applied. */
@@ -229,20 +234,36 @@ export function from(provers: readonly Types.Prover[]): Client {
         payment: isPaid(request, context) ? 'paid' : 'unpaid',
       })
       const retriers = inScope(request.url).filter((prover) => prover.retry)
+      // Provers that may answer a 402 to an unpaid attempt with proof instead of payment.
+      const unlockers =
+        attempt.phase === 'sent' && !context.streamed
+          ? inScope(request.url).filter((prover) => prover.paymentRequired)
+          : []
       // A paid attempt may be resent only with the Payment credential for the transport's Challenge.
       const paidChallenge =
         attempt.phase === 'paid' ? resendableChallenge(request, context) : undefined
       // A paid attempt whose Challenge already expired can never be resent, so it is not cloned.
       const keepReadable =
-        retriers.length > 0 &&
-        (attempt.phase === 'sent' || (paidChallenge !== undefined && isUnexpired(paidChallenge)))
+        unlockers.length > 0 ||
+        (retriers.length > 0 &&
+          (attempt.phase === 'sent' || (paidChallenge !== undefined && isUnexpired(paidChallenge))))
       const carried = context.headers ?? []
       const result = (await sendOnce({ context, fetch, headers: carried, keepReadable, request }))!
       const { response } = result
       let resend: ResendHeaders | undefined
-      if (keepReadable && canResend(attempt, response, paidChallenge))
+      // A 402 resend's headers answer that one 402: the paid attempt after it doesn't carry them.
+      let unlock = false
+      if (unlockers.length > 0 && response.status === 402)
         try {
-          resend = await resendHeaders(retriers, response, result.request)
+          resend = await resendHeaders(unlockers, response, result.request, 'paymentRequired')
+          unlock = resend !== undefined
+        } catch (error) {
+          discard(request)
+          throw error
+        }
+      else if (keepReadable && canResend(attempt, response, paidChallenge))
+        try {
+          resend = await resendHeaders(retriers, response, result.request, 'retry')
         } catch (error) {
           // The server's 401 to a paid attempt was received and nothing was resent, so a failing
           // retry hook returns that 401 rather than leaving the payment's outcome unknown.
@@ -266,6 +287,8 @@ export function from(provers: readonly Types.Prover[]): Client {
         return { request: result.request, response: fallback!, headers: carried }
       }
       const headers = mergeHeaders(carried, attempt.headers)
+      // An unpaid resend after a retry may still get a 402 that a prover answers with proof.
+      const followUp = !unlock && unlockers.length > 0
       let started = false
       let resent: Awaited<ReturnType<typeof sendOnce>>
       try {
@@ -273,7 +296,7 @@ export function from(provers: readonly Types.Prover[]): Client {
           context,
           fetch,
           headers,
-          keepReadable: false,
+          keepReadable: followUp,
           // The Challenge may expire while provers refresh identity: a paid attempt is checked
           // again right before the resend, and an expired one returns the 401 instead.
           proceed() {
@@ -290,7 +313,36 @@ export function from(provers: readonly Types.Prover[]): Client {
       }
       transition(attempt, { type: 'response', resend: undefined })
       if (!resent) return rejected()
-      return { ...resent, headers }
+      if (followUp) {
+        let proof: ResendHeaders | undefined
+        try {
+          if (resent.response.status === 402)
+            proof = await resendHeaders(
+              unlockers,
+              resent.response,
+              resent.request,
+              'paymentRequired',
+            )
+        } catch (error) {
+          discard(request)
+          throw error
+        }
+        if (proof === undefined) {
+          discard(request)
+          return { ...resent, headers }
+        }
+        release([resent.response])
+        // The proof answers this one 402, so the retry's headers carry on without it.
+        const proved = (await sendOnce({
+          context,
+          fetch,
+          headers: mergeHeaders(headers, proof),
+          keepReadable: false,
+          request,
+        }))!
+        return { ...proved, headers }
+      }
+      return { ...resent, headers: unlock ? carried : headers }
     },
     async challenge(response, { challenge }, url) {
       const context: Types.PrepareContext = Object.freeze({
@@ -381,6 +433,7 @@ async function resendHeaders(
   provers: readonly Types.Prover[],
   response: Response,
   request: Request,
+  hook: 'retry' | 'paymentRequired',
 ): Promise<ResendHeaders | undefined> {
   const context: Types.RetryContext = Object.freeze({ request })
   const copies: Response[] = []
@@ -390,7 +443,7 @@ async function resendHeaders(
     for (const prover of provers) {
       const copy = response.clone()
       copies.push(copy)
-      const decision = await prover.retry!(copy, context)
+      const decision = await prover[hook]!(copy, context)
       if (decision === true) resend = true
       else if (typeof decision === 'object' && decision !== null) {
         resend = true

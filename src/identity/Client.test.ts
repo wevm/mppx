@@ -830,3 +830,95 @@ test('cuts off a paid 401 kept while its resend is proved', async () => {
   expect(response.headers.get('Mppx-Body-Truncated')).toBe('true')
   expect((await response.text()).length).toBe(64 * 1024)
 })
+
+test('paymentRequired resends an unpaid 402 once, and the paid attempt does not carry its headers', async () => {
+  const paymentRequired = vi.fn(() => ({ 'X-Proof': 'signed' }))
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, paymentRequired },
+  ])
+  const sent: Request[] = []
+  const fetch = vi.fn(async (request: Request) => {
+    sent.push(request)
+    return new Response(null, { status: 402 })
+  })
+  const { headers, response } = await client.send(
+    fetch as never,
+    new Request('https://merchant.example'),
+  )
+  expect(response.status).toBe(402)
+  expect(sent.map((request) => request.headers.get('X-Proof'))).toEqual([null, 'signed'])
+  expect(paymentRequired).toHaveBeenCalledTimes(1)
+  expect(headers).toEqual([])
+})
+
+test('paymentRequired never runs for a paid attempt or a non-402', async () => {
+  const paymentRequired = vi.fn(() => ({ 'X-Proof': 'signed' }))
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, paymentRequired },
+  ])
+  const fetch = vi.fn(async () => new Response(null, { status: 402 }))
+  await client.send(fetch as never, new Request('https://merchant.example'), {
+    challenge: { id: 'paid' } as never,
+  })
+  await client.send(
+    fetch as never,
+    new Request('https://merchant.example', { headers: { Authorization: 'Payment abc' } }),
+  )
+  fetch.mockResolvedValueOnce(new Response(null, { status: 403 }))
+  await client.send(fetch as never, new Request('https://merchant.example'))
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(paymentRequired).not.toHaveBeenCalled()
+})
+
+test('paymentRequired returning nothing leaves the 402 to payment', async () => {
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, paymentRequired: () => undefined },
+  ])
+  const fetch = vi.fn(async () => new Response(null, { status: 402 }))
+  const { response } = await client.send(fetch as never, new Request('https://merchant.example'))
+  expect(response.status).toBe(402)
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test('paymentRequired never runs for a streamed body, so the upload is not buffered', async () => {
+  const paymentRequired = vi.fn(() => ({ 'X-Proof': 'signed' }))
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, paymentRequired },
+  ])
+  const fetch = vi.fn(async () => new Response(null, { status: 402 }))
+  const request = new Request('https://merchant.example', {
+    body: new ReadableStream({ start: (controller) => controller.close() }),
+    duplex: 'half',
+    method: 'POST',
+  } as RequestInit)
+  const clone = vi.spyOn(request, 'clone')
+  const { response } = await client.send(fetch as never, request, { streamed: true })
+  expect(response.status).toBe(402)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(paymentRequired).not.toHaveBeenCalled()
+  expect(clone).not.toHaveBeenCalled()
+})
+
+test('paymentRequired answers a 402 that follows a retried 401', async () => {
+  const paymentRequired = vi.fn(() => ({ 'X-Proof': 'signed' }))
+  const client = Identity.Client.from([
+    { scope: '*', prove: (request) => request, retry: () => ({ 'X-Attest': 'fresh' }) },
+    { scope: '*', prove: (request) => request, paymentRequired },
+  ])
+  const statuses = [401, 402, 200]
+  const sent: Request[] = []
+  const fetch = vi.fn(async (request: Request) => {
+    sent.push(request)
+    return new Response(null, { status: statuses[sent.length - 1]! })
+  })
+  const { headers, response } = await client.send(
+    fetch as never,
+    new Request('https://merchant.example', { body: 'hello', method: 'POST' }),
+  )
+  expect(response.status).toBe(200)
+  expect(sent.map((request) => request.headers.get('X-Attest'))).toEqual([null, 'fresh', 'fresh'])
+  expect(sent.map((request) => request.headers.get('X-Proof'))).toEqual([null, null, 'signed'])
+  expect(await sent[2]!.text()).toBe('hello')
+  expect(paymentRequired).toHaveBeenCalledTimes(1)
+  expect(headers).toEqual([['x-attest', 'fresh']])
+})
