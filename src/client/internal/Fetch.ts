@@ -560,19 +560,21 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             const credentialContext = overrideContext ?? context
             if (!MethodChallenge.has(selected.method)) {
               // Spending limits, authorization and funding run before any signing work.
-              checkedCredential = spend.track((constraints) =>
-                // A Zone withdrawal still settling is resumed for this challenge, not paid again.
-                PendingSettlement.resume(
-                  () =>
-                    resolveCredential(
-                      selectedChallenge,
-                      selected.method,
-                      credentialContext,
-                      requestOrigin(paymentInput),
-                      constraints,
-                    ),
-                  { attempts: maxPaymentRetries, signal: resolveRequestSignal(input, init) },
-                ),
+              checkedCredential = spend.track(
+                (constraints) =>
+                  // A Zone withdrawal still settling is resumed for this challenge, not paid again.
+                  PendingSettlement.resume(
+                    () =>
+                      resolveCredential(
+                        selectedChallenge,
+                        selected.method,
+                        credentialContext,
+                        requestOrigin(paymentInput),
+                        constraints,
+                      ),
+                    { attempts: maxPaymentRetries, signal: resolveRequestSignal(input, init) },
+                  ),
+                credentialContext,
               )
               return checkedCredential
             }
@@ -593,18 +595,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                 }),
             }
             // Spending limits, authorization and funding run before any signing work.
-            const promise = spend.track((constraints) =>
-              attempt
-                .prepare()
-                .then(() =>
-                  resolveCredential(
-                    selectedChallenge,
-                    selected.method,
-                    credentialContext,
-                    attempt,
-                    constraints,
+            const promise = spend.track(
+              (constraints) =>
+                attempt
+                  .prepare()
+                  .then(() =>
+                    resolveCredential(
+                      selectedChallenge,
+                      selected.method,
+                      credentialContext,
+                      attempt,
+                      constraints,
+                    ),
                   ),
-                ),
+              credentialContext,
             )
             checkedCredential = promise
             preparedCredential = {

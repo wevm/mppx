@@ -402,17 +402,21 @@ export function create<
 
             let checkedCredential: Promise<string> | undefined
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
-              (overrideContext) =>
+              (overrideContext) => {
+                const credentialContext = overrideContext ?? context
                 // Spending limits, authorization and funding run before signing.
-                (checkedCredential = spend.track((constraints) =>
-                  createCredentialForMethod(
-                    selectedChallenge,
-                    selectedMethod,
-                    overrideContext ?? context,
-                    responseUrl?.origin,
-                    constraints,
-                  ),
-                )),
+                return (checkedCredential = spend.track(
+                  (constraints) =>
+                    createCredentialForMethod(
+                      selectedChallenge,
+                      selectedMethod,
+                      credentialContext,
+                      responseUrl?.origin,
+                      constraints,
+                    ),
+                  credentialContext,
+                ))
+              },
             )
             const eventCredential = await events.emit(
               'challenge.received',
@@ -548,7 +552,7 @@ export function create<
         preparedHttp.replayRequest.url,
       )
       // Method preparation can sign (such as opening a channel), so limits run first.
-      await spend?.prepare()
+      await spend?.prepare(context)
       try {
         if (MethodChallenge.has(paymentMethod))
           await MethodChallenge.handle(paymentMethod, {

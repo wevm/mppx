@@ -149,7 +149,7 @@ export function charge(parameters: charge.Parameters = {}) {
 
   const method = Method.toClient(Methods.charge, {
     // Skip offers that violate client policy so an acceptable offer can be chosen.
-    canHandleChallenge({ challenge }) {
+    canHandleChallenge({ challenge, context }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
         // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
@@ -159,10 +159,14 @@ export function charge(parameters: charge.Parameters = {}) {
         const { amount, methodDetails } = challenge.request as ChargeRequest
         const modes = methodDetails?.supportedModes as readonly string[] | undefined
         const challengeChainId = methodDetails?.chainId
+        const explicitMode =
+          (context !== undefined && typeof context === 'object' && context !== null
+            ? chargeContextSchema.safeParse(context).data?.mode
+            : undefined) ?? parameters.mode
         const paysFromZone =
           zoneId !== undefined &&
           (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
-          (parameters.mode === undefined || parameters.mode === 'push') &&
+          (explicitMode === undefined || explicitMode === 'push') &&
           Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
           !methodDetails?.splits
         if (
@@ -595,8 +599,11 @@ export function charge(parameters: charge.Parameters = {}) {
       assert: (challenge) =>
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest),
       // Include the Zone withdrawal fee in global spending checks before authorizing or funding.
-      fee: async (challenge) => {
+      fee: async (challenge, context) => {
         if (!parameters.zone || zoneId === undefined) return 0n
+        const explicitMode =
+          (context === undefined ? undefined : chargeContextSchema.parse(context).mode) ??
+          parameters.mode
         const request = challenge.request as ChargeRequest
         const challengeChainId = request.methodDetails?.chainId
         const resolvedChainId =
@@ -609,7 +616,7 @@ export function charge(parameters: charge.Parameters = {}) {
           chainId = client.chain?.id
         }
         if (
-          !isZonePayment(request, chainId, parameters.mode) ||
+          !isZonePayment(request, chainId, explicitMode) ||
           !settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs)
         )
           return 0n
@@ -619,13 +626,18 @@ export function charge(parameters: charge.Parameters = {}) {
         return fee
       },
       // A withdrawal already sent for this challenge was counted when it started.
-      resumes: (challenge) =>
-        hasZoneWithdrawal(
+      resumes: (challenge, context) => {
+        const explicitMode =
+          (context === undefined ? undefined : chargeContextSchema.parse(context).mode) ??
+          parameters.mode
+        if (explicitMode === 'pull') return false
+        return hasZoneWithdrawal(
           pendingZoneWithdrawals,
           challenge as ZoneCredentialOptions['challenge'],
           parameters.zone &&
             (parameters.zone.zoneId ?? Zone.idFromChainId(parameters.zone.client.chain?.id ?? 0)),
-        ),
+        )
+      },
     },
   )
 }

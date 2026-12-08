@@ -7,18 +7,20 @@ export type Hooks = {
    * Throws when the method's own policy refuses `challenge`, so authorization and funders never
    * run for an offer the method would not sign.
    */
-  assert?: ((challenge: Challenge.Challenge) => void) | undefined
+  assert?: ((challenge: Challenge.Challenge, context?: unknown) => void) | undefined
   /**
    * Returns any extra atomic amount the method pays on top of the challenge's `amount` in the
    * same asset (such as a Zone withdrawal fee), so `maxPayment`, `authorize` and `funders`
    * cover the full debit.
    */
-  fee?: ((challenge: Challenge.Challenge) => Promise<bigint | undefined>) | undefined
+  fee?:
+    | ((challenge: Challenge.Challenge, context?: unknown) => Promise<bigint | undefined>)
+    | undefined
   /**
    * Whether a credential for `challenge` resumes a payment the method already made, such as an
    * outstanding Zone withdrawal, which the spending options counted when it started.
    */
-  resumes?: ((challenge: Challenge.Challenge) => boolean) | undefined
+  resumes?: ((challenge: Challenge.Challenge, context?: unknown) => boolean) | undefined
 }
 
 /** How the client's spending options constrain one credential the method creates. */

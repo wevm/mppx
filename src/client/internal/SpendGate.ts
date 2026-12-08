@@ -68,7 +68,11 @@ export type Spender = {
   prepare:
     | ((
         challenge: Challenge.Challenge,
-        options?: { method?: Method.AnyClient | undefined; signal?: AbortSignal | undefined },
+        options?: {
+          context?: unknown
+          method?: Method.AnyClient | undefined
+          signal?: AbortSignal | undefined
+        },
       ) => Promise<Prepared>)
     | undefined
   /** The limit a refused credential names: `maxPayment` when it is set, else `budget`. */
@@ -117,7 +121,7 @@ export function from(config: Config): Spender {
       }
     },
     prepare: enabled
-      ? async (challenge, { method, signal } = {}) => {
+      ? async (challenge, { context: credentialContext, method, signal } = {}) => {
           // A canceled request starts no authorization or funding.
           signal?.throwIfAborted()
           // A limit bounds one payment. Sessions and subscriptions keep paying after this check,
@@ -127,8 +131,12 @@ export function from(config: Config): Spender {
           // An expired challenge cannot be paid, so nothing is authorized or funded for it.
           if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
           const hooks = method && SpendHooks.get(method)
+          const parsedContext =
+            method?.context && credentialContext !== undefined
+              ? method.context.parse(credentialContext)
+              : credentialContext
           // A payment the method already made was counted when it started: resume it as is.
-          if (hooks?.resumes?.(challenge))
+          if (hooks?.resumes?.(challenge, parsedContext))
             return Object.freeze({
               settlement: once(undefined),
               constraints: constraints(true),
@@ -137,8 +145,8 @@ export function from(config: Config): Spender {
           let requirement = resolve(challenge)
           if (maxPayment !== undefined) assertWithin(requirement, maxPayment)
           // Refuse what the method would refuse before anything is reserved or funded.
-          hooks?.assert?.(challenge)
-          const fee = (await hooks?.fee?.(challenge)) ?? 0n
+          hooks?.assert?.(challenge, parsedContext)
+          const fee = (await hooks?.fee?.(challenge, parsedContext)) ?? 0n
           signal?.throwIfAborted()
           if (fee < 0n)
             throw new Error('Cannot check spending limits: payment fee must be non-negative.')
@@ -272,7 +280,7 @@ export function track(
 /** One payment's spending checks while its credential is chosen. */
 export type Payment = {
   /** Runs the spending checks and funders, once. */
-  prepare(): Promise<Prepared | undefined>
+  prepare(context?: unknown): Promise<Prepared | undefined>
   /**
    * Prepares the payment, then tracks the credential mppx creates for it, as {@link track} does,
    * except that a failure keeps the reservation for a credential a handler returns instead.
@@ -280,6 +288,7 @@ export type Payment = {
    */
   track(
     create: (constraints: SpendHooks.Constraints | undefined) => Promise<string>,
+    context?: unknown,
   ): Promise<string>
   /**
    * Commits the payment for a credential mppx did not create. It reuses the prepared reservation,
@@ -318,12 +327,16 @@ export function payment(
   method?: Method.AnyClient | undefined,
 ): Payment {
   let prepared: Promise<Prepared | undefined> | undefined
+  let preparedContext: unknown
   // Whether mppx's own credential committed the reservation.
   let used = false
   // Settles when the credential mppx is creating does.
   let creating: Promise<void> | undefined
-  const prepare = () =>
-    (prepared ??= Promise.resolve(spender.prepare?.(challenge, { method, signal })))
+  const prepare = (context?: unknown) => {
+    if (prepared) return prepared
+    preparedContext = context
+    return (prepared = Promise.resolve(spender.prepare?.(challenge, { context, method, signal })))
+  }
   const commit = async () => {
     if (!spender.prepare) return
     // A canceled request sends nothing, so its reservation is released instead.
@@ -339,8 +352,20 @@ export function payment(
   }
   return {
     prepare,
-    async track(create) {
-      const own = await prepare()
+    async track(create, context) {
+      // A handler overriding context after prepareRequest ran can change the method's fee or
+      // resume state, so release the prior reservation and re-prepare with the effective context.
+      if (
+        prepared &&
+        !used &&
+        !Object.is(preparedContext, context) &&
+        method &&
+        (SpendHooks.get(method)?.fee || SpendHooks.get(method)?.resumes)
+      ) {
+        ;(await prepared.catch(() => undefined))?.settlement.release()
+        prepared = undefined
+      }
+      const own = await prepare(context)
       // The request may have been canceled since its payment was prepared: sign nothing.
       if (own && signal?.aborted) {
         own.settlement.release()
