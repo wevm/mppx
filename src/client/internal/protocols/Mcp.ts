@@ -38,12 +38,18 @@ export function adapterOwnsPayment(request?: RequestInit): boolean {
 
 /** Whether an MCP request already carries a Payment credential in its `_meta`. */
 export function hasCredential(request?: RequestInit): boolean {
-  if (typeof request?.body !== 'string') return false
+  return getCredential(request) !== undefined
+}
+
+/** Returns the Payment credential in an MCP request's `_meta`, when present. */
+export function getCredential(request?: RequestInit): unknown {
+  if (typeof request?.body !== 'string') return undefined
   try {
     const message = JSON.parse(request.body)
-    return message?.jsonrpc === '2.0' && message.params?._meta?.[Mcp.credentialMetaKey] != null
+    if (message?.jsonrpc !== '2.0') return undefined
+    return message.params?._meta?.[Mcp.credentialMetaKey] ?? undefined
   } catch {
-    return false
+    return undefined
   }
 }
 

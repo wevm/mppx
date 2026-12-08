@@ -1,4 +1,6 @@
 import type * as Challenge from '../../Challenge.js'
+import * as Constants from '../../Constants.js'
+import * as Credential from '../../Credential.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 
@@ -120,6 +122,57 @@ export function getBroadcastHash(method: Method.AnyClient, credential: string): 
   } catch {
     return undefined
   }
+}
+
+/**
+ * Extracts a previously broadcast payment from a caller-attached credential (serialized header
+ * value or decoded MCP credential object), checking installed methods' broadcast-hash extractors
+ * and built-in Tempo push/Zone credential payloads.
+ */
+export function getAttachedBroadcastPayment(
+  methods: readonly Method.AnyClient[],
+  value: unknown,
+): { challenge: Challenge.Challenge; credential: string; transactionHash: string } | undefined {
+  let raw: string
+  let parsed: Credential.Credential
+  if (typeof value === 'string') {
+    raw = value
+    try {
+      parsed = Credential.deserialize(raw)
+    } catch {
+      return undefined
+    }
+  } else if (value && typeof value === 'object') {
+    try {
+      raw = Credential.serialize(value as Credential.Credential)
+      parsed = Credential.deserialize(raw)
+    } catch {
+      return undefined
+    }
+  } else return undefined
+
+  for (const method of methods) {
+    if (method.name !== parsed.challenge.method || method.intent !== parsed.challenge.intent)
+      continue
+    const transactionHash = getBroadcastHash(method, raw)
+    if (transactionHash) return { challenge: parsed.challenge, credential: raw, transactionHash }
+  }
+
+  // Recognize Tempo push (`hash`) and Zone (`zone`) credentials even when the client handles
+  // the replacement challenge with another installed method.
+  if (
+    parsed.challenge.method === Constants.Methods.tempo &&
+    parsed.challenge.intent === Constants.Intents.charge
+  ) {
+    const payload = parsed.payload as { hash?: unknown; type?: unknown } | undefined
+    if (
+      (payload?.type === 'hash' || payload?.type === 'zone') &&
+      typeof payload.hash === 'string' &&
+      payload.hash.length > 0
+    )
+      return { challenge: parsed.challenge, credential: raw, transactionHash: payload.hash }
+  }
+  return undefined
 }
 
 /** Associates an explicitly verified HTTP origin with credential creation. */

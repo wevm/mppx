@@ -440,8 +440,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let preparedCredential: PreparedCredential | undefined
     // Set when the paid request throws after the credential was sent.
     let outcomeUnknown: PaymentOutcomeUnknownError | undefined
-    // Set when a 402 answers a push payment the client already broadcast.
-    let pushedPayment: PaymentOutcomeUnknownError | undefined
+    // Set when a 402 answers a push payment the client or caller already broadcast.
+    let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
+      methods,
+      callerHeaders,
+      transportRequest as RequestInit | undefined,
+    )
 
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
@@ -1689,4 +1693,28 @@ async function isInvalidChallengeResponse(
 function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
   return /(^|,)\s*Payment\s+\S/i.test(headers.get(Constants.Headers.authorization) ?? '')
+}
+
+/**
+ * Returns a `PaymentOutcomeUnknownError` when the initial request already carried a broadcast
+ * credential (in `Payment-Authorization`, `Authorization`, or MCP `_meta`) whose funds moved
+ * before the server answered, so the client reconciles instead of paying again.
+ */
+function getInitialBroadcastPayment(
+  methods: readonly Method.AnyClient[],
+  headers: Headers,
+  request: RequestInit | undefined,
+): PaymentOutcomeUnknownError | undefined {
+  const candidates: unknown[] = []
+  for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization]) {
+    const value = headers.get(field)
+    if (value) candidates.push(...Credential.paymentSchemes(value))
+  }
+  const mcpCredential = Mcp_protocol.getCredential(request)
+  if (mcpCredential !== undefined) candidates.push(mcpCredential)
+  for (const candidate of candidates) {
+    const broadcast = MethodResponse.getAttachedBroadcastPayment(methods, candidate)
+    if (broadcast) return new PaymentOutcomeUnknownError(broadcast)
+  }
+  return undefined
 }

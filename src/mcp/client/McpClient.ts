@@ -347,16 +347,27 @@ function createPaymentAwareCallTool<methods extends Methods>(
 
   return async (params, call) => {
     // A credential the caller attached to the first call gets the same no-repay rule.
-    const credentialSent = params._meta?.[core_Mcp.credentialMetaKey] != null
+    const attachedCredential = params._meta?.[core_Mcp.credentialMetaKey]
+    const credentialSent = attachedCredential != null
+    const attachedBroadcast = (cause: unknown) => {
+      if (!credentialSent) return undefined
+      const broadcast = MethodResponse.getAttachedBroadcastPayment(methods, attachedCredential)
+      return broadcast ? new PaymentOutcomeUnknownError({ ...broadcast, cause }) : undefined
+    }
     try {
       const result = await callTool(params, call.resultSchema, call.requestOptions)
       const paymentRequired = getPaymentRequiredMeta(result)
-      if (paymentRequired && !(credentialSent && isInvalidChallenge(paymentRequired)))
+      if (paymentRequired && !(credentialSent && isInvalidChallenge(paymentRequired))) {
+        const pushed = attachedBroadcast(undefined)
+        if (pushed) throw pushed
         return retryWithPayment(params, call, paymentRequired, result)
+      }
       return withReceipt(result)
     } catch (error) {
       if (!isPaymentRequiredError(error)) throw error
       if (credentialSent && isInvalidChallenge(error.data)) throw error
+      const pushed = attachedBroadcast(error)
+      if (pushed) throw pushed
       return retryWithPayment(params, call, error.data, error)
     }
   }

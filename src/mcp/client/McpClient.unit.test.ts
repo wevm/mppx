@@ -622,6 +622,51 @@ describe('MCP client replayed credentials', () => {
     expect(calls).toHaveLength(1)
   })
 
+  test.each(['error', 'result'] as const)(
+    'throws PaymentOutcomeUnknownError instead of paying again when a caller-attached broadcast credential gets a plain payment-required %s',
+    async (mode) => {
+      const priorChallenge = Challenge.from({
+        id: 'prior-mcp-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'api.example.com',
+        request: { amount: '1000', currency: '0x0000000000000000000000000000000000000001' },
+      })
+      const attached = Credential.from({
+        challenge: priorChallenge,
+        payload: { hash: '0xmcp-broadcast', type: 'hash' },
+      })
+      const plainPaymentRequired = {
+        challenges: [challenge],
+        httpStatus: 402,
+      }
+      const { calls, createCredential, mcp } = setup(() => {
+        if (mode === 'error')
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', plainPaymentRequired)
+        return {
+          _meta: { [core_Mcp.paymentRequiredMetaKey]: plainPaymentRequired },
+          content: [{ type: 'text', text: 'payment required' }],
+          isError: true,
+        }
+      })
+
+      const error = await mcp
+        .callTool({
+          name: 'paid_tool',
+          _meta: { [core_Mcp.credentialMetaKey]: attached },
+        })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'prior-mcp-push' },
+        transactionHash: '0xmcp-broadcast',
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(calls).toHaveLength(1)
+    },
+  )
+
   test('still pays a fresh Challenge after another verification failure', async () => {
     const { calls, createCredential, mcp } = setup((call) => {
       if (call === 1)

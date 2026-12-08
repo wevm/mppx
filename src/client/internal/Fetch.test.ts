@@ -2869,6 +2869,95 @@ describe('Fetch.from: 402 retry path', () => {
     },
   )
 
+  test.each([
+    { name: 'Authorization header (hash)', header: 'Authorization', type: 'hash' as const },
+    {
+      name: 'Payment-Authorization header (hash)',
+      header: 'Payment-Authorization',
+      type: 'hash' as const,
+    },
+    { name: 'Authorization header (zone)', header: 'Authorization', type: 'zone' as const },
+  ])(
+    'throws PaymentOutcomeUnknownError instead of paying again when a caller-attached broadcast credential gets a plain 402 ($name)',
+    async ({ header, type }) => {
+      const createCredential = vi.fn(async () => 'second-credential')
+      const priorChallenge = Challenge.from({
+        id: 'prior-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      })
+      const attachedCredential = Credential.serialize({
+        challenge: priorChallenge,
+        payload:
+          type === 'zone'
+            ? { hash: '0xpreviously-broadcast', senderTag: '0x01', type: 'zone', zoneId: 3 }
+            : { hash: '0xpreviously-broadcast', type: 'hash' },
+      })
+      const method = MethodResponse.registerBroadcastHash(
+        { ...noopMethod, createCredential, intent: 'charge', name: 'tempo' },
+        (credential) => {
+          const { payload } = Credential.deserialize<{ hash?: string; type?: string }>(credential)
+          return payload.type === 'hash' || payload.type === 'zone' ? payload.hash : undefined
+        },
+      )
+      const mockFetch = vi.fn(async () =>
+        make402({ id: 'replacement', intent: 'charge', method: 'tempo' }),
+      )
+      const fetch = Fetch.from({
+        fetch: mockFetch as typeof globalThis.fetch,
+        methods: [method],
+      })
+
+      const error = await fetch('https://example.com/api', {
+        headers: { [header]: attachedCredential },
+      }).catch((e) => e)
+
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'prior-push' },
+        credential: attachedCredential,
+        transactionHash: '0xpreviously-broadcast',
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('throws PaymentOutcomeUnknownError for a caller-attached Tempo broadcast credential even when the server offers another method', async () => {
+    const createCredential = vi.fn(async () => 'second-credential')
+    const priorChallenge = Challenge.from({
+      id: 'prior-tempo-push',
+      intent: 'charge',
+      method: 'tempo',
+      realm: 'example.com',
+      request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+    })
+    const attachedCredential = Credential.serialize({
+      challenge: priorChallenge,
+      payload: { hash: '0xtempo-broadcast', type: 'hash' },
+    })
+    const mockFetch = vi.fn(async () => make402({ id: 'fresh-other' }))
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+
+    const error = await fetch('https://example.com/api', {
+      headers: { Authorization: attachedCredential },
+    }).catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'prior-tempo-push' },
+      credential: attachedCredential,
+      transactionHash: '0xtempo-broadcast',
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
+
   test('pays when an unrelated Authorization scheme gets a 402', async () => {
     const createCredential = vi.fn(async () => 'credential')
     let requests = 0
