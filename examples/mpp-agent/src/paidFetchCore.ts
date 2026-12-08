@@ -1,6 +1,16 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { Credential, Receipt } from 'mppx'
 import { TxEnvelopeTempo } from 'ox/tempo'
-import { decodeFunctionData, keccak256, pad, parseAbi, type Address, type Hex } from 'viem'
+import {
+  decodeFunctionData,
+  keccak256,
+  maxUint256,
+  pad,
+  parseAbi,
+  type Address,
+  type Hex,
+} from 'viem'
 
 import { config } from './config.ts'
 import { emit, truncate, type Events, type Run, type Status } from './events.ts'
@@ -79,6 +89,8 @@ export type PaidFetchDeps = {
     allowanceExpiresAt?: string
   }>
   BlockedError: new (message?: string) => Error
+  /** True when getMppx() routes requests through createGuardedFetch so dispatch is tracked. */
+  tracksDispatch?: boolean
   blockedHost?: (hostname: string) => Promise<string | null>
   fetchFn?: typeof fetch
   token?: string
@@ -97,12 +109,60 @@ const TIP20_TRANSFER_ABI = parseAbi([
 ])
 const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve())
 
+/** Maximum decimal digits in an unsigned 256-bit integer (2^256 - 1). */
+const MAX_ATOMIC_AMOUNT_DIGITS = 78
+
+type PayDispatchState = {
+  signal: AbortSignal
+  observed: boolean
+  dispatched: boolean
+}
+
+const payDispatchStorage = new AsyncLocalStorage<PayDispatchState>()
+
 /**
- * Parse a challenge's base-10 non-negative integer atomic amount, or return null if malformed.
+ * Wrap `fetch` with the host blocklist and pre-dispatch abort checks, tracking whether an
+ * active `payment.pay()` call actually handed a non-aborted request to `fetch`.
+ */
+export function createGuardedFetch(deps: {
+  BlockedError: new (message?: string) => Error
+  blockedHost?: (hostname: string) => Promise<string | null>
+  fetchFn?: typeof fetch
+}): typeof fetch {
+  const checkHost = deps.blockedHost ?? defaultBlockedHost
+  const rawFetch = deps.fetchFn ?? fetch
+  return async function guardedFetch(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const state = payDispatchStorage.getStore()
+    if (state) state.observed = true
+    const url = new URL(input instanceof Request ? input.url : input)
+    const reason = await checkHost(url.hostname)
+    if (reason) throw new deps.BlockedError(reason)
+    if (input instanceof Request) input.signal?.throwIfAborted()
+    init?.signal?.throwIfAborted()
+    state?.signal.throwIfAborted()
+    if (state) state.dispatched = true
+    return rawFetch(input, init)
+  }
+}
+
+/**
+ * Parse a challenge's base-10 non-negative integer atomic amount within uint256 range,
+ * or return null if malformed or oversized. Bounds length before calling BigInt.
  */
 export function parseAtomicAmount(raw: unknown): bigint | null {
-  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
-  return BigInt(raw)
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_ATOMIC_AMOUNT_DIGITS ||
+    !/^\d+$/.test(raw)
+  )
+    return null
+  const value = BigInt(raw)
+  if (value > maxUint256) return null
+  return value
 }
 
 /**
@@ -465,16 +525,25 @@ export function createPaidFetch(deps: PaidFetchDeps) {
         })
 
       await deps.ensureActive() // register the access key on chain first (once); fee-sponsored payments need it
+      signal.throwIfAborted()
       // Create and inspect the credential before dispatching it so any lost response after dispatch still counts.
       const credential = await payment.createCredential()
       const binding = parseCredential(credential, atomicAmount!)
       if (binding.kind === 'push') sent = true
+      signal.throwIfAborted()
+      const dispatchState: PayDispatchState = { signal, observed: false, dispatched: false }
       let paid: Response
       try {
-        paid = await payment.pay()
+        paid = await payDispatchStorage.run(dispatchState, () => payment.pay())
         if (binding.kind !== 'proof') sent = true
       } catch (err) {
-        if (binding.kind === 'pull' && !(err instanceof deps.BlockedError)) sent = true
+        if (binding.kind === 'pull') {
+          if (dispatchState.observed || deps.tracksDispatch) {
+            if (dispatchState.dispatched) sent = true
+          } else if (!(err instanceof deps.BlockedError)) {
+            sent = true
+          }
+        }
         throw err
       }
       const res = await followResult(paid, method, signal)

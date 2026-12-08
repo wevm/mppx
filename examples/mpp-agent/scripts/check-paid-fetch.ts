@@ -3,12 +3,23 @@ import { rmSync } from 'node:fs'
 
 import { Credential, Receipt } from 'mppx'
 import { TxEnvelopeTempo } from 'ox/tempo'
-import { encodeFunctionData, keccak256, pad, parseAbi, toHex, type Address, type Hex } from 'viem'
+import {
+  encodeFunctionData,
+  keccak256,
+  maxUint256,
+  pad,
+  parseAbi,
+  toHex,
+  type Address,
+  type Hex,
+} from 'viem'
 
 import { config } from '../src/config.ts'
 import { createRun, runs } from '../src/events.ts'
 import {
+  createGuardedFetch,
   createPaidFetch,
+  parseAtomicAmount,
   parseCredential,
   type PreparedRequestLike,
   type ReceiptLog,
@@ -188,8 +199,34 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     `status=${res.status}, quotedUsd=${String(challengeEvent?.quotedUsd)}, payCalls=${payCalls}`,
   )
 
-  // Malformed amount strings must be denied before signing.
-  for (const badAmount of ['NaN', '-100', '1.5', '', '0x10']) {
+  // Oversized amount strings must be rejected immediately before BigInt conversion.
+  {
+    const huge = '9'.repeat(10_000)
+    const started = performance.now()
+    const hugeParsed = parseAtomicAmount(huge)
+    const elapsedMs = performance.now() - started
+    check(
+      'parseAtomicAmount: rejects 10,000-digit string immediately',
+      hugeParsed === null && elapsedMs < 50,
+      `result=${String(hugeParsed)}, elapsedMs=${elapsedMs.toFixed(2)}`,
+    )
+    check(
+      'parseAtomicAmount: rejects 79-digit string (> uint256 max length)',
+      parseAtomicAmount('1' + '0'.repeat(78)) === null,
+    )
+    check('parseAtomicAmount: rejects 79 leading zeros', parseAtomicAmount('0'.repeat(79)) === null)
+    check(
+      'parseAtomicAmount: rejects 78-digit string above uint256 max',
+      parseAtomicAmount('9'.repeat(78)) === null,
+    )
+    check(
+      'parseAtomicAmount: accepts exact uint256 max (78 digits)',
+      parseAtomicAmount(maxUint256.toString()) === maxUint256,
+    )
+  }
+
+  // Malformed and oversized amount strings must be denied before signing.
+  for (const badAmount of ['NaN', '-100', '1.5', '', '0x10', '9'.repeat(10_000)]) {
     const badRun = newRun()
     const badFetch = makeFetcher({
       amount: badAmount,
@@ -202,8 +239,10 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
       { step: 1, kind: 'http', reason: 'bad amount' },
       'https://api.example/resource',
     )
+    const label =
+      badAmount.length > 32 ? `${badAmount.slice(0, 12)}…(${badAmount.length} chars)` : badAmount
     check(
-      `decimals: rejects malformed amount "${badAmount}" before signing`,
+      `decimals: rejects malformed amount "${label}" before signing`,
       badRes.status === 'blocked' && payCalls === 0 && credCalls === 0,
       `status=${badRes.status}, reason=${badRes.reason}`,
     )
@@ -385,6 +424,351 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     preDispatchRes.status === 'blocked' && preDispatchRun.spent.totalUsd === 0,
     `status=${preDispatchRes.status}, spent=${preDispatchRun.spent.totalUsd}`,
   )
+
+  // Caller signal aborting during createCredential() must skip pay() and not debit the run budget.
+  {
+    let abortedPayCalls = 0
+    const controller = new AbortController()
+    const abortBeforePayFetcher = createPaidFetch({
+      getMppx: () => ({
+        prepareRequest: async (url): Promise<PreparedRequestLike> => ({
+          request: { url },
+          response: new Response(null, { status: 402 }),
+          payment: {
+            challenge: {
+              id: 'chal-abort-before-pay',
+              realm: 'api.example',
+              request: {
+                amount: '600000',
+                currency: config.token,
+                recipient: recipientAddress,
+                methodDetails: { chainId: config.chain.id, feePayer: true },
+              },
+            },
+            createCredential: async () => {
+              controller.abort(new DOMException('caller aborted', 'AbortError'))
+              return cred
+            },
+            pay: async () => {
+              abortedPayCalls++
+              return new Response('ok', { status: 200 })
+            },
+          },
+        }),
+      }),
+      walletAddress,
+      getTransactionReceipt: async () => {
+        throw new Error('not found')
+      },
+      ensureActive: async () => {},
+      allowance: async () => ({ remainingUsd: 100 }),
+      walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+      BlockedError: TestBlockedError,
+      tracksDispatch: true,
+      blockedHost: async () => null,
+      receiptRetryAttempts: 1,
+      receiptRetryDelayMs: 0,
+    })
+    const abortRun = newRun({ totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perCallUsd: 0.6 })
+    const abortRes = await abortBeforePayFetcher(
+      abortRun,
+      { step: 1, kind: 'http', reason: 'abort before pay' },
+      'https://api.example/paid',
+      { signal: controller.signal },
+    )
+    check(
+      'pull abort: signal firing before pay() does not debit budget or increment payments',
+      abortRes.status === 'failed' &&
+        abortedPayCalls === 0 &&
+        abortRun.spent.totalUsd === 0 &&
+        abortRun.spent.payments === 0,
+      `status=${abortRes.status}, payCalls=${abortedPayCalls}, spent=${abortRun.spent.totalUsd}, payments=${abortRun.spent.payments}`,
+    )
+  }
+
+  // Signal aborting inside guardedFetch before fetch() is invoked must not debit the run budget.
+  {
+    let rawFetchCalls = 0
+    const controller = new AbortController()
+    const guarded = createGuardedFetch({
+      BlockedError: TestBlockedError,
+      blockedHost: async () => {
+        controller.abort(new DOMException('aborted during host check', 'AbortError'))
+        return null
+      },
+      fetchFn: async () => {
+        rawFetchCalls++
+        return new Response('ok', { status: 200 })
+      },
+    })
+    const fetcherPreFetchAbort = createPaidFetch({
+      getMppx: () => ({
+        prepareRequest: async (url, init): Promise<PreparedRequestLike> => ({
+          request: { url },
+          response: new Response(null, { status: 402 }),
+          payment: {
+            challenge: {
+              id: 'chal-abort-in-guarded-fetch',
+              realm: 'api.example',
+              request: {
+                amount: '600000',
+                currency: config.token,
+                recipient: recipientAddress,
+                methodDetails: { chainId: config.chain.id, feePayer: true },
+              },
+            },
+            createCredential: async () => cred,
+            pay: async () => guarded(new Request(url, { signal: init.signal })),
+          },
+        }),
+      }),
+      walletAddress,
+      getTransactionReceipt: async () => {
+        throw new Error('not found')
+      },
+      ensureActive: async () => {},
+      allowance: async () => ({ remainingUsd: 100 }),
+      walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+      BlockedError: TestBlockedError,
+      tracksDispatch: true,
+      blockedHost: async () => null,
+      receiptRetryAttempts: 1,
+      receiptRetryDelayMs: 0,
+    })
+    const runPreFetch = newRun({ totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perCallUsd: 0.6 })
+    const resPreFetch = await fetcherPreFetchAbort(
+      runPreFetch,
+      { step: 1, kind: 'http', reason: 'abort before fetch dispatch' },
+      'https://api.example/paid',
+      { signal: controller.signal },
+    )
+    check(
+      'pull abort: signal firing in guardedFetch before fetch() does not debit budget or increment payments',
+      resPreFetch.status === 'failed' &&
+        rawFetchCalls === 0 &&
+        runPreFetch.spent.totalUsd === 0 &&
+        runPreFetch.spent.payments === 0,
+      `status=${resPreFetch.status}, fetchCalls=${rawFetchCalls}, spent=${runPreFetch.spent.totalUsd}, payments=${runPreFetch.spent.payments}`,
+    )
+  }
+
+  // Call deadline firing before paid retry reaches fetch() must not debit the run budget.
+  {
+    let rawFetchCalls = 0
+    const prevTimeout = config.callTimeoutMs
+    config.callTimeoutMs = 20
+    try {
+      const guarded = createGuardedFetch({
+        BlockedError: TestBlockedError,
+        blockedHost: async () => {
+          await new Promise((r) => setTimeout(r, 40))
+          return null
+        },
+        fetchFn: async () => {
+          rawFetchCalls++
+          return new Response('ok', { status: 200 })
+        },
+      })
+      const deadlineFetcher = createPaidFetch({
+        getMppx: () => ({
+          prepareRequest: async (url, init): Promise<PreparedRequestLike> => ({
+            request: { url },
+            response: new Response(null, { status: 402 }),
+            payment: {
+              challenge: {
+                id: 'chal-deadline-before-fetch',
+                realm: 'api.example',
+                request: {
+                  amount: '600000',
+                  currency: config.token,
+                  recipient: recipientAddress,
+                  methodDetails: { chainId: config.chain.id, feePayer: true },
+                },
+              },
+              createCredential: async () => cred,
+              pay: async () => guarded(new Request(url, { signal: init.signal })),
+            },
+          }),
+        }),
+        walletAddress,
+        getTransactionReceipt: async () => {
+          throw new Error('not found')
+        },
+        ensureActive: async () => {},
+        allowance: async () => ({ remainingUsd: 100 }),
+        walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+        BlockedError: TestBlockedError,
+        tracksDispatch: true,
+        blockedHost: async () => null,
+        receiptRetryAttempts: 1,
+        receiptRetryDelayMs: 0,
+      })
+      const deadlineRun = newRun({
+        totalUsd: 1.0,
+        inferenceUsd: 0.5,
+        toolsUsd: 1.0,
+        perCallUsd: 0.6,
+      })
+      const deadlineRes = await deadlineFetcher(
+        deadlineRun,
+        { step: 1, kind: 'http', reason: 'deadline before fetch dispatch' },
+        'https://api.example/paid',
+      )
+      check(
+        'pull abort: call deadline expiring before fetch() does not debit budget or increment payments',
+        deadlineRes.status === 'failed' &&
+          rawFetchCalls === 0 &&
+          deadlineRun.spent.totalUsd === 0 &&
+          deadlineRun.spent.payments === 0,
+        `status=${deadlineRes.status}, fetchCalls=${rawFetchCalls}, spent=${deadlineRun.spent.totalUsd}, payments=${deadlineRun.spent.payments}`,
+      )
+    } finally {
+      config.callTimeoutMs = prevTimeout
+    }
+  }
+
+  // Pull payment that actually reaches fetch() and fails mid-flight (abort or network error) must still count.
+  for (const mode of ['mid-flight abort', 'mid-flight network error'] as const) {
+    let rawFetchCalls = 0
+    const controller = new AbortController()
+    const guarded = createGuardedFetch({
+      BlockedError: TestBlockedError,
+      blockedHost: async () => null,
+      fetchFn: async () => {
+        rawFetchCalls++
+        if (mode === 'mid-flight abort') {
+          controller.abort(new DOMException('timed out waiting for settlement', 'AbortError'))
+          throw controller.signal.reason
+        }
+        throw new TypeError('fetch failed: socket hang up')
+      },
+    })
+    const midFlightFetcher = createPaidFetch({
+      getMppx: () => ({
+        prepareRequest: async (url, init): Promise<PreparedRequestLike> => ({
+          request: { url },
+          response: new Response(null, { status: 402 }),
+          payment: {
+            challenge: {
+              id: `chal-${mode}`,
+              realm: 'api.example',
+              request: {
+                amount: '600000',
+                currency: config.token,
+                recipient: recipientAddress,
+                methodDetails: { chainId: config.chain.id, feePayer: true },
+              },
+            },
+            createCredential: async () => cred,
+            pay: async () => guarded(new Request(url, { signal: init.signal })),
+          },
+        }),
+      }),
+      walletAddress,
+      getTransactionReceipt: async () => {
+        throw new Error('not found')
+      },
+      ensureActive: async () => {},
+      allowance: async () => ({ remainingUsd: 100 }),
+      walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+      BlockedError: TestBlockedError,
+      tracksDispatch: true,
+      blockedHost: async () => null,
+      receiptRetryAttempts: 1,
+      receiptRetryDelayMs: 0,
+    })
+    const midRun = newRun({ totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perCallUsd: 0.6 })
+    const midRes = await midFlightFetcher(
+      midRun,
+      { step: 1, kind: 'http', reason: mode },
+      'https://api.example/paid',
+      { signal: controller.signal },
+    )
+    check(
+      `pull dispatch: ${mode} after reaching fetch() still counts quoted spend`,
+      midRes.status === 'paid_failed' &&
+        rawFetchCalls === 1 &&
+        midRes.costUsd === 0.6 &&
+        Math.abs(midRun.spent.totalUsd - 0.6) < 1e-9 &&
+        midRun.spent.payments === 1,
+      `status=${midRes.status}, fetchCalls=${rawFetchCalls}, spent=${midRun.spent.totalUsd}, payments=${midRun.spent.payments}`,
+    )
+  }
+
+  // Push payment already broadcast in createCredential() must still count even if aborted before pay().
+  {
+    const controller = new AbortController()
+    const pushCred = Credential.serialize({
+      challenge: {
+        id: 'chal-push-abort',
+        realm: 'api.example',
+        method: 'tempo',
+        intent: 'charge',
+        request: {
+          amount: '600000',
+          currency: config.token,
+          recipient: recipientAddress,
+          methodDetails: { chainId: config.chain.id, feePayer: false },
+        },
+      },
+      payload: {
+        type: 'hash',
+        hash: ('0x' + 'ab'.repeat(32)) as Hex,
+      },
+    })
+    const pushAbortFetcher = createPaidFetch({
+      getMppx: () => ({
+        prepareRequest: async (url): Promise<PreparedRequestLike> => ({
+          request: { url },
+          response: new Response(null, { status: 402 }),
+          payment: {
+            challenge: {
+              id: 'chal-push-abort',
+              realm: 'api.example',
+              request: {
+                amount: '600000',
+                currency: config.token,
+                recipient: recipientAddress,
+                methodDetails: { chainId: config.chain.id, feePayer: false },
+              },
+            },
+            createCredential: async () => {
+              controller.abort(new DOMException('aborted after broadcast', 'AbortError'))
+              return pushCred
+            },
+            pay: async () => new Response('ok', { status: 200 }),
+          },
+        }),
+      }),
+      walletAddress,
+      getTransactionReceipt: async () => {
+        throw new Error('not found')
+      },
+      ensureActive: async () => {},
+      allowance: async () => ({ remainingUsd: 100 }),
+      walletSnapshot: async () => ({ balanceUsd: 100, allowanceUsd: 100 }),
+      BlockedError: TestBlockedError,
+      tracksDispatch: true,
+      blockedHost: async () => null,
+      receiptRetryAttempts: 1,
+      receiptRetryDelayMs: 0,
+    })
+    const pushRun = newRun({ totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perCallUsd: 0.6 })
+    const pushRes = await pushAbortFetcher(
+      pushRun,
+      { step: 1, kind: 'http', reason: 'push abort after broadcast' },
+      'https://api.example/paid',
+      { signal: controller.signal },
+    )
+    check(
+      'push abort: broadcast tx still counts quoted spend when signal fires before pay()',
+      pushRes.status === 'paid_failed' &&
+        pushRes.costUsd === 0.6 &&
+        Math.abs(pushRun.spent.totalUsd - 0.6) < 1e-9 &&
+        pushRun.spent.payments === 1,
+      `status=${pushRes.status}, spent=${pushRun.spent.totalUsd}, payments=${pushRun.spent.payments}`,
+    )
+  }
 }
 
 // ---------------------------------------------------------------- Receipt binding

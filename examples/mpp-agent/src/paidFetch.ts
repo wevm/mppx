@@ -23,4 +23,5 @@ export const paidFetch = createPaidFetch({
   allowance,
   walletSnapshot,
   BlockedError,
+  tracksDispatch: true,
 })
