@@ -682,6 +682,36 @@ describe('HttpManagement', () => {
       expect(restoreCumulative).toHaveBeenCalledWith(channelId, 5n)
     })
 
+    test('retryHttpPaymentRequired rejects over-cap requiredCumulative before topping up or signing', async () => {
+      const entry = channel({ cumulativeAmount: 5n, deposit: 50n })
+      const topUpIfNeeded = vi.fn(async () => {})
+      const createSessionCredential = vi.fn(async () => 'voucher-credential')
+      const fetch = vi.fn(async () => new Response('ok', { status: 200 }))
+
+      await expect(
+        retryHttpPaymentRequired({
+          assertVoucherWithinLocalLimit(cumulativeAmount) {
+            if (cumulativeAmount > 10n)
+              throw new Error(
+                `requested voucher amount ${cumulativeAmount} exceeds local maxDeposit 10`,
+              )
+          },
+          createSessionCredential,
+          fetch,
+          getChannel: () => entry,
+          input: 'https://example.test/resource',
+          response: response402(challenge(snapshot({ deposit: '50', requiredCumulative: '20' }))),
+          restoreCumulative() {},
+          setChallenge() {},
+          topUpIfNeeded,
+        }),
+      ).rejects.toThrow('requested voucher amount 20 exceeds local maxDeposit 10')
+
+      expect(topUpIfNeeded).not.toHaveBeenCalled()
+      expect(createSessionCredential).not.toHaveBeenCalled()
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
     test('retryHttpPaymentRequired restores cumulative authorization when retry throws', async () => {
       const entry = channel({ cumulativeAmount: 5n })
       const restoreCumulative = vi.fn()

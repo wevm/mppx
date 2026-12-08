@@ -497,6 +497,8 @@ export type PostTopUpParameters = {
 
 /** Inputs for retrying an HTTP 402 with a top-up/voucher management round trip. */
 export type RetryHttpPaymentRequiredParameters = {
+  /** Local policy guard for cumulative voucher authorization. */
+  assertVoucherWithinLocalLimit?: ((cumulativeAmount: bigint) => void) | undefined
   /** Creates the signed voucher credential. */
   createSessionCredential: CreateSessionCredential
   /** Fetch implementation used for the paid retry. */
@@ -874,6 +876,7 @@ export async function retryHttpPaymentRequired(
   parameters.setChallenge(challenge)
   const requiredCumulative = BigInt(snapshot.requiredCumulative)
   const cumulativeBeforeVoucher = channel.cumulativeAmount
+  parameters.assertVoucherWithinLocalLimit?.(requiredCumulative)
 
   await parameters.topUpIfNeeded({
     challenge,
@@ -895,6 +898,7 @@ export async function retryHttpPaymentRequired(
     currentChannel.cumulativeAmount > requiredCumulative
       ? currentChannel.cumulativeAmount
       : requiredCumulative
+  parameters.assertVoucherWithinLocalLimit?.(cumulativeAmount)
   const restore = () => parameters.restoreCumulative(snapshot.channelId, cumulativeBeforeVoucher)
   let retry: Response
   try {
