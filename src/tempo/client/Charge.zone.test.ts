@@ -1723,6 +1723,108 @@ describe('tempo.charge client zone withdrawal fee', () => {
     expect(budget.spent().amount).toBe(1_000_005n)
     expect(budget.reserved().amount).toBe(0n)
   })
+
+  test('commits reconciled Zone withdrawal fee once when settlement recovery aborts', async () => {
+    const quotedFee = 50_000n
+    const actualFee = 10_000n
+    const controller = new AbortController()
+    const minedReceipt = {
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockNumber: '0x1',
+      contractAddress: null,
+      cumulativeGasUsed: '0x1',
+      effectiveGasPrice: '0x1',
+      from: payer.address,
+      gasUsed: '0x1',
+      logs: [],
+      logsBloom: `0x${'00'.repeat(256)}`,
+      status: '0x1',
+      to: null,
+      transactionHash: `0x${'55'.repeat(32)}`,
+      transactionIndex: '0x0',
+      type: '0x76',
+    }
+    let feeCalls = 0
+    const zone = createClient({
+      account: payer,
+      chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+      transport: custom(
+        {
+          async request({ method, params }) {
+            if (method === 'eth_chainId') return `0x${(1_424_310_003).toString(16)}`
+            if (method === 'eth_call') {
+              const blockTag = (params as [unknown, string | undefined])?.[1]
+              if (blockTag === '0x0') return `0x${'00'.repeat(32)}`
+              if (blockTag === '0x1') return `0x${'00'.repeat(31)}01`
+              feeCalls++
+              const nextFee = feeCalls === 1 ? quotedFee : actualFee
+              return `0x${nextFee.toString(16).padStart(64, '0')}`
+            }
+            if (method === 'eth_sendRawTransactionSync') return minedReceipt
+            if (method === 'eth_getBlockByNumber')
+              return { baseFeePerGas: '0x1', number: '0x1', timestamp: '0x1' }
+            return '0x1'
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+    const l1Aborting = createClient({
+      chain: tempoModerato,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+            if (method === 'eth_blockNumber') return '0x10'
+            if (method === 'eth_getLogs') {
+              controller.abort('canceled')
+              return []
+            }
+            throw new Error(`unexpected l1 call: ${method}`)
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 1_500_000n },
+    })
+    let issued = 0
+    const serverFetch = vi.fn(async () => {
+      issued++
+      const c = await challenge({ amount: issued === 1 ? '1' : '0.5' })
+      return new Response(null, {
+        headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+        status: 402,
+      })
+    })
+    const mppx = Mppx_client.create({
+      authorize: budget,
+      fetch: serverFetch as never,
+      methods: [
+        tempo_client.charge({
+          getClient: () => l1Aborting,
+          zone: { client: zone, settlementTimeoutMs: 0 },
+        }),
+      ],
+      polyfill: false,
+    })
+
+    await expect(
+      mppx.fetch('https://example.com/resource', { signal: controller.signal }),
+    ).rejects.toBe('canceled')
+    expect(budget.spent().amount).toBe(1_000_000n + actualFee)
+    expect(budget.reserved().amount).toBe(0n)
+    expect(budget.remaining().amount).toBe(490_000n)
+
+    // Remaining budget is 490_000n, so a 500_000n challenge must be refused.
+    await expect(mppx.fetch('https://example.com/resource')).rejects.toMatchObject({
+      limit: 'budget',
+      name: 'PaymentLimitExceededError',
+      reason: 'amount',
+    })
+  })
 })
 
 describe('tempo.charge client zone selection of a sponsored offer', () => {
