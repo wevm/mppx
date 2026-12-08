@@ -15,7 +15,7 @@ import {
   sendRawTransactionSync,
   signTransaction,
 } from 'viem/actions'
-import { Abis, Account as TempoAccount, Transaction } from 'viem/tempo'
+import { Abis, Account as TempoAccount, Actions, Transaction } from 'viem/tempo'
 import { tempo as tempo_chain } from 'viem/tempo/chains'
 
 import { VerificationFailedError } from '../../Errors.js'
@@ -26,6 +26,7 @@ import type * as Client from '../../viem/Client.js'
 import * as ClientResolver from '../../viem/Client.js'
 import * as Attribution from '../Attribution.js'
 import * as Account from '../internal/account.js'
+import * as ConfigurableAccount from '../internal/configurable-account.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
 import { resolveFeeToken } from '../internal/fee-token.js'
@@ -333,6 +334,8 @@ export function subscription<const parameters extends subscription.Parameters>(
         assertSubscriptionPayer(subscription, verified.source, {
           required: parameters.requireCredential,
         })
+        // Reuse settles nothing on chain, so the signer's current authorization is checked here.
+        await assertSignerCanSign({ getClient, source: verified.source })
 
         const periodIndex = getPeriodIndex(subscription)
         if (periodIndex > subscription.lastChargedPeriod) {
@@ -685,6 +688,34 @@ function subscriptionMatchesRequest(
   return (Object.keys(expected) as (keyof typeof expected)[]).every(
     (key) => actual[key] === expected[key],
   )
+}
+
+/**
+ * Asserts that the root key that signed a subscription credential still signs for its account.
+ *
+ * A key authorization's primitive signature recovers to the account, but upgrading the account to
+ * a configurable account at the same address (TIP-1113) commits a config and retires its root key.
+ * Activation settles with the key authorization, so the chain rejects such a key, but reusing an
+ * active subscription settles nothing on chain, so this reads the commitment, which only the chain
+ * knows.
+ */
+async function assertSignerCanSign(parameters: {
+  getClient: (parameters: { chainId?: number | undefined }) => MaybePromise<ViemClient>
+  source: { address: Address; chainId: number }
+}) {
+  const { getClient, source } = parameters
+  let commitment: `0x${string}`
+  try {
+    const client = await getClient({ chainId: source.chainId })
+    commitment = await Actions.accounts.getConfigCommitment(client, { account: source.address })
+  } catch {
+    throw new VerificationFailedError({ reason: 'keyAuthorization signer could not be checked' })
+  }
+  if (!ConfigurableAccount.isZeroCommitment(commitment)) {
+    throw new VerificationFailedError({
+      reason: 'keyAuthorization signer is a retired root key',
+    })
+  }
 }
 
 function assertSubscriptionPayer(
