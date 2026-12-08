@@ -16,6 +16,7 @@ import { Abis, Addresses } from 'viem/tempo'
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as FundsMoved from '../../client/internal/FundsMoved.js'
+import * as MethodChallenge from '../../client/internal/MethodChallenge.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
 
@@ -2568,7 +2569,8 @@ describe('tempo.charge client zone withdrawal fee', () => {
       expect(budget.reserved().amount).toBe(0n)
     }
 
-    // Case 3: funders already ran for the lower fee — fails closed before sending without calling funders again.
+    // Case 3: when method preparation already ran funders for the lower fee — fails closed before
+    // sending without calling funders again.
     {
       const calls: string[] = []
       const budget = Budget.create({
@@ -2579,6 +2581,15 @@ describe('tempo.charge client zone withdrawal fee', () => {
       const fund = vi.fn(async (requirement: { amount: bigint }) => {
         fundedAmounts.push(requirement.amount)
       })
+      const methodWithPrep = MethodChallenge.register(
+        tempo_client.charge({
+          account: payer,
+          getClient: () => l1Settled,
+          mode: 'pull',
+          zone: { client: feeZoneClient(calls) },
+        }),
+        async () => {},
+      )
       const mppx = Mppx_client.create({
         authorize,
         fetch: vi.fn(
@@ -2589,14 +2600,7 @@ describe('tempo.charge client zone withdrawal fee', () => {
             }),
         ) as never,
         funders: [{ fund }],
-        methods: [
-          tempo_client.charge({
-            account: payer,
-            getClient: () => l1Settled,
-            mode: 'pull',
-            zone: { client: feeZoneClient(calls) },
-          }),
-        ],
+        methods: [methodWithPrep],
         polyfill: false,
       })
       mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'push' }))
@@ -2743,7 +2747,7 @@ describe('tempo.charge client zone withdrawal fee', () => {
     })
     const response = await prepared.payment.pay()
     expect(response.status).toBe(200)
-    expect(fundedAmounts).toEqual([1_000_005n])
+    expect(fundedAmounts).toEqual([1_000_000n])
     expect(budget.spent().amount).toBe(1_000_020n)
     expect(budget.reserved().amount).toBe(0n)
   })
@@ -2915,7 +2919,10 @@ describe('tempo.charge client zone withdrawal fee', () => {
       methods: [method],
       polyfill: false,
     })
-    mppx.onChallengeReceived(async () => replacement)
+    mppx.onChallengeReceived(async ({ createCredential }) => {
+      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+      return replacement
+    })
 
     const prepared = await mppx.prepareRequest(
       'https://example.com/resource',
@@ -2925,10 +2932,134 @@ describe('tempo.charge client zone withdrawal fee', () => {
     await expect(prepared.payment.pay()).rejects.toBe(abortReason)
 
     expect(authorizations).toEqual([
-      { amount: 1_000_005n, committed: false, released: true },
+      { amount: 1_000_000n, committed: false, released: true },
       { amount: 1_000_020n, committed: false, released: true },
     ])
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('skips replacement Zone fee reauthorization if releasing the prior authorization cancels the request', async () => {
+    const c = await challenge()
+    const otherOffer = await challenge({ id: 'other-offer-id' })
+    const harness = settledZoneHarness({ initialFee: 20n })
+    const method = tempo_client.charge({
+      getClient: () => harness.l1,
+      zone: { client: harness.zone, settlementTimeoutMs: 0 },
+    })
+    const settledOther = await method.createCredential({
+      challenge: otherOffer as never,
+      context: {},
+    })
+    const replacement = Credential.serialize({
+      challenge: c,
+      payload: Credential.deserialize(settledOther).payload,
+    })
+    harness.setFee(5n)
+
+    const controller = new AbortController()
+    const abortReason = new DOMException('canceled during release', 'AbortError')
+    const authorizations: Array<{ amount: bigint; committed: boolean; released: boolean }> = []
+    const authorize = async (plan: { requirement: { amount: bigint } }) => {
+      const entry = {
+        amount: plan.requirement.amount,
+        committed: false,
+        released: false,
+      }
+      authorizations.push(entry)
+      return {
+        commit() {
+          entry.committed = true
+        },
+        release() {
+          entry.released = true
+          controller.abort(abortReason)
+        },
+      }
+    }
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Headers(init?.headers).has('Authorization')
+        ? new Response('OK')
+        : new Response(null, {
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+            status: 402,
+          }),
+    )
+    const mppx = Mppx_client.create({
+      authorize,
+      fetch: fetchMock as never,
+      methods: [method],
+      polyfill: false,
+    })
+    mppx.onChallengeReceived(async ({ createCredential }) => {
+      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+      return replacement
+    })
+
+    const prepared = await mppx.prepareRequest(
+      'https://example.com/resource',
+      { signal: controller.signal },
+      { requirePayment: true },
+    )
+    await expect(prepared.payment.pay()).rejects.toBe(abortReason)
+
+    expect(authorizations).toEqual([{ amount: 1_000_000n, committed: false, released: true }])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('accepts a settled replacement Zone credential on prepareRequest when the live fee exceeds maxPayment', async () => {
+    const c = await challenge()
+    const otherOffer = await challenge({ id: 'other-offer-id' })
+    const harness = settledZoneHarness({ initialFee: 5n })
+    const method = tempo_client.charge({
+      getClient: () => harness.l1,
+      zone: { client: harness.zone, settlementTimeoutMs: 0 },
+    })
+    const settledOther = await method.createCredential({
+      challenge: otherOffer as never,
+      context: {},
+    })
+    const replacement = Credential.serialize({
+      challenge: c,
+      payload: Credential.deserialize(settledOther).payload,
+    })
+    // Live fee rises above maxPayment after the replacement credential already settled at 5n.
+    harness.setFee(20n)
+
+    const budget = Budget.create({
+      total: { network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n },
+    })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      (input instanceof Request ? input.headers : new Headers(init?.headers)).has('Authorization')
+        ? new Response('OK')
+        : new Response(null, {
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+            status: 402,
+          }),
+    )
+    const mppx = Mppx_client.create({
+      authorize: budget,
+      fetch: fetchMock as never,
+      maxPayment: [
+        {
+          amount: 1_000_010n,
+          asset: currency,
+          network: `eip155:${tempoModerato.id}`,
+        },
+      ],
+      methods: [method],
+      polyfill: false,
+    })
+    mppx.onChallengeReceived(async () => replacement)
+
+    const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
+      requirePayment: true,
+    })
+    const response = await prepared.payment.pay()
+    expect(response.status).toBe(200)
+    expect(budget.spent().amount).toBe(1_000_005n)
+    expect(budget.reserved().amount).toBe(0n)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 

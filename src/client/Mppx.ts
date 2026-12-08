@@ -553,9 +553,9 @@ export function create<
         preparedHttp.replayRequest.url,
       )
       // Method preparation can sign (such as opening a channel), so limits run first.
-      await spend?.prepare(context)
       try {
-        if (MethodChallenge.has(paymentMethod))
+        if (MethodChallenge.has(paymentMethod)) {
+          await spend?.prepare(context)
           await MethodChallenge.handle(paymentMethod, {
             challenge: payment.challenge,
             context,
@@ -567,6 +567,7 @@ export function create<
             input: preparedHttp.replayRequest,
             signal: preparedHttp.replayRequest.signal,
           })
+        }
         return await payment.createCredential(context)
       } catch (error) {
         // A no-op once the created credential committed it.

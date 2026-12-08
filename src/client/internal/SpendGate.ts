@@ -254,6 +254,7 @@ export function from(config: Config): Spender {
               } else {
                 currentSettlement.release()
                 open = false
+                signal?.throwIfAborted()
                 const nextPlan: Spend.Plan = Object.freeze({ requirement: nextRequirement })
                 issued.add(nextPlan)
                 const nextAuth = (await authorize(nextPlan, context)) ?? undefined
