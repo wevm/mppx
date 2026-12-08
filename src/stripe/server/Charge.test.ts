@@ -1,4 +1,5 @@
 import { Challenge, Credential, Errors, Receipt } from 'mppx'
+import { Mppx as Mppx_client, stripe as stripe_client } from 'mppx/client'
 import { Mppx, stripe } from 'mppx/server'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
@@ -819,6 +820,59 @@ describe('stripe.charge with client', () => {
       }),
     )
     expect(result2.status).toBe(402)
+    if (result2.status !== 402) throw new Error()
+    expect(await result2.challenge.clone().json()).toMatchObject({
+      type: 'https://paymentauth.org/problems/invalid-challenge',
+    })
+  })
+
+  test('behavior: client does not pay a replacement challenge when a settled credential is resubmitted', async () => {
+    const { client, create } = createMockStripeClient()
+    const server = Mppx.create({
+      methods: [
+        stripe.charge({
+          client,
+          networkId: 'internal',
+          paymentMethodTypes: ['card'],
+        }),
+      ],
+      realm,
+      secretKey,
+    })
+    const handle = server.charge({ amount: '1', currency: 'usd', decimals: 2 })
+    const serverFetch: typeof globalThis.fetch = async (input, init) => {
+      const result = await handle(new Request(input, init))
+      if (result.status === 402) return result.challenge
+      return result.withReceipt(Response.json({ ok: true }))
+    }
+
+    // Settle the initial credential once.
+    const initial402 = await serverFetch('https://example.com/resource')
+    const settledCredential = Credential.serialize(
+      Credential.from({
+        challenge: Challenge.fromResponse(initial402),
+        payload: { spt: 'spt_settled_once' },
+      }),
+    )
+    const firstPaid = await serverFetch('https://example.com/resource', {
+      headers: { Authorization: settledCredential },
+    })
+    expect(firstPaid.status).toBe(200)
+
+    // Resubmitting the settled credential through a payment-aware client must not trigger a second charge.
+    const createToken = vi.fn(async () => 'spt_second_charge')
+    const clientMppx = Mppx_client.create({
+      fetch: serverFetch,
+      methods: [stripe_client.charge({ createToken, paymentMethod: 'pm_card_visa' })],
+      polyfill: false,
+    })
+    const replayResponse = await clientMppx.fetch('https://example.com/resource', {
+      headers: { Authorization: settledCredential },
+    })
+
+    expect(replayResponse.status).toBe(402)
+    expect(createToken).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledTimes(2)
   })
 
   test('behavior: receipt contains mock reference', async () => {
