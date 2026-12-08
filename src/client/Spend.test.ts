@@ -730,13 +730,9 @@ describe('replacement credentials', () => {
     const prepared = await mppx.prepareRequest(url, undefined, { requirePayment: true })
     expect((await prepared.payment.pay()).status).toBe(200)
 
-    // A prepared request funds the selected offer before its handler runs, then frees it and
-    // funds the offer the handler's credential pays.
-    expect(fund.mock.calls.map(([requirement]) => requirement.amount)).toEqual([
-      2000000n,
-      1000000n,
-      2000000n,
-    ])
+    // Both fetch and prepared requests defer funding until signing or handler replacement, so
+    // only the offer the handler's credential pays is funded.
+    expect(fund.mock.calls.map(([requirement]) => requirement.amount)).toEqual([2000000n, 2000000n])
     expect(budget.spent()).toEqual({ value: '4', currency: 'USD' })
     expect(budget.reserved()).toEqual({ value: '0', currency: 'USD' })
   })

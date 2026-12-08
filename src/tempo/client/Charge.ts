@@ -122,10 +122,35 @@ export function charge(parameters: charge.Parameters = {}) {
     (zoneChain ? Zone.parentChainIdFromChainId(zoneChain.id) : undefined)
   // Zone withdrawals still settling, by challenge, so a retry resumes waiting instead of paying again.
   const pendingZoneWithdrawals = new Map<string, PendingZoneWithdrawal>()
+  const settledZoneWithdrawalFees = new Map<string, bigint>()
+  const isZonePayment = (
+    request: ChargeRequest,
+    chainId: number | undefined,
+    explicitMode: Methods.ChargeMode | undefined,
+  ) => {
+    const { amount, methodDetails } = request
+    const requiredMemo = (methodDetails as { memo?: string | undefined } | undefined)?.memo
+    const supportedModes = (
+      (methodDetails?.supportedModes as readonly Methods.ChargeMode[] | undefined) ?? [
+        'pull',
+        'push',
+      ]
+    ).filter((mode) => !(requiredMemo && mode === 'push'))
+    return (
+      BigInt(amount) > 0n &&
+      parameters.zone !== undefined &&
+      zoneId !== undefined &&
+      zoneParentChainId === chainId &&
+      supportedModes.includes('push') &&
+      (explicitMode === undefined || explicitMode === 'push') &&
+      Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
+      !methodDetails?.splits
+    )
+  }
 
   const method = Method.toClient(Methods.charge, {
     // Skip offers that violate client policy so an acceptable offer can be chosen.
-    canHandleChallenge({ challenge }) {
+    canHandleChallenge({ challenge, context }) {
       try {
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
         // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
@@ -135,10 +160,14 @@ export function charge(parameters: charge.Parameters = {}) {
         const { amount, methodDetails } = challenge.request as ChargeRequest
         const modes = methodDetails?.supportedModes as readonly string[] | undefined
         const challengeChainId = methodDetails?.chainId
+        const explicitMode =
+          (context !== undefined && typeof context === 'object' && context !== null
+            ? chargeContextSchema.safeParse(context).data?.mode
+            : undefined) ?? parameters.mode
         const paysFromZone =
           zoneId !== undefined &&
           (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
-          (parameters.mode === undefined || parameters.mode === 'push') &&
+          (explicitMode === undefined || explicitMode === 'push') &&
           Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
           !methodDetails?.splits
         if (
@@ -196,41 +225,56 @@ export function charge(parameters: charge.Parameters = {}) {
       const explicitMode = context?.mode ?? parameters.mode
       // Pay from a Zone balance when the challenge accepts the configured Zone.
       // Zone payments are push payments, so they follow the challenge's and client's modes.
-      if (
-        BigInt(amount) > 0n &&
-        parameters.zone &&
-        zoneId !== undefined &&
-        zoneParentChainId === chainId &&
-        supportedModes.includes('push') &&
-        (explicitMode === undefined || explicitMode === 'push') &&
-        Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
-        !methodDetails?.splits
-      ) {
-        const options = {
+      if (parameters.zone && zoneId !== undefined) {
+        const options: ZoneCredentialOptions = {
           // The withdrawal fee is paid on top of the amount, so both must fit the caps.
-          assertFee: (fee: bigint) =>
-            assertChallengePolicy(parameters, caps, request, chainId, fee),
+          assertFee: (fee: bigint) => {
+            assertChallengePolicy(parameters, caps, request, chainId, fee)
+            // Under global spending options, refuse any fee above what was checked and authorized.
+            if (spend && fee > (spend.fee ?? 0n))
+              throw new Errors.PaymentLimitExceededError({
+                limit: spend.limit,
+                reason: 'amount',
+              })
+            spend?.setFee?.(fee)
+          },
+          chainId,
           challenge,
           clientId,
           client,
           origin: httpOrigin(MethodResponse.getOrigin(credentialParameters)),
           pending: pendingZoneWithdrawals,
+          settledFees: settledZoneWithdrawalFees,
+          spend,
           zone: parameters.zone,
           zoneId,
         }
-        // A withdrawal can't be undone, so one still outstanding for these terms is resumed,
-        // even under a new challenge, and a new one starts only when it can settle before the
-        // challenge expires; an expired challenge would invite another payment.
+        // A withdrawal can't be undone, so one still outstanding for these terms is recognized
+        // before starting any new payment (including a pull fallback), even under a new challenge.
         const outstanding = findZoneWithdrawal(options)
-        if (outstanding) return resumeZoneCredential(options, outstanding)
+        if (outstanding) {
+          if (explicitMode === 'pull')
+            throw FundsMoved.markNotMoved(
+              new Errors.ZoneSettlementPendingError({
+                challengeId: outstanding.challenge.id,
+                senderTags: outstanding.senderTags,
+                zoneId,
+              }),
+            )
+          return resumeZoneCredential(options, outstanding)
+        }
         if (spend?.resume) throw notResumable()
-        // With nothing outstanding, an expired challenge can't be paid: its server refuses any
-        // credential for it, so a payment on Tempo would be lost.
-        if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
-        if (settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs))
-          return createZoneCredential(options)
+        if (isZonePayment(request, chainId, explicitMode)) {
+          // With nothing outstanding, an expired challenge can't be paid: its server refuses any
+          // credential for it, so a payment on Tempo would be lost.
+          if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
+          if (settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs))
+            return createZoneCredential(options)
+        }
       }
       if (spend?.resume) throw notResumable()
+      // Signing on L1 pays the principal alone, so release any quoted Zone withdrawal fee.
+      spend?.setFee?.(0n)
 
       const defaultAccount = getAccount(client, context)
       const resolveAccount = async (operation: AccountResolution.ResolveAccountOperation) =>
@@ -569,7 +613,116 @@ export function charge(parameters: charge.Parameters = {}) {
       // The client's spending options refuse what this policy refuses before any funder runs.
       assert: (challenge) =>
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest),
-      // A withdrawal already sent for this challenge was counted when it started.
+      // Only the effective route ('zone' vs 'l1') affects Zone fee calculation when Zone is configured.
+      contextKey: (challenge, context) => {
+        if (!parameters.zone || zoneId === undefined) return 'l1'
+        const explicitMode =
+          (context === undefined ? undefined : chargeContextSchema.parse(context).mode) ??
+          parameters.mode
+        if (explicitMode === 'pull') return 'l1'
+        const request = challenge.request as ChargeRequest
+        const chainId =
+          request.methodDetails?.chainId ??
+          parameters.expectedChainId ??
+          (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined)
+        if (chainId === undefined) return 'push'
+        return isZonePayment(request, chainId, explicitMode) ? 'zone' : 'l1'
+      },
+      matchesCredential: (credential, challenge) => {
+        if (!parameters.zone || zoneId === undefined) return false
+        const payload = parseChargePayload(credential)
+        if (payload?.type !== 'zone' || payload.zoneId !== zoneId) return false
+        const request = challenge.request as ChargeRequest
+        const challengeChainId =
+          request.methodDetails?.chainId ??
+          parameters.expectedChainId ??
+          (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined)
+        if (
+          challengeChainId !== undefined &&
+          zoneParentChainId !== undefined &&
+          zoneParentChainId !== challengeChainId
+        )
+          return false
+        if (
+          challengeChainId !== undefined &&
+          parameters.expectedChainId !== undefined &&
+          challengeChainId !== parameters.expectedChainId
+        )
+          return false
+        if (
+          challengeChainId !== undefined &&
+          parameters.allowedChainIds !== undefined &&
+          !parameters.allowedChainIds.includes(challengeChainId)
+        )
+          return false
+        const effectiveChainId = challengeChainId ?? zoneParentChainId
+        if (effectiveChainId !== undefined)
+          return settledZoneWithdrawalFees.has(
+            settledZoneFeeKey(effectiveChainId, payload.zoneId, payload.hash, payload.senderTag),
+          )
+        const suffix = `:${payload.zoneId}:${payload.hash.toLowerCase()}:${payload.senderTag.toLowerCase()}`
+        for (const key of settledZoneWithdrawalFees.keys()) if (key.endsWith(suffix)) return true
+        return false
+      },
+      // Include the Zone withdrawal fee in global spending checks before authorizing or funding.
+      fee: async (challenge, context, credential) => {
+        const request = challenge.request as ChargeRequest
+        const resolvedChainId =
+          request.methodDetails?.chainId ??
+          parameters.expectedChainId ??
+          (parameters.allowedChainIds?.length === 1 ? parameters.allowedChainIds[0] : undefined)
+        if (credential !== undefined) {
+          const payload = parseChargePayload(credential)
+          if (payload?.type === 'zone') {
+            let chainId = resolvedChainId
+            if (chainId === undefined) {
+              const client = await getClient({ chainId: undefined })
+              chainId = client.chain?.id
+            }
+            const paidFee =
+              parameters.zone !== undefined &&
+              zoneId !== undefined &&
+              payload.zoneId === zoneId &&
+              chainId !== undefined &&
+              (zoneParentChainId === undefined || zoneParentChainId === chainId)
+                ? settledZoneWithdrawalFees.get(
+                    settledZoneFeeKey(chainId, payload.zoneId, payload.hash, payload.senderTag),
+                  )
+                : undefined
+            if (paidFee === undefined)
+              throw new Error(
+                'Cannot check spending limits: the Zone withdrawal fee paid by a replacement credential cannot be verified.',
+              )
+            assertChallengePolicy(parameters, caps, request, chainId, paidFee)
+            return paidFee
+          }
+          if (isUnverifiedZoneCredential(credential))
+            throw new Error(
+              'Cannot check spending limits: the Zone withdrawal fee paid by a replacement credential cannot be verified.',
+            )
+          return 0n
+        }
+        if (!parameters.zone || zoneId === undefined) return 0n
+        let chainId = resolvedChainId
+        if (chainId === undefined) {
+          const client = await getClient({ chainId: undefined })
+          chainId = client.chain?.id
+        }
+        const explicitMode =
+          (context === undefined ? undefined : chargeContextSchema.parse(context).mode) ??
+          parameters.mode
+        if (
+          !isZonePayment(request, chainId, explicitMode) ||
+          !settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs)
+        )
+          return 0n
+        if (!parameters.zone.client.account) throw new Error('`zone.client` requires an account.')
+        const fee = await Actions.zone.getWithdrawalFee(parameters.zone.client)
+        assertChallengePolicy(parameters, caps, request, chainId, fee)
+        return fee
+      },
+      // A withdrawal already sent for this challenge was counted when it started, regardless of
+      // whether a retry asks for pull mode.
       resumes: (challenge) =>
         hasZoneWithdrawal(
           pendingZoneWithdrawals,
@@ -640,16 +793,44 @@ function transactionHash(credential: string): Hex.Hex | undefined {
   return keccak256(serialized)
 }
 
+/** Maximum number of settled Zone withdrawal fees retained per method instance. */
+const maxSettledZoneWithdrawalFees = 1024
+
+function settledZoneFeeKey(parentChainId: number, zoneId: number, hash: string, senderTag: string) {
+  return `${parentChainId}:${zoneId}:${hash.toLowerCase()}:${senderTag.toLowerCase()}`
+}
+
+function recordSettledZoneFee(settledFees: Map<string, bigint>, key: string, fee: bigint) {
+  if (settledFees.size >= maxSettledZoneWithdrawalFees && !settledFees.has(key)) {
+    const oldest = settledFees.keys().next().value
+    if (oldest !== undefined) settledFees.delete(oldest)
+  }
+  settledFees.set(key, fee)
+}
+
+function isUnverifiedZoneCredential(credential: string): boolean {
+  try {
+    const payload = Credential.deserialize(credential).payload as { type?: unknown } | undefined
+    return payload?.type === 'zone'
+  } catch {
+    return false
+  }
+}
+
 /** Inputs for paying a challenge from a Zone balance. */
 type ZoneCredentialOptions = {
   /** Rejects a withdrawal fee that would take the payment past the client policy. */
   assertFee: (fee: bigint) => void
+  chainId: number
   challenge: Parameters<typeof Credential.serialize>[0]['challenge']
   client: viem_Client
   clientId: string | undefined
   /** HTTP origin the challenge came from, when the caller verified it. */
   origin: string | undefined
   pending: Map<string, PendingZoneWithdrawal>
+  settledFees: Map<string, bigint>
+  /** Spending constraints of the current call, when global spending options apply. */
+  spend?: SpendHooks.Constraints | undefined
   zone: charge.Zone
   zoneId: number
 }
@@ -658,6 +839,8 @@ type ZoneCredentialOptions = {
 type PendingZoneWithdrawal = {
   /** Challenge the withdrawal pays, bound to it by its memo. */
   challenge: ZoneCredentialOptions['challenge']
+  /** Spending constraints of the call that started this withdrawal, when any. */
+  constraints?: SpendHooks.Constraints | undefined
   /** HTTP origin that issued the challenge, when known. */
   origin: string | undefined
   /**
@@ -681,11 +864,12 @@ type PendingZoneWithdrawal = {
  * by sender tag and the Tempo transaction hash that settled it.
  */
 function createZoneCredential(options: ZoneCredentialOptions) {
-  const { challenge, origin, pending, zoneId } = options
+  const { challenge, origin, pending, spend, zoneId } = options
   // Stored before it is sent, so concurrent and later calls for one challenge or its terms share it.
   const state = { sent: false }
   const entry: PendingZoneWithdrawal = {
     challenge,
+    constraints: spend,
     origin,
     terms: zoneTermsKey(challenge, zoneId),
     waiters: 0,
@@ -725,12 +909,15 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
     // refuse it. Sending it again for this challenge could redeem it twice, and a new payment
     // could pay twice if it was refused, so fail closed until its redemption window ends.
     // The error names the challenge the withdrawal paid, whose retry gets its credential.
-    if (entry.redeemedLate)
-      throw new Errors.ZoneSettlementPendingError({
-        challengeId: entry.challenge.id,
-        senderTags: entry.senderTags,
-        zoneId,
-      })
+    if (entry.redeemedLate) {
+      throw FundsMoved.markNotMoved(
+        new Errors.ZoneSettlementPendingError({
+          challengeId: entry.challenge.id,
+          senderTags: entry.senderTags,
+          zoneId,
+        }),
+      )
+    }
     // A call still waiting on it is another payment in flight, not one this challenge retries:
     // sharing its credential would leave one of the two payments unpaid.
     if (entry.waiters > 0) continue
@@ -791,11 +978,17 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
       ? !origin || origin !== entry.origin
       : origin !== undefined && entry.origin !== undefined && origin !== entry.origin
   )
-    throw new Errors.ZoneSettlementPendingError({ challengeId: challenge.id, zoneId })
+    throw FundsMoved.markNotMoved(
+      new Errors.ZoneSettlementPendingError({ challengeId: challenge.id, zoneId }),
+    )
   // Past its redemption window, the server refuses the challenge's credential, but the
   // withdrawal may still have paid it: fail closed rather than withdraw again.
   if (!isRedeemable(challenge.expires))
-    throw new Errors.ZoneSettlementPendingError({ challengeId: challenge.id, zoneId })
+    throw FundsMoved.markNotMoved(
+      new Errors.ZoneSettlementPendingError({ challengeId: challenge.id, zoneId }),
+    )
+
+  if (options.spend && entry.constraints) SpendHooks.join(options.spend, entry.constraints)
 
   const withdrawal = await entry.withdrawal
   // Derived on every attempt, so a failed read on the Zone is retried without withdrawing again.
@@ -838,6 +1031,12 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
     } else pending.delete(key)
   }
   const { hash, senderTag } = settled
+  if (withdrawal.feeVerified)
+    recordSettledZoneFee(
+      options.settledFees,
+      settledZoneFeeKey(options.chainId, zoneId, hash, senderTag),
+      withdrawal.fee,
+    )
 
   return Credential.serialize({
     challenge,
@@ -959,6 +1158,8 @@ const zoneReceiptRecoveryTimeoutMs = 15_000
 /** A sent Zone withdrawal: its sender tag when the receipt carried it, and what derives it otherwise. */
 type ZoneWithdrawal = {
   blockNumber: bigint
+  fee: bigint
+  feeVerified: boolean
   sender: Address
   senderTags: readonly Hex.Hex[] | undefined
   transactionHash: Hex.Hex
@@ -969,10 +1170,10 @@ type ZoneWithdrawal = {
  * Returns its sender tag, or leaves it to be derived when the Zone RPC hides it from the receipt.
  */
 async function requestZoneWithdrawal(
-  options: Pick<ZoneCredentialOptions, 'assertFee' | 'challenge' | 'clientId' | 'zone'>,
+  options: Pick<ZoneCredentialOptions, 'assertFee' | 'challenge' | 'clientId' | 'spend' | 'zone'>,
   state: { sent: boolean },
 ): Promise<ZoneWithdrawal> {
-  const { assertFee, challenge, clientId, zone } = options
+  const { assertFee, challenge, clientId, spend, zone } = options
   const request = challenge.request as ChargeRequest
   const account = zone.client.account
   if (!account) throw new Error('`zone.client` requires an account.')
@@ -1029,13 +1230,26 @@ async function requestZoneWithdrawal(
     state.sent = false
     throw new Error(`Zone withdrawal transaction ${receipt.transactionHash} reverted.`)
   }
-  const [requested] = parseEventLogs({
+  const requested = parseEventLogs({
     abi: Abis.zoneOutbox,
     eventName: 'WithdrawalRequested',
-    logs: receipt.logs,
-  })
+    logs: receipt.logs.filter(
+      (log) => log.address.toLowerCase() === Addresses.zoneOutbox.toLowerCase(),
+    ),
+  }).find(
+    (log) =>
+      log.args.sender.toLowerCase() === account.address.toLowerCase() &&
+      log.args.token.toLowerCase() === currency.toLowerCase() &&
+      log.args.to.toLowerCase() === recipient.toLowerCase() &&
+      log.args.amount === amount &&
+      log.args.memo.toLowerCase() === memo.toLowerCase(),
+  )
+  const paidFee = requested?.args.fee ?? fee
+  if (paidFee !== fee) spend?.setFee?.(paidFee)
   return {
     blockNumber: receipt.blockNumber,
+    fee: paidFee,
+    feeVerified: requested !== undefined,
     sender: account.address,
     // A Zone RPC that redacts logs leaves the outbox's event out of the payer's receipt.
     senderTags: requested
@@ -1065,6 +1279,17 @@ function parseMaxAmount(maxAmount: string | undefined, decimals: number | undefi
 }
 
 type ChargeRequest = z.output<typeof Methods.charge.schema.request>
+
+/** Parses a serialized Tempo charge credential payload, or returns `undefined` if unrecognized. */
+function parseChargePayload(credential: string) {
+  try {
+    const parsed = Credential.deserialize(credential)
+    const payload = Methods.charge.schema.credential.payload.safeParse(parsed.payload)
+    return payload.success ? payload.data : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Rejects a challenge whose chain, currency, recipients, or amount violate the client policy.

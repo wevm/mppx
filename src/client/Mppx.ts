@@ -393,6 +393,7 @@ export function create<
         selectedChallenge,
         requestSignal(options?.request),
         selectedMethod,
+        methods,
       )
       const createPreparedCredential = memoizeCreateCredential<FlattenMethods<methods>>(
         async (context) => {
@@ -402,17 +403,21 @@ export function create<
 
             let checkedCredential: Promise<string> | undefined
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
-              (overrideContext) =>
+              (overrideContext) => {
+                const credentialContext = overrideContext ?? context
                 // Spending limits, authorization and funding run before signing.
-                (checkedCredential = spend.track((constraints) =>
-                  createCredentialForMethod(
-                    selectedChallenge,
-                    selectedMethod,
-                    overrideContext ?? context,
-                    responseUrl?.origin,
-                    constraints,
-                  ),
-                )),
+                return (checkedCredential = spend.track(
+                  (constraints) =>
+                    createCredentialForMethod(
+                      selectedChallenge,
+                      selectedMethod,
+                      credentialContext,
+                      responseUrl?.origin,
+                      constraints,
+                    ),
+                  credentialContext,
+                ))
+              },
             )
             const eventCredential = await events.emit(
               'challenge.received',
@@ -548,9 +553,9 @@ export function create<
         preparedHttp.replayRequest.url,
       )
       // Method preparation can sign (such as opening a channel), so limits run first.
-      await spend?.prepare()
       try {
-        if (MethodChallenge.has(paymentMethod))
+        if (MethodChallenge.has(paymentMethod)) {
+          await spend?.prepare(context)
           await MethodChallenge.handle(paymentMethod, {
             challenge: payment.challenge,
             context,
@@ -562,6 +567,7 @@ export function create<
             input: preparedHttp.replayRequest,
             signal: preparedHttp.replayRequest.signal,
           })
+        }
         return await payment.createCredential(context)
       } catch (error) {
         // A no-op once the created credential committed it.

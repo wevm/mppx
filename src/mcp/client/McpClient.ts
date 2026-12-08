@@ -282,17 +282,19 @@ function createPaymentAwareCallTool<methods extends Methods>(
 
     const signal = call.requestOptions?.signal
     // Spending limits, authorization and funding run before any signing work.
-    const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method)
+    const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods)
     let credential: string
     try {
-      credential = await spend.track((constraints, markFundsMoved) =>
-        createCredential(selected.challenge, {
-          constraints,
-          context: call.context,
-          method: selected.method,
-          onPending: markFundsMoved,
-          signal,
-        }),
+      credential = await spend.track(
+        (constraints, markFundsMoved) =>
+          createCredential(selected.challenge, {
+            constraints,
+            context: call.context,
+            method: selected.method,
+            onPending: markFundsMoved,
+            signal,
+          }),
+        call.context,
       )
     } catch (error) {
       // A no-op once the credential committed it.
