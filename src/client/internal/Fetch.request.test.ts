@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from 'vp/test'
 import * as Challenge from '../../Challenge.js'
 import * as Constants from '../../Constants.js'
 import * as Credential from '../../Credential.js'
+import * as Errors from '../../Errors.js'
 import * as Fetch from './Fetch.js'
 
 const url = 'https://api.example.com/jobs'
@@ -306,4 +307,182 @@ describe('Fetch.from: challenge credential header', () => {
       expect(requests).toHaveLength(1)
     },
   )
+})
+
+describe('Fetch.from: caller-attached credentials on Request with init.headers', () => {
+  const hash = `0x${'ab'.repeat(32)}`
+
+  function makeAttachedTempoPushCredential() {
+    const attachedChallenge = Challenge.from({
+      id: 'attached-tempo-push',
+      intent: 'charge',
+      method: 'tempo',
+      realm: 'api.example.com',
+      request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+    })
+    return {
+      attachedChallenge,
+      credential: Credential.serialize({
+        challenge: attachedChallenge,
+        payload: { hash, type: 'hash' },
+      }),
+    }
+  }
+
+  function setupRequestFetch(options?: {
+    acceptPaymentPolicy?: Fetch.from.Config['acceptPaymentPolicy']
+    problemType?: string
+  }) {
+    const requests: Request[] = []
+    const createCredential = vi.fn(async () => 'credential')
+    const fetch = Fetch.from({
+      acceptPaymentPolicy: options?.acceptPaymentPolicy,
+      methods: [{ name: 'test', intent: 'charge', createCredential }],
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        requests.push(request)
+        if (requests.length > 1) return new Response('OK')
+
+        const headers: Record<string, string> = {
+          'WWW-Authenticate': Challenge.serialize({
+            id: 'fresh-challenge',
+            realm: 'api.example.com',
+            method: 'test',
+            intent: 'charge',
+            request: {},
+          }),
+        }
+        if (options?.problemType) {
+          headers['Content-Type'] = 'application/problem+json'
+          return new Response(JSON.stringify({ type: options.problemType }), {
+            status: 402,
+            headers,
+          })
+        }
+        return new Response(null, { status: 402, headers })
+      },
+    })
+    return { createCredential, fetch, requests }
+  }
+
+  test.each([
+    { label: 'plain object', makeHeaders: () => ({ 'X-Trace': '1' }) },
+    { label: 'Headers instance', makeHeaders: () => new Headers({ 'X-Trace': '1' }) },
+  ])(
+    'throws PaymentOutcomeUnknownError and does not repay when Request carries an attached broadcast Tempo credential alongside unrelated init.headers ($label)',
+    async ({ makeHeaders }) => {
+      const { attachedChallenge, credential } = makeAttachedTempoPushCredential()
+      const { createCredential, fetch, requests } = setupRequestFetch()
+      const input = new Request(url, {
+        headers: { Authorization: credential },
+      })
+
+      const error = await fetch(input, { headers: makeHeaders() }).catch((e) => e)
+
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: attachedChallenge.id },
+        credential,
+        transactionHash: hash,
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]!.headers.get('Authorization')).toBe(credential)
+      expect(requests[0]!.headers.get('X-Trace')).toBe('1')
+    },
+  )
+
+  test('throws PaymentOutcomeUnknownError when Request carries Payment-Authorization and init.headers sets Authorization', async () => {
+    const { attachedChallenge, credential } = makeAttachedTempoPushCredential()
+    const { createCredential, fetch, requests } = setupRequestFetch()
+    const input = new Request(url, {
+      headers: { [Constants.Headers.paymentAuthorization]: credential },
+    })
+
+    const error = await fetch(input, {
+      headers: { Authorization: 'Bearer other-token' },
+    }).catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: attachedChallenge.id },
+      credential,
+      transactionHash: hash,
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.headers.get(Constants.Headers.paymentAuthorization)).toBe(credential)
+    expect(requests[0]!.headers.get('Authorization')).toBe('Bearer other-token')
+  })
+
+  test.each([
+    { label: 'plain object', makeHeaders: () => ({ Authorization: 'Bearer other-token' }) },
+    {
+      label: 'Headers instance',
+      makeHeaders: () => new Headers({ Authorization: 'Bearer other-token' }),
+    },
+  ])(
+    'pays the 402 when init.headers explicitly overrides Request Authorization with a non-payment header ($label)',
+    async ({ makeHeaders }) => {
+      const { credential } = makeAttachedTempoPushCredential()
+      const { createCredential, fetch, requests } = setupRequestFetch()
+      const input = new Request(url, {
+        headers: { Authorization: credential },
+      })
+
+      const response = await fetch(input, { headers: makeHeaders() })
+
+      expect(response.status).toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(requests).toHaveLength(2)
+      expect(requests[0]!.headers.get('Authorization')).toBe('Bearer other-token')
+      expect(requests[1]!.headers.get('Authorization')).toBe('credential')
+    },
+  )
+
+  test('follows Fetch header replacement when acceptPaymentPolicy is never and init.headers replaces Request.headers', async () => {
+    const { credential } = makeAttachedTempoPushCredential()
+    const { createCredential, fetch, requests } = setupRequestFetch({
+      acceptPaymentPolicy: 'never',
+    })
+    const input = new Request(url, {
+      headers: { Authorization: credential },
+    })
+
+    const response = await fetch(input, { headers: { 'X-Trace': '1' } })
+
+    expect(response.status).toBe(200)
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(requests).toHaveLength(2)
+    expect(requests[0]!.headers.get('Authorization')).toBeNull()
+    expect(requests[0]!.headers.get('X-Trace')).toBe('1')
+    expect(requests[1]!.headers.get('Authorization')).toBe('credential')
+  })
+
+  test('does not repay an invalid-challenge 402 when Request carries a credential alongside unrelated init.headers', async () => {
+    const pullCredential = Credential.serialize({
+      challenge: Challenge.from({
+        id: 'attached-pull',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'api.example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      }),
+      payload: { signature: '0x1234', type: 'transaction' },
+    })
+    const { createCredential, fetch, requests } = setupRequestFetch({
+      problemType: 'https://paymentauth.org/problems/invalid-challenge',
+    })
+    const input = new Request(url, {
+      headers: { Authorization: pullCredential },
+    })
+
+    const response = await fetch(input, { headers: { 'X-Trace': '1' } })
+
+    expect(response.status).toBe(402)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.headers.get('Authorization')).toBe(pullCredential)
+    expect(requests[0]!.headers.get('X-Trace')).toBe('1')
+  })
 })

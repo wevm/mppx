@@ -84,6 +84,27 @@ describe('MethodResponse.getAttachedBroadcastPayment', () => {
         payload: { hash, type: 'hash' },
       },
     },
+    {
+      label: 'string opaque with extra local meta',
+      attached: {
+        challenge: {
+          ...makeTempoChallenge({ id: 'string-opaque-local-meta', opaque: 'b'.repeat(70 * 1024) }),
+          meta: { count: 1, nested: { local: true } },
+        },
+        payload: { hash, type: 'hash' },
+      },
+    },
+    {
+      label: 'legacy opaque record with extra local meta',
+      attached: {
+        challenge: {
+          ...makeTempoChallenge({ id: 'legacy-opaque-local-meta' }),
+          meta: { count: 1 },
+          opaque: { blob: 'e'.repeat(70 * 1024) },
+        },
+        payload: { hash, type: 'hash' },
+      },
+    },
   ])('classifies oversized decoded Tempo credential directly ($label)', ({ attached }) => {
     expect(Credential.serialize(attached as Credential.Credential).length).toBeGreaterThan(
       64 * 1024,

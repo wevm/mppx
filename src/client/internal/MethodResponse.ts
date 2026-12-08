@@ -234,14 +234,22 @@ function parseDecodedCredential(value: unknown): Credential.Credential | undefin
   if (!isRecord(value.challenge) || !isRecord(value.payload)) return undefined
   if (value.source !== undefined && typeof value.source !== 'string') return undefined
 
-  const { opaque: rawOpaque, ...restChallenge } = value.challenge
+  const { meta: rawMeta, opaque: rawOpaque, ...restChallenge } = value.challenge
   let challengeInput: Record<string, unknown> = value.challenge
-  if (rawOpaque !== undefined && typeof rawOpaque !== 'string') {
-    if (!isStringRecord(rawOpaque)) return undefined
-    challengeInput = {
-      ...restChallenge,
-      ...(restChallenge.meta === undefined ? { meta: rawOpaque } : {}),
-      opaque: PaymentRequest.serialize(rawOpaque),
+  if (rawOpaque !== undefined) {
+    if (typeof rawOpaque === 'string') {
+      challengeInput = {
+        ...restChallenge,
+        ...(isStringRecord(rawMeta) ? { meta: rawMeta } : {}),
+        opaque: rawOpaque,
+      }
+    } else {
+      if (!isStringRecord(rawOpaque)) return undefined
+      challengeInput = {
+        ...restChallenge,
+        meta: isStringRecord(rawMeta) ? rawMeta : rawOpaque,
+        opaque: PaymentRequest.serialize(rawOpaque),
+      }
     }
   }
 

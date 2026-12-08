@@ -384,13 +384,6 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
     const paymentPreferences = resolvePaymentPreferences(callerHeaders, resolvedAcceptPayment)
     const signal = resolveRequestSignal(input, init)
-    // Under spending options the body is read before sending (below), so an abort must stop it.
-    const capturedBody = captureRequestBody(
-      input,
-      init,
-      callerHeaders,
-      spender.prepare ? signal : undefined,
-    )
     const initialRequest = prepareInitialRequest(
       input,
       init,
@@ -398,6 +391,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       paymentPreferences.header,
       hasExplicitAcceptPayment,
       acceptPaymentPolicy,
+    )
+    const initialHeaders = new Headers(initialRequest.headers)
+    // Under spending options the body is read before sending (below), so an abort must stop it.
+    const capturedBody = captureRequestBody(
+      input,
+      init,
+      initialHeaders,
+      spender.prepare ? signal : undefined,
     )
     // `McpClient.wrap` pays the tool calls it tags itself, outside this fetch, so this fetch's
     // spending options would not bound them: refuse to send one instead.
@@ -432,7 +433,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
 
     // Whether the first request already carried a Payment credential the caller attached.
     const initialCredentialSent =
-      hasPaymentCredential(callerHeaders) ||
+      hasPaymentCredential(initialHeaders) ||
       Mcp_protocol.hasCredential(transportRequest as RequestInit | undefined)
     let challenge: Challenge.Challenge | undefined
     let challenges: readonly Challenge.Challenge[] | undefined
@@ -443,7 +444,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // Set when a 402 answers a push payment the client or caller already broadcast.
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
       methods,
-      callerHeaders,
+      initialHeaders,
       transportRequest as RequestInit | undefined,
     )
 
