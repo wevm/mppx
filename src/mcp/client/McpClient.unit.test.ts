@@ -806,6 +806,47 @@ describe('MCP client replayed credentials', () => {
     expect(calls).toHaveLength(1)
   })
 
+  test('does not repay when attached decoded broadcast credential has null opaque', async () => {
+    const { calls, createCredential, mcp } = setup(() => {
+      throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+        challenges: [challenge],
+        httpStatus: 402,
+      })
+    })
+    const attached = {
+      challenge: {
+        ...Challenge.from({
+          id: 'null-opaque-tempo-push',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'api.example.com',
+          request: {
+            amount: '1000',
+            currency: '0x20c0000000000000000000000000000000000000',
+            recipient: '0x0000000000000000000000000000000000000001',
+          },
+        }),
+        opaque: null,
+      },
+      payload: { hash: '0xnullopaquehash', type: 'hash' },
+    }
+
+    const error = await mcp
+      .callTool({
+        name: 'paid_tool',
+        _meta: { [core_Mcp.credentialMetaKey]: attached },
+      })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'null-opaque-tempo-push' },
+      transactionHash: '0xnullopaquehash',
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+  })
+
   test('still pays a fresh Challenge after another verification failure', async () => {
     const { calls, createCredential, mcp } = setup((call) => {
       if (call === 1)

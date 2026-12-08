@@ -170,6 +170,46 @@ describe('MethodResponse.getAttachedBroadcastPayment', () => {
     expect(MethodResponse.getDecodedAttachedBroadcastPayment([noopMethod], small)).toBeUndefined()
   })
 
+  test('treats null opaque, meta, and source as absent when classifying decoded credentials', () => {
+    const nullOpaque = {
+      challenge: { ...makeTempoChallenge({ id: 'null-opaque' }), opaque: null },
+      payload: { hash, type: 'hash' },
+      source: null,
+    }
+    expect(
+      MethodResponse.getDecodedAttachedBroadcastPayment([noopMethod], nullOpaque),
+    ).toMatchObject({
+      challenge: { id: 'null-opaque' },
+      transactionHash: hash,
+    })
+
+    const nullOpaqueWithMeta = {
+      challenge: {
+        ...makeTempoChallenge({ id: 'null-opaque-with-meta' }),
+        meta: { orderId: 'ord-1' },
+        opaque: null,
+      },
+      payload: { hash, type: 'hash' },
+    }
+    expect(
+      MethodResponse.getDecodedAttachedBroadcastPayment([noopMethod], nullOpaqueWithMeta),
+    ).toMatchObject({
+      challenge: { id: 'null-opaque-with-meta', meta: { orderId: 'ord-1' } },
+      transactionHash: hash,
+    })
+
+    const nullMeta = {
+      challenge: { ...makeTempoChallenge({ id: 'null-meta' }), meta: null },
+      payload: { hash, type: 'hash' },
+    }
+    expect(MethodResponse.getDecodedAttachedBroadcastPayment([noopMethod], nullMeta)).toMatchObject(
+      {
+        challenge: { id: 'null-meta' },
+        transactionHash: hash,
+      },
+    )
+  })
+
   test('ignores non-broadcast and malformed decoded credential objects', () => {
     const challenge = makeTempoChallenge()
     const cases: unknown[] = [

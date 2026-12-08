@@ -232,11 +232,12 @@ function classifyAttachedBroadcastPayment(
 function parseDecodedCredential(value: unknown): Credential.Credential | undefined {
   if (!isRecord(value)) return undefined
   if (!isRecord(value.challenge) || !isRecord(value.payload)) return undefined
-  if (value.source !== undefined && typeof value.source !== 'string') return undefined
+  if (value.source !== undefined && value.source !== null && typeof value.source !== 'string')
+    return undefined
 
   const { meta: rawMeta, opaque: rawOpaque, ...restChallenge } = value.challenge
-  let challengeInput: Record<string, unknown> = value.challenge
-  if (rawOpaque !== undefined) {
+  let challengeInput: Record<string, unknown> = restChallenge
+  if (rawOpaque !== undefined && rawOpaque !== null) {
     if (typeof rawOpaque === 'string') {
       challengeInput = {
         ...restChallenge,
@@ -251,6 +252,23 @@ function parseDecodedCredential(value: unknown): Credential.Credential | undefin
         opaque: PaymentRequest.serialize(rawOpaque),
       }
     }
+  } else if (rawMeta !== undefined && rawMeta !== null) {
+    if (isStringRecord(rawMeta)) {
+      challengeInput = {
+        ...restChallenge,
+        meta: rawMeta,
+        opaque: PaymentRequest.serialize(rawMeta),
+      }
+    } else {
+      try {
+        challengeInput = {
+          ...restChallenge,
+          opaque: PaymentRequest.serialize(rawMeta as Record<string, string>),
+        }
+      } catch {
+        return undefined
+      }
+    }
   }
 
   const challenge = Challenge.Schema.safeParse(challengeInput)
@@ -259,7 +277,9 @@ function parseDecodedCredential(value: unknown): Credential.Credential | undefin
   return {
     challenge: challenge.data as Challenge.Challenge,
     payload: value.payload,
-    ...(value.source ? { source: value.source } : {}),
+    ...(typeof value.source === 'string' && value.source.length > 0
+      ? { source: value.source }
+      : {}),
   }
 }
 
