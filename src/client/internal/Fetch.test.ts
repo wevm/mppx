@@ -2739,6 +2739,26 @@ describe('Fetch.from: 402 retry path', () => {
     expect(createCredential).toHaveBeenCalledTimes(1)
   })
 
+  test('returns a bodiless 402 to a paid HEAD retry offered the same Challenge without a prepared Credential', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      const response = make402({ id: 'head' })
+      return new Response(null, { headers: response.headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({
+      fetch: mockFetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+    expect(response.status).toBe(402)
+    expect(requests).toBe(2)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
   test('resends the same Credential when a paid HEAD retry is offered the same Challenge', async () => {
     const settlements: MethodResponse.AttemptOutcome['status'][] = []
     const method = trackedMethod(settlements)
