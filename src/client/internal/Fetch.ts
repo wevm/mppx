@@ -10,6 +10,7 @@ import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import { exactText } from '../../internal/exactText.js'
 import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
+import * as x402_Types from '../../internal/x402/Types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
 import * as Spend from '../Spend.js'
@@ -435,6 +436,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     const initialCredentialSent =
       hasPaymentCredential(initialHeaders) ||
       Mcp_protocol.hasCredential(transportRequest as RequestInit | undefined)
+    const isHead = requestMethod(initialRequest.input, fetchInit as RequestInit) === 'HEAD'
+    // A HEAD response has no body for a replay's invalid-challenge problem, so an x402
+    // credential the caller attached counts as sent too: a 402 answering it may be a replay.
+    const headCredentialSent =
+      isHead &&
+      (initialCredentialSent ||
+        initialHeaders.has(x402_Types.paymentSignatureHeader) ||
+        initialHeaders.has(x402_Types.legacyPaymentSignatureHeader))
     let challenge: Challenge.Challenge | undefined
     let challenges: readonly Challenge.Challenge[] | undefined
     let mi: methods[number] | undefined
@@ -500,9 +509,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
         // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
         // the Challenge of a Credential this client can send again.
+        const paidHeadRetry = isHead && (retry > 0 || headCredentialSent)
         if (
-          (retry > 0 || initialCredentialSent) &&
-          requestMethod(initialRequest.input, fetchInit as RequestInit) === 'HEAD' &&
+          paidHeadRetry &&
           !(
             preparedCredential?.method === selected.method &&
             preparedCredential?.key === retryKey(selected.challenge)
@@ -554,6 +563,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           })
           canReusePrevious = sameAttempt && !settled
         }
+        // A paid HEAD retry resends its Credential or stops: once the previous attempt settled
+        // (a session open its receipt acknowledged), a new Credential would pay again.
+        if (paidHeadRetry && !canReusePrevious) return response
         preparedCredential = canReusePrevious ? previousCredential : undefined
         // This round's payment, and the credential its spending checks already cover.
         const spend = SpendGate.payment(

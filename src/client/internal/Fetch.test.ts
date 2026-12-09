@@ -2782,6 +2782,62 @@ describe('Fetch.from: 402 retry path', () => {
     expect(authorizations[2]).toBe(authorizations[1])
   })
 
+  test('signs no second Credential when a paid HEAD retry is offered a Challenge whose attempt settled', async () => {
+    const settlements: MethodResponse.AttemptOutcome['status'][] = []
+    const createCredential = vi.fn(async (parameters: object) => {
+      const attempt = MethodResponse.getAttempt(parameters)
+      if (attempt)
+        attempt.settle = (outcome) => {
+          settlements.push(outcome.status)
+          // A session's open settles on its receipt, even while the request is pending.
+          return true
+        }
+      return 'credential'
+    })
+    const method = { ...noopMethod, createCredential }
+    MethodChallenge.register(method, () => undefined)
+    MethodResponse.register(method, ({ response }) => response)
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      const response = make402({ id: 'head' })
+      return new Response(null, { headers: response.headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+    expect(response.status).toBe(402)
+    expect(requests).toBe(2)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([x402_Types.paymentSignatureHeader, x402_Types.legacyPaymentSignatureHeader])(
+    'does not pay a 402 answering a HEAD sent with a %s header',
+    async (header) => {
+      const createCredential = vi.fn(async () => 'credential')
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async () => {
+        requests++
+        const response = makeCombined402({ id: `head-${requests}` })
+        return new Response(null, { headers: response.headers, status: 402 })
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { [header]: 'caller-signature' },
+        method: 'HEAD',
+      })
+
+      expect(response.status).toBe(402)
+      expect(requests).toBe(1)
+      expect(createCredential).not.toHaveBeenCalled()
+    },
+  )
+
   test('does not pay again after a 402 answers a push payment', async () => {
     const createCredential = vi.fn(async () => 'credential')
     const method = MethodResponse.registerBroadcastHash(
