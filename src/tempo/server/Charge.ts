@@ -1,5 +1,6 @@
 import { Hash, Hex, Json, Secp256k1 } from 'ox'
 import * as SignatureEnvelope from 'ox/tempo/SignatureEnvelope'
+import * as SignaturePreAuthorized from 'ox/tempo/SignaturePreAuthorized'
 import {
   type Address,
   type Client as viem_Client,
@@ -487,6 +488,13 @@ export function charge<const parameters extends charge.Parameters>(
 
     const valid = await verifyTypedData(client, {
       address: source.address,
+      // A TIP-1165 pre-authorized signature bundles the root key's authorization of an access
+      // key the chain may not have registered yet. Tempo's `verifyHash` accepts it only in
+      // `allowAccessKey` mode, after it checks that the account's root key signed the
+      // authorization for this chain, that it is unexpired, and that the key is not revoked.
+      ...(SignaturePreAuthorized.validate(payload.signature as `0x${string}`)
+        ? { mode: 'allowAccessKey' }
+        : {}),
       ...Proof.typedData({
         account: source.address,
         chainId: resolvedChainId,

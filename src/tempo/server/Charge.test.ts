@@ -1,8 +1,13 @@
 import { Challenge, Credential, Errors, Receipt } from 'mppx'
 import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx as Mppx_server, tempo as tempoOffers } from 'mppx/server'
-import { P256, type Hex, WebAuthnP256 } from 'ox'
-import { SignatureEnvelope, TxEnvelopeTempo } from 'ox/tempo'
+import { P256, type Hex, Signature, WebAuthnP256 } from 'ox'
+import {
+  KeyAuthorization,
+  SignatureEnvelope,
+  SignaturePreAuthorized,
+  TxEnvelopeTempo,
+} from 'ox/tempo'
 import {
   createClient,
   custom,
@@ -13,6 +18,7 @@ import {
   maxUint256,
   parseSignature,
   parseUnits,
+  zeroAddress,
 } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import {
@@ -5031,6 +5037,170 @@ describe('tempo', () => {
         }
       })
     }
+
+    describe('unregistered access key with a pre-authorized signature (TIP-1165)', () => {
+      async function createPendingAccessKey(parameters: {
+        chainId?: number | undefined
+        expiry?: number | undefined
+        rootAccount: (typeof accounts)[number]
+        signer?: (typeof accounts)[number] | undefined
+      }) {
+        const { chainId = chain.id, expiry, rootAccount, signer = rootAccount } = parameters
+        const privateKey = Secp256k1.randomPrivateKey()
+        const authorization = KeyAuthorization.from({
+          address: Account.fromSecp256k1(privateKey).address,
+          chainId: BigInt(chainId),
+          ...(expiry !== undefined ? { expiry } : {}),
+          type: 'secp256k1',
+        })
+        const keyAuthorization: KeyAuthorization.Signed = KeyAuthorization.from(authorization, {
+          signature: Signature.fromHex(
+            await signer.sign!({ hash: KeyAuthorization.getSignPayload(authorization) }),
+          ),
+        })
+        return Account.fromSecp256k1(privateKey, { access: rootAccount, keyAuthorization })
+      }
+
+      async function prove(accessKey: Account.AccessKeyAccount) {
+        const httpServer = await Http.createServer(async (req, res) => {
+          const result = await Mppx_server.toNodeListener(
+            server.charge({ amount: '0', decimals: 6 }),
+          )(req, res)
+          if (result.status === 402) return
+          res.end('OK')
+        })
+
+        try {
+          const challenge = Challenge.fromResponse(await fetch(httpServer.url), {
+            methods: [tempo_client.charge()],
+          })
+          const signature = await signTypedData(client, {
+            account: accessKey,
+            ...Proof.typedData({
+              account: accessKey.address,
+              chainId: chain.id,
+              challengeId: challenge.id,
+              realm: challenge.realm,
+            }),
+          })
+          const response = await fetch(httpServer.url, {
+            headers: {
+              Authorization: Credential.serialize(
+                Credential.from({
+                  challenge,
+                  payload: { signature, type: 'proof' as const },
+                  source: Proof.proofSource({ address: accessKey.address, chainId: chain.id }),
+                }),
+              ),
+            },
+          })
+          return {
+            detail:
+              response.status === 200
+                ? undefined
+                : ((await response.json()) as { detail: string }).detail,
+            signature,
+            status: response.status,
+          }
+        } finally {
+          httpServer.close()
+        }
+      }
+
+      test('behavior: accepts proof from an unregistered access key via SDK', async () => {
+        const rootAccount = accounts[1]
+        const accessKey = await createPendingAccessKey({ rootAccount })
+        const mppx = Mppx_client.create({
+          polyfill: false,
+          methods: [tempo_client({ account: accessKey, getClient: () => client })],
+        })
+        const proofServer = Mppx_server.create({
+          methods: [
+            tempo_server.charge({
+              account: accounts[0],
+              currency: asset,
+              getClient: () => client,
+            }),
+          ],
+          realm: 'localhost',
+          secretKey,
+        })
+        const httpServer = await Http.createServer(async (req, res) => {
+          const result = await Mppx_server.toNodeListener(
+            proofServer.charge({ amount: '0', decimals: 6 }),
+          )(req, res)
+          if (result.status === 402) return
+          res.end('OK')
+        })
+
+        try {
+          const response = await mppx.fetch(httpServer.url)
+          expect(response.status).toBe(200)
+          expect(Receipt.fromResponse(response).status).toBe('success')
+
+          // The chain has not registered the access key.
+          const metadata = await Actions.accessKey.getMetadata(client, {
+            account: rootAccount.address,
+            accessKey,
+          })
+          expect(metadata.address).toBe(zeroAddress)
+        } finally {
+          httpServer.close()
+        }
+      })
+
+      test('behavior: proof carries the key authorization', async () => {
+        const accessKey = await createPendingAccessKey({ rootAccount: accounts[1] })
+        const { signature, status } = await prove(accessKey)
+        expect(status).toBe(200)
+        expect(SignaturePreAuthorized.validate(signature)).toBe(true)
+        expect(SignaturePreAuthorized.unwrap(signature).keyAuthorization.address).toBe(
+          accessKey.accessKeyAddress,
+        )
+      })
+
+      test.each([
+        {
+          name: 'key authorization signed by another root key',
+          parameters: { signer: accounts[2] },
+        },
+        {
+          name: 'key authorization for another chain',
+          parameters: { chainId: chain.id + 1 },
+        },
+        {
+          name: 'expired key authorization',
+          parameters: { expiry: Math.floor(Date.now() / 1000) - 60 },
+        },
+      ])('behavior: rejects proof with $name', async ({ parameters }) => {
+        const accessKey = await createPendingAccessKey({ ...parameters, rootAccount: accounts[1] })
+        const { detail, signature, status } = await prove(accessKey)
+        expect(SignaturePreAuthorized.validate(signature)).toBe(true)
+        expect(status).toBe(402)
+        expect(detail).toContain('Proof signature does not match source.')
+      })
+
+      test('behavior: rejects proof from an access key revoked on chain', async () => {
+        const rootAccount = accounts[1]
+        const accessKey = await createPendingAccessKey({ rootAccount })
+        await Actions.accessKey.authorizeSync(client, {
+          account: rootAccount,
+          accessKey,
+          feeToken: asset,
+        })
+        await fundAccount({ address: rootAccount.address, token: asset })
+        await Actions.accessKey.revokeSync(client, {
+          account: rootAccount,
+          accessKey,
+          feeToken: asset,
+        })
+
+        const { detail, signature, status } = await prove(accessKey)
+        expect(SignaturePreAuthorized.validate(signature)).toBe(true)
+        expect(status).toBe(402)
+        expect(detail).toContain('Proof signature does not match source.')
+      })
+    })
 
     test.each([
       {
