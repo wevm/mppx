@@ -722,6 +722,24 @@ async function handleSseStream(
   }
 }
 
+/**
+ * Amount to report when a session channel closes. The close voucher signs the client's
+ * cumulative total, but the server settles only what it charged, which its receipt reports
+ * as `spent`. Falls back to the signed total, labelled as authorized, when no receipt
+ * `spent` is available.
+ */
+export function closeSummary(
+  receipt: Record<string, unknown> | undefined,
+  signedCumulative: bigint,
+): { label: 'Spent' | 'Authorized'; amount: bigint } {
+  const spent = receipt?.spent
+  if (typeof spent === 'string' && /^\d+$/.test(spent)) {
+    const amount = BigInt(spent)
+    if (amount <= signedCumulative) return { label: 'Spent', amount }
+  }
+  return { label: 'Authorized', amount: signedCumulative }
+}
+
 async function closeChannel(opts: {
   channelId: string
   cumulativeAmount: bigint
@@ -764,18 +782,20 @@ async function closeChannel(opts: {
     if (opts.verbose >= 1) {
       const closeReceiptHeader = closeRes.headers.get(Constants.Headers.paymentReceipt)
       let closeTxHash: string | undefined
+      let closeReceipt: Record<string, unknown> | undefined
       if (closeReceiptHeader) {
         try {
-          const r = JSON.parse(Base64.toString(closeReceiptHeader)) as Record<string, unknown>
-          if (typeof r.txHash === 'string') closeTxHash = r.txHash
+          closeReceipt = JSON.parse(Base64.toString(closeReceiptHeader)) as Record<string, unknown>
+          if (typeof closeReceipt.txHash === 'string') closeTxHash = closeReceipt.txHash
         } catch {}
       }
+      const summary = closeSummary(closeReceipt, opts.cumulativeAmount)
       const txInfo =
         closeTxHash && opts.explorerUrl
           ? ` ${pc.dim(link(`${opts.explorerUrl}/tx/${closeTxHash}`, closeTxHash))}`
           : ''
       opts.info(
-        `${pc.dim('Channel closed.')} ${pc.dim(`Spent ${fmtBalance(opts.cumulativeAmount, opts.tokenSymbol, opts.tokenDecimals)}.`)}${txInfo}\n`,
+        `${pc.dim('Channel closed.')} ${pc.dim(`${summary.label} ${fmtBalance(summary.amount, opts.tokenSymbol, opts.tokenDecimals)}.`)}${txInfo}\n`,
       )
     }
   } else {
