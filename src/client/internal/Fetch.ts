@@ -497,6 +497,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           outcomeUnknown = pushedPayment
           throw pushedPayment
         }
+        // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
+        // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
+        // the Challenge of a Credential this client can send again.
+        if (
+          (retry > 0 || initialCredentialSent) &&
+          requestMethod(initialRequest.input, fetchInit as RequestInit) === 'HEAD' &&
+          !(
+            preparedCredential?.method === selected.method &&
+            preparedCredential?.key === retryKey(selected.challenge)
+          )
+        ) {
+          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          return response
+        }
 
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
@@ -1613,9 +1627,7 @@ async function resolvePaymentRetryInput(
     )
   }
 
-  const method = (
-    init.method ?? (fallback instanceof Request ? fallback.method : 'GET')
-  ).toUpperCase()
+  const method = requestMethod(fallback, init)
   // Fetch does not expose the redirect chain, so a non-GET/HEAD request may
   // have become a GET before reaching the challenge (301/302/303).
   if (response.redirected && method !== 'GET' && method !== 'HEAD')
@@ -1678,6 +1690,11 @@ export function skippedChallengeCount(response: unknown): number {
 export function retryKey(challenge: Challenge.Challenge): string {
   const { description: _description, ...rest } = challenge
   return Json.canonicalize(rest)
+}
+
+/** The uppercase HTTP method of a request given as fetch input and init. */
+function requestMethod(input: RequestInfo | URL, init: RequestInit | undefined): string {
+  return (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
 }
 
 /**
