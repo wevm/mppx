@@ -1,11 +1,10 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import * as Challenge from '../Challenge.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
-import * as ChallengeMeta from '../internal/challengeMeta.js'
 import type * as Method from '../Method.js'
-import * as PaymentRequest from '../PaymentRequest.js'
 import type { Config } from './config.js'
 import type * as Extension from './Extension.js'
 import {
@@ -122,7 +121,8 @@ export async function loadConfig(
 ): Promise<{ config: Config; path: string } | undefined> {
   const configPath = resolveConfigPath(configFile)
   if (!configPath) return undefined
-  const mod = await import(configPath)
+  // A file URL keeps # and % in the filename instead of reading them as URL syntax.
+  const mod = await import(pathToFileURL(configPath).href)
   return { config: (mod.default ?? mod) as Config, path: configPath }
 }
 
@@ -150,44 +150,8 @@ export function assertSamePaymentRequest(
   approved: Challenge.Challenge,
   retry: Challenge.Challenge,
 ): void {
-  function paymentTerms(challenge: Challenge.Challenge): string {
-    const request = { ...challenge.request }
-    if (challenge.method === 'tempo' && challenge.intent === 'session') {
-      const methodDetails = { ...(request.methodDetails as Record<string, unknown> | undefined) }
-      // Snapshots advance session state; the session method validates them against
-      // the unchanged payment terms before authorizing the next credential.
-      delete methodDetails.sessionSnapshot
-      if (Object.keys(methodDetails).length) request.methodDetails = methodDetails
-      else delete request.methodDetails
-    }
-    const { meta: _, opaque: __, ...rest } = challenge
-    return JSON.stringify([
-      Challenge.serialize({ ...rest, request, id: approved.id, expires: approved.expires }),
-      stableOpaque(challenge),
-    ])
-  }
-  if (paymentTerms(retry) !== paymentTerms(approved))
+  if (!Challenge.isSamePayment(approved, retry))
     throw new Error(
       'Payment request changed on retry. Run the command again to approve the new payment.',
     )
-}
-
-/**
- * Returns a Challenge's opaque value without the per-issuance nonces mppx servers add
- * (`_mpp_nonce` and the legacy `_mppx_nonce`, `_mppx_identity`), which differ on every Challenge for the same payment.
- */
-function stableOpaque(challenge: Challenge.Challenge): string | undefined {
-  const opaque =
-    challenge.opaque ?? (challenge.meta ? PaymentRequest.serialize(challenge.meta) : undefined)
-  if (opaque === undefined) return undefined
-  let meta: unknown
-  try {
-    meta = PaymentRequest.deserialize(opaque)
-  } catch {
-    return opaque
-  }
-  // Only metadata objects carry the reserved nonces; keep any other opaque value as is.
-  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return opaque
-  const stable = ChallengeMeta.routeMeta(meta as Record<string, string>)
-  return stable ? PaymentRequest.serialize(stable) : undefined
 }

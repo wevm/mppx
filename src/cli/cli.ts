@@ -1724,7 +1724,10 @@ const sign = Cli.create('sign', {
     account: z.string().optional().describe('Account name (env: MPPX_ACCOUNT)'),
     challenge: z.string().optional().describe('WWW-Authenticate challenge value'),
     config: z.string().optional().describe('Path to config file'),
-    dryRun: z.boolean().optional().describe('Validate and parse the challenge without signing'),
+    dryRun: z
+      .boolean()
+      .optional()
+      .describe('Validate the challenge and print it decoded, without signing'),
     autoSwap: z.boolean().optional().describe('Auto-swap source tokens into payment currency'),
     methodOpt: z
       .array(z.string())
@@ -1738,7 +1741,16 @@ const sign = Cli.create('sign', {
       .describe('RPC endpoint, defaults to public RPC for chain (env: MPPX_RPC_URL)'),
     slippage: z.number().optional().describe('Tempo auto-swap max slippage percentage'),
   }),
-  output: z.object({ authorization: z.string() }),
+  output: z.object({
+    authorization: z
+      .string()
+      .optional()
+      .describe('Authorization header value (absent with --dry-run)'),
+    challenges: z
+      .array(z.record(z.string(), z.unknown()))
+      .optional()
+      .describe('Decoded challenges (--dry-run only)'),
+  }),
   alias: {
     account: 'a',
     challenge: 'C',
@@ -1781,7 +1793,9 @@ const sign = Cli.create('sign', {
 
     if (c.options.dryRun) {
       process.stderr.write('Challenge is valid.\n')
-      return undefined as never
+      return outputResult(c, { challenges }, () => {
+        console.log(JSON.stringify(challenges, null, 2))
+      })
     }
 
     // Skip offers a legacy server escaped as `\\uXXXX`: the server would reject their credential.

@@ -2,6 +2,7 @@ import { Base64, Bytes, Hash } from 'ox'
 
 import * as Constants from './Constants.js'
 import * as Errors from './Errors.js'
+import * as ChallengeMeta from './internal/challengeMeta.js'
 import { constantTimeEqual } from './internal/constantTimeEqual.js'
 import type { OneOf } from './internal/types.js'
 import type * as Method from './Method.js'
@@ -58,7 +59,7 @@ class UnsupportedCredentialHeaderError extends Error {
 export const Schema = z.object({
   /** Optional human-readable description of the payment. */
   description: z.optional(z.string()),
-  /** Optional digest of the request body (format: "sha-256=base64hash"). */
+  /** Optional digest of the request body (RFC 9530 format: "sha-256=:base64hash:"). */
   digest: z.optional(z.string().check(z.regex(/^sha-256=/, 'Invalid digest format'))),
   /** Optional expiration timestamp (ISO 8601). */
   expires: z.optional(z.datetime()),
@@ -860,8 +861,11 @@ function paymentChunks(value: string): string[] {
 /**
  * Verifies that a challenge ID matches the expected HMAC for the given parameters.
  *
+ * Pass several secret keys to keep verifying Challenges issued under a previous key while
+ * rotating it: the Challenge is valid when its ID matches the HMAC under any of them.
+ *
  * @param challenge - The challenge to verify.
- * @param options - Options including the secret key.
+ * @param options - Options including the secret key or keys.
  * @returns True if the challenge ID is valid, false otherwise.
  *
  * @example
@@ -872,22 +876,88 @@ function paymentChunks(value: string): string[] {
  * ```
  */
 export function verify(challenge: Challenge, options: verify.Options): boolean {
-  let expectedId: string
+  // Every issued ID has the same length, so any other ID can't match and costs no further work.
+  if (challenge.id.length !== idLength) return false
+  const secretKeys = typeof options.secretKey === 'string' ? [options.secretKey] : options.secretKey
+  if (secretKeys.length === 0) return false
+  let input: Uint8Array
   try {
-    expectedId = computeId(challenge, options)
+    input = Bytes.fromString(idBindingInput(challenge))
   } catch (error) {
     // A challenge that selects an unsupported credential header was never issued by this server.
     if (error instanceof UnsupportedCredentialHeaderError) return false
     throw error
   }
-  return constantTimeEqual(challenge.id, expectedId)
+  // Build the binding input once and only recompute the HMAC for each key.
+  for (const secretKey of secretKeys)
+    if (constantTimeEqual(challenge.id, hmacId(input, secretKey))) return true
+  return false
 }
 
 export declare namespace verify {
   type Options = {
-    /** Secret key for HMAC-bound challenge ID verification. */
-    secretKey: string
+    /** Secret key for HMAC-bound challenge ID verification, or several keys during a rotation. */
+    secretKey: string | readonly string[]
   }
+}
+
+/**
+ * Whether two challenges ask for the same payment, so a credential for `next` pays what the
+ * payer approved in `approved`.
+ *
+ * Servers issue a new challenge on every 402, so its `id` and `expires` change, and mppx adds issuance-only metadata to `opaque` (a per-issuance
+ * nonce, under `_mpp_nonce` or the legacy `_mppx_nonce`, and other reserved keys). Tempo
+ * sessions also advance `sessionSnapshot`. This ignores those and compares everything else:
+ * realm, method, intent, request, description, digest and the server's own metadata.
+ *
+ * Use it when a payer approves a challenge, then fetches a fresh one before paying.
+ *
+ * @example
+ * ```ts
+ * import { Challenge } from 'mppx'
+ *
+ * const next = Challenge.fromResponse(await fetch(url))
+ * if (!Challenge.isSamePayment(approved, next))
+ *   throw new Error('Payment changed after approval.')
+ * ```
+ */
+export function isSamePayment(approved: Challenge, next: Challenge): boolean {
+  return paymentTerms(approved) === paymentTerms(next)
+}
+
+/** A challenge's payment terms, without the fields that change on every issuance. */
+function paymentTerms(challenge: Challenge): string {
+  const request = { ...challenge.request }
+  if (challenge.method === 'tempo' && challenge.intent === 'session') {
+    const methodDetails = { ...(request.methodDetails as Record<string, unknown> | undefined) }
+    // Snapshots advance session state; the session method validates them against
+    // the unchanged payment terms before authorizing the next credential.
+    delete methodDetails.sessionSnapshot
+    if (Object.keys(methodDetails).length) request.methodDetails = methodDetails
+    else delete request.methodDetails
+  }
+  const { meta: _meta, opaque: _opaque, ...rest } = challenge
+  return JSON.stringify([
+    serialize({ ...rest, request, id: 'payment-terms', expires: undefined }),
+    stableOpaque(challenge),
+  ])
+}
+
+/** A challenge's opaque value without the issuance-only metadata mppx servers add. */
+function stableOpaque(challenge: Challenge): string | undefined {
+  const opaque =
+    challenge.opaque ?? (challenge.meta ? PaymentRequest.serialize(challenge.meta) : undefined)
+  if (opaque === undefined) return undefined
+  let meta: unknown
+  try {
+    meta = PaymentRequest.deserialize(opaque)
+  } catch {
+    return opaque
+  }
+  // Only metadata objects carry the reserved keys; keep any other opaque value as is.
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return opaque
+  const stable = ChallengeMeta.routeMeta(meta as Record<string, string>)
+  return stable ? PaymentRequest.serialize(stable) : undefined
 }
 
 /** Extracts parsed server-defined correlation data from a challenge when available. */
@@ -988,10 +1058,14 @@ function computeId(challenge: Omit<Challenge, 'id'>, options: { secretKey: strin
   // use an empty string when absent so the slot count is stable — this avoids
   // ambiguity between e.g. (expires set, no digest) vs (no expires, digest set)
   // and means adding a new optional field changes all HMACs exactly once.
-  const input = idBindingInput(challenge)
+  return hmacId(Bytes.fromString(idBindingInput(challenge)), options.secretKey)
+}
 
-  const key = Bytes.fromString(options.secretKey)
-  const data = Bytes.fromString(input)
-  const mac = Hash.hmac256(key, data, { as: 'Bytes' })
+/** Length of a challenge ID: an unpadded base64url HMAC-SHA256. */
+const idLength = 43
+
+/** HMAC-SHA256 of a challenge's binding input under one secret key, as unpadded base64url. */
+function hmacId(input: Uint8Array, secretKey: string): string {
+  const mac = Hash.hmac256(Bytes.fromString(secretKey), input, { as: 'Bytes' })
   return Base64.fromBytes(mac, { url: true, pad: false })
 }

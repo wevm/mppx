@@ -52,32 +52,58 @@ export function hasNonce(challenge: {
  */
 const expiryGraceKey = '_mppx_expiry_grace'
 
+/**
+ * Marker value this release issues. Earlier releases issued `'1'` and held only Zone withdrawal
+ * claims through the grace, so only `'2'` grants the grace to `hash` credentials.
+ */
+const expiryGraceVersion = '2'
+
 /** Sets the expiry grace marker when `grace` is true and removes any copy of it otherwise. */
 export function withExpiryGrace(
   meta: Record<string, string> | undefined,
   grace: boolean,
 ): Record<string, string> | undefined {
   const { [expiryGraceKey]: _, ...rest } = meta ?? {}
-  if (grace) return { ...rest, [expiryGraceKey]: '1' }
+  if (grace) return { ...rest, [expiryGraceKey]: expiryGraceVersion }
   return meta === undefined || !(expiryGraceKey in meta) ? meta : rest
 }
 
+/** The expiry grace marker's value, read from `opaque` when present and `meta` otherwise. */
+function expiryGrace(challenge: {
+  meta?: Record<string, string> | undefined
+  opaque?: string | undefined
+}): unknown {
+  const { meta, opaque } = challenge
+  if (opaque === undefined) return meta?.[expiryGraceKey]
+  try {
+    const decoded = PaymentRequest.deserialize(opaque) as Record<string, unknown>
+    return decoded?.[expiryGraceKey]
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * Whether the challenge carries the expiry grace marker. Reads `opaque` when present, the
- * value the challenge HMAC covers, and `meta` only otherwise.
+ * Whether the challenge carries the expiry grace marker, from this or an earlier release. Reads
+ * `opaque` when present, the value the challenge HMAC covers, and `meta` only otherwise.
  */
 export function hasExpiryGrace(challenge: {
   meta?: Record<string, string> | undefined
   opaque?: string | undefined
 }): boolean {
-  const { meta, opaque } = challenge
-  if (opaque === undefined) return meta?.[expiryGraceKey] === '1'
-  try {
-    const decoded = PaymentRequest.deserialize(opaque) as Record<string, unknown>
-    return decoded?.[expiryGraceKey] === '1'
-  } catch {
-    return false
-  }
+  const grace = expiryGrace(challenge)
+  return grace === '1' || grace === expiryGraceVersion
+}
+
+/**
+ * Whether the challenge carries the expiry grace marker this release issues, which an earlier
+ * release never did: only such a challenge's transaction hash claims last through the grace.
+ */
+export function hasHashExpiryGrace(challenge: {
+  meta?: Record<string, string> | undefined
+  opaque?: string | undefined
+}): boolean {
+  return expiryGrace(challenge) === expiryGraceVersion
 }
 
 /** Issuance-only identity nonce of earlier mppx releases with payment-stage verifiers; still ignored. */

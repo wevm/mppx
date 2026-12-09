@@ -478,7 +478,10 @@ test('requires and obtains a phone attestation through Mppx', async () => {
   const blocked = client('+445550100')
   const forbidden = await blocked.fetch(server.url)
   expect(forbidden.status).toBe(403)
-  expect(await forbidden.text()).toBe('Only US numbers.')
+  expect(await forbidden.json()).toMatchObject({
+    status: 403,
+    detail: 'Only US numbers. No payment was settled.',
+  })
   expect(blocked.asked).toEqual(['phone'])
 })
 

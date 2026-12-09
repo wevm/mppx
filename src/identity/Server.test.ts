@@ -260,11 +260,59 @@ test('server transitions: request-stage rejection', async () => {
   if (state.phase !== 'rejected') throw new Error()
   expect(Object.isFrozen(state.rejection)).toBe(true)
   const response = Identity.Server.toResponse(state)
-  expect([response.status, response.headers.get('X-Why'), await response.text()]).toEqual([
+  expect([
+    response.status,
+    response.headers.get('X-Why'),
+    response.headers.get('Cache-Control'),
+    response.headers.get('Content-Type'),
+    await response.json(),
+  ]).toEqual([
     403,
     'nope',
-    'forbidden proof',
+    'no-store',
+    'application/problem+json',
+    {
+      type: Identity.Server.accessDeniedType,
+      title: 'Access Denied',
+      status: 403,
+      detail: 'forbidden proof. No payment was settled.',
+    },
   ])
+})
+
+test('server transitions: a 403 for a request with a Credential claims nothing about settlement', async () => {
+  const state = Identity.Server.transition(Identity.Server.initial, {
+    type: 'verified',
+    outcome: Identity.Server.decide([{ status: 'forbidden', reason: 'Not on the list.' }]),
+  })
+  if (state.phase !== 'rejected') throw new Error()
+  expect(await Identity.Server.toResponse(state, { credential: true }).json()).toEqual({
+    type: Identity.Server.accessDeniedType,
+    title: 'Access Denied',
+    status: 403,
+    detail: 'Not on the list.',
+  })
+})
+
+test('server transitions: only a 403 rejection gets a Problem Details body', async () => {
+  const { initial, transition, toResponse } = Identity.Server
+  const respond = async (outcome: Identity.Server.Outcome) => {
+    const state = transition(initial, { type: 'verified', outcome })
+    if (state.phase !== 'rejected') throw new Error()
+    return toResponse(state)
+  }
+  const invalid = await respond(await verify([rejecting('invalid')]))
+  expect([invalid.status, invalid.headers.get('Content-Type'), await invalid.text()]).toEqual([
+    401,
+    'text/plain;charset=UTF-8',
+    'invalid proof',
+  ])
+  const forbidden = await respond(
+    Identity.Server.decide([{ status: 'forbidden', reason: 'Not on the list.' }]),
+  )
+  expect(await forbidden.json()).toMatchObject({
+    detail: 'Not on the list. No payment was settled.',
+  })
 })
 
 test('server transitions: paid retry accepted or rejected, authorize falls back to a 402', () => {

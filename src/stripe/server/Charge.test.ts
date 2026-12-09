@@ -1,4 +1,5 @@
 import { Challenge, Credential, Errors, Receipt } from 'mppx'
+import { Mppx as Mppx_client, stripe as stripe_client } from 'mppx/client'
 import { Mppx, stripe } from 'mppx/server'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
@@ -819,6 +820,59 @@ describe('stripe.charge with client', () => {
       }),
     )
     expect(result2.status).toBe(402)
+    if (result2.status !== 402) throw new Error()
+    expect(await result2.challenge.clone().json()).toMatchObject({
+      type: 'https://paymentauth.org/problems/invalid-challenge',
+    })
+  })
+
+  test('behavior: client does not pay a replacement challenge when a settled credential is resubmitted', async () => {
+    const { client, create } = createMockStripeClient()
+    const server = Mppx.create({
+      methods: [
+        stripe.charge({
+          client,
+          networkId: 'internal',
+          paymentMethodTypes: ['card'],
+        }),
+      ],
+      realm,
+      secretKey,
+    })
+    const handle = server.charge({ amount: '1', currency: 'usd', decimals: 2 })
+    const serverFetch: typeof globalThis.fetch = async (input, init) => {
+      const result = await handle(new Request(input, init))
+      if (result.status === 402) return result.challenge
+      return result.withReceipt(Response.json({ ok: true }))
+    }
+
+    // Settle the initial credential once.
+    const initial402 = await serverFetch('https://example.com/resource')
+    const settledCredential = Credential.serialize(
+      Credential.from({
+        challenge: Challenge.fromResponse(initial402),
+        payload: { spt: 'spt_settled_once' },
+      }),
+    )
+    const firstPaid = await serverFetch('https://example.com/resource', {
+      headers: { Authorization: settledCredential },
+    })
+    expect(firstPaid.status).toBe(200)
+
+    // Resubmitting the settled credential through a payment-aware client must not trigger a second charge.
+    const createToken = vi.fn(async () => 'spt_second_charge')
+    const clientMppx = Mppx_client.create({
+      fetch: serverFetch,
+      methods: [stripe_client.charge({ createToken, paymentMethod: 'pm_card_visa' })],
+      polyfill: false,
+    })
+    const replayResponse = await clientMppx.fetch('https://example.com/resource', {
+      headers: { Authorization: settledCredential },
+    })
+
+    expect(replayResponse.status).toBe(402)
+    expect(createToken).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledTimes(2)
   })
 
   test('behavior: receipt contains mock reference', async () => {
@@ -864,5 +918,125 @@ describe('stripe.charge with client', () => {
       Buffer.from(receiptHeader!.replace('Payment ', ''), 'base64url').toString(),
     ) as { reference: string }
     expect(decoded.reference).toBe('pi_custom_ref')
+  })
+})
+
+describe('stripe.charge challenge binding', () => {
+  async function present(options: {
+    issue: { metadata?: Record<string, string> | undefined; networkId: string }
+    route: { metadata?: Record<string, string> | undefined; networkId: string }
+  }) {
+    const { client, create } = createMockStripeClient()
+    const handler = (networkId: string) =>
+      Mppx.create({
+        methods: [stripe.charge({ client, networkId, paymentMethodTypes: ['card'] })],
+        realm,
+        secretKey,
+      })
+    const request = (metadata: Record<string, string> | undefined) => ({
+      amount: '1',
+      currency: 'usd',
+      decimals: 2,
+      ...(metadata !== undefined && { metadata }),
+    })
+
+    const issued = await handler(options.issue.networkId).charge(request(options.issue.metadata))(
+      new Request('https://example.com'),
+    )
+    if (issued.status !== 402) throw new Error()
+    const credential = Credential.from({
+      challenge: Challenge.fromResponse(issued.challenge),
+      payload: { spt: 'spt_test_token' },
+    })
+
+    const result = await handler(options.route.networkId).charge(request(options.route.metadata))(
+      new Request('https://example.com', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+    return { create, result }
+  }
+
+  test('rejects a Credential for a Challenge issued with another networkId', async () => {
+    const { create, result } = await present({
+      issue: { networkId: 'profile_other' },
+      route: { networkId: 'internal' },
+    })
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const body = (await result.challenge.json()) as { detail: string }
+    expect(body.detail).toContain("credential networkId does not match this route's requirements")
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'changed value', issue: { plan: 'free' }, route: { plan: 'pro' } },
+    { name: 'missing from the Challenge', issue: undefined, route: { plan: 'pro' } },
+    { name: 'missing from the route', issue: { plan: 'pro' }, route: undefined },
+  ])('rejects a Credential for a Challenge issued with other metadata ($name)', async (cases) => {
+    const { create, result } = await present({
+      issue: { metadata: cases.issue, networkId: 'internal' },
+      route: { metadata: cases.route, networkId: 'internal' },
+    })
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const body = (await result.challenge.json()) as { detail: string }
+    expect(body.detail).toContain("credential metadata does not match this route's requirements")
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'without metadata first', offers: [undefined, { plan: 'pro' }] },
+    { name: 'with metadata first', offers: [{ plan: 'pro' }, undefined] },
+  ])('settles each composed twin offer that differs only in metadata ($name)', async (cases) => {
+    const create = vi.fn(async () => ({ id: 'pi_mock_123', status: 'succeeded' }))
+    const stripeCharge = stripe.charge({
+      client: { paymentIntents: { create } },
+      networkId: 'internal',
+      paymentMethodTypes: ['card'],
+    })
+    const server = Mppx.create({ methods: [stripeCharge], realm, secretKey })
+    const handler = server.compose(
+      ...cases.offers.map(
+        (metadata) =>
+          [
+            stripeCharge,
+            { amount: '1', currency: 'usd', decimals: 2, ...(metadata && { metadata }) },
+          ] as const,
+      ),
+    )
+
+    const issued = await handler(new Request('https://example.com/resource'))
+    if (issued.status !== 402) throw new Error()
+    const challenges = Challenge.fromResponseList(issued.challenge)
+    expect(
+      challenges.map(
+        ({ request }) =>
+          (request.methodDetails as { metadata?: Record<string, string> } | undefined)?.metadata,
+      ),
+    ).toEqual(cases.offers)
+
+    for (const challenge of challenges) {
+      const credential = Credential.from({ challenge, payload: { spt: `spt_${challenge.id}` } })
+      const result = await handler(
+        new Request('https://example.com/resource', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+      expect(result.status).toBe(200)
+    }
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  test('accepts a Credential whose Challenge metadata lists the same entries in another order', async () => {
+    const { create, result } = await present({
+      issue: { metadata: { order: 'order_123', plan: 'pro' }, networkId: 'internal' },
+      route: { metadata: { plan: 'pro', order: 'order_123' }, networkId: 'internal' },
+    })
+
+    expect(result.status).toBe(200)
+    expect(create).toHaveBeenCalledOnce()
   })
 })

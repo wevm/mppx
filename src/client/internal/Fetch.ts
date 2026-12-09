@@ -7,6 +7,8 @@ import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
+import { exactText } from '../../internal/exactText.js'
+import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
@@ -29,6 +31,8 @@ const MPPX_FETCH_WRAPPER = Symbol.for('mppx.fetch.wrapper')
 const MPPX_FETCH_IDENTITY = Symbol.for('mppx.fetch.identity')
 /** Spending options of an mppx fetch wrapper, kept when that wrapper is wrapped again. */
 const MPPX_FETCH_SPEND = Symbol.for('mppx.fetch.spend')
+/** Set on an mppx fetch wrapper in HTTPS-only mode, kept when that wrapper is wrapped again. */
+const MPPX_FETCH_HTTPS = Symbol.for('mppx.fetch.requireHttps')
 /** Per-request payment opt-out preserved by forwarding fetch layers. @internal */
 export const skipPayment = Symbol.for('mppx.fetch.skipPayment')
 /**
@@ -49,6 +53,7 @@ type WrappedFetch = typeof globalThis.fetch & {
   [MPPX_FETCH_WRAPPER]?: typeof globalThis.fetch
   [MPPX_FETCH_IDENTITY]?: IdentityClient.Client | undefined
   [MPPX_FETCH_SPEND]?: SpendGate.Config | undefined
+  [MPPX_FETCH_HTTPS]?: boolean | undefined
 }
 
 /** Credential state retained between payment retries until its method settles it. */
@@ -66,6 +71,48 @@ type PreparedCredential = {
 }
 
 let originalFetch: typeof globalThis.fetch | undefined
+
+/**
+ * Returns the hash of a payment the client broadcast itself for `credential`, read through the
+ * selected method or any installed method for the offer the credential pays.
+ */
+function getBroadcastHash(
+  methods: readonly Method.AnyClient[],
+  selected: Method.AnyClient,
+  credential: string,
+  paid: Challenge.Challenge,
+): string | undefined {
+  const own = MethodResponse.getBroadcastHash(selected, credential)
+  if (own) return own
+  for (const method of methods) {
+    if (method === selected || method.name !== paid.method || method.intent !== paid.intent)
+      continue
+    const hash = MethodResponse.getBroadcastHash(method, credential)
+    if (hash) return hash
+  }
+  return undefined
+}
+
+/**
+ * Releases the connection of a response the caller never receives: buffers its body within
+ * the paid-retry error bound when observers get it, and cancels it otherwise.
+ */
+async function releaseBody(response: Response, observed: boolean): Promise<Response> {
+  if (!observed) {
+    void response.body?.cancel().catch(() => {})
+    return response
+  }
+  try {
+    return await bufferErrorBody(response)
+  } catch {
+    void response.body?.cancel().catch(() => {})
+    return new Response(null, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    })
+  }
+}
 const eventObserverChecks = new WeakMap<object, (name: keyof ClientEventMap) => boolean>()
 
 /**
@@ -291,6 +338,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     transport = Transport.http(),
     trustedTempoProofRealms,
   } = config
+  // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
+  const requireHttps = (config.requireHttps ?? Https.required()) || requiresHttps(fetch)
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   // Only an explicitly passed mppx fetch hands down its provers; the global fetch never does.
   const identity = config.identity ?? (config.fetch && identityOf(config.fetch))
@@ -317,7 +366,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                 : nextInit,
             ),
           new Request(input, init),
-          context,
+          // A streamed body isn't held for a resend that answers a 402 with proof.
+          isStreamBody(init) ? { ...context, streamed: true } : context,
         )
       : { response: await baseFetch(input, init), headers: [] }
 
@@ -326,17 +376,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     init: from.RequestInit<methods> | undefined,
     canRefetch: boolean,
   ): Promise<Response> => {
+    // Sending FormData picks a new multipart boundary each time, so encode it once and send the
+    // same bytes on the paid retry.
+    if (typeof FormData !== 'undefined' && init?.body instanceof FormData)
+      init = await encodeFormData(input, init)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
     const paymentPreferences = resolvePaymentPreferences(callerHeaders, resolvedAcceptPayment)
     const signal = resolveRequestSignal(input, init)
-    // Under spending options the body is read before sending (below), so an abort must stop it.
-    const capturedBody = captureRequestBody(
-      input,
-      init,
-      callerHeaders,
-      spender.prepare ? signal : undefined,
-    )
     const initialRequest = prepareInitialRequest(
       input,
       init,
@@ -344,6 +391,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       paymentPreferences.header,
       hasExplicitAcceptPayment,
       acceptPaymentPolicy,
+    )
+    const initialHeaders = new Headers(initialRequest.headers)
+    // Under spending options the body is read before sending (below), so an abort must stop it.
+    const capturedBody = captureRequestBody(
+      input,
+      init,
+      initialHeaders,
+      spender.prepare ? signal : undefined,
     )
     // `McpClient.wrap` pays the tool calls it tags itself, outside this fetch, so this fetch's
     // spending options would not bound them: refuse to send one instead.
@@ -378,7 +433,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
 
     // Whether the first request already carried a Payment credential the caller attached.
     const initialCredentialSent =
-      hasPaymentCredential(callerHeaders) ||
+      hasPaymentCredential(initialHeaders) ||
       Mcp_protocol.hasCredential(transportRequest as RequestInit | undefined)
     let challenge: Challenge.Challenge | undefined
     let challenges: readonly Challenge.Challenge[] | undefined
@@ -386,6 +441,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let preparedCredential: PreparedCredential | undefined
     // Set when the paid request throws after the credential was sent.
     let outcomeUnknown: PaymentOutcomeUnknownError | undefined
+    // Set when a 402 answers a push payment the client or caller already broadcast.
+    let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
+      methods,
+      initialHeaders,
+      transportRequest as RequestInit | undefined,
+    )
 
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
@@ -432,6 +493,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             ),
           )
         }
+        // A push payment moved funds before the server answered: paying the new Challenge
+        // would pay twice, so hand back its transaction hash to reconcile instead.
+        if (pushedPayment) {
+          response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
+          outcomeUnknown = pushedPayment
+          throw pushedPayment
+        }
 
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
@@ -443,12 +511,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           resolveRequestUrl(initialRequest.input).href,
         )
 
-        const paymentInput = await resolvePaymentRetryInput(
+        const retryInput = await resolvePaymentRetryInput(
           response,
           initialRequest.input,
           initialRequest.input,
           fetchInit as RequestInit,
         )
+        // With HTTPS required, a copy of a caller's URL object: a change the caller makes to it
+        // while the Credential is created does not reach the paid retry, which goes to the URL
+        // checked here. Otherwise the caller's input passes through as given.
+        const paymentInput =
+          requireHttps && retryInput instanceof URL ? new URL(retryInput.href) : retryInput
+        // Refused before any credential is created, so nothing is signed or paid.
+        if (requireHttps)
+          Https.assertSecureUrl(paymentInput instanceof Request ? paymentInput.url : paymentInput)
         ProofRealm.assert(
           selectedChallenge,
           () => resolveRequestUrl(paymentInput),
@@ -474,6 +550,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           selectedChallenge,
           resolveRequestSignal(input, init),
           selected.method,
+          methods,
         )
         let checkedCredential: Promise<string> | undefined
         const createCredential = memoizeCreateCredential(
@@ -492,19 +569,25 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             const credentialContext = overrideContext ?? context
             if (!MethodChallenge.has(selected.method)) {
               // Spending limits, authorization and funding run before any signing work.
-              checkedCredential = spend.track((constraints) =>
-                // A Zone withdrawal still settling is resumed for this challenge, not paid again.
-                PendingSettlement.resume(
-                  () =>
-                    resolveCredential(
-                      selectedChallenge,
-                      selected.method,
-                      credentialContext,
-                      requestOrigin(paymentInput),
-                      constraints,
-                    ),
-                  { attempts: maxPaymentRetries, signal: resolveRequestSignal(input, init) },
-                ),
+              checkedCredential = spend.track(
+                (constraints, markFundsMoved) =>
+                  // A Zone withdrawal still settling is resumed for this challenge, not paid again.
+                  PendingSettlement.resume(
+                    () =>
+                      resolveCredential(
+                        selectedChallenge,
+                        selected.method,
+                        credentialContext,
+                        requestOrigin(paymentInput),
+                        constraints,
+                      ),
+                    {
+                      attempts: maxPaymentRetries,
+                      onPending: markFundsMoved,
+                      signal: resolveRequestSignal(input, init),
+                    },
+                  ),
+                credentialContext,
               )
               return checkedCredential
             }
@@ -525,18 +608,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                 }),
             }
             // Spending limits, authorization and funding run before any signing work.
-            const promise = spend.track((constraints) =>
-              attempt
-                .prepare()
-                .then(() =>
-                  resolveCredential(
-                    selectedChallenge,
-                    selected.method,
-                    credentialContext,
-                    attempt,
-                    constraints,
+            const promise = spend.track(
+              (constraints) =>
+                attempt
+                  .prepare()
+                  .then(() =>
+                    resolveCredential(
+                      selectedChallenge,
+                      selected.method,
+                      credentialContext,
+                      attempt,
+                      constraints,
+                    ),
                   ),
-                ),
+              credentialContext,
             )
             checkedCredential = promise
             preparedCredential = {
@@ -650,6 +735,16 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response,
           transportRequest as never,
         )
+        // Read through the method of the offer the credential pays, which a handler's own
+        // credential can make another than the selected one.
+        const broadcastHash =
+          paymentRequired && getBroadcastHash(methods, selected.method, credential, paidChallenge)
+        if (broadcastHash)
+          pushedPayment = new PaymentOutcomeUnknownError({
+            challenge: paidChallenge,
+            credential,
+            transactionHash: broadcastHash,
+          })
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,
@@ -772,6 +867,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
   if (identity) (wrappedFetch as WrappedFetch)[MPPX_FETCH_IDENTITY] = identity
   if (SpendGate.configured(spendConfig))
     (wrappedFetch as WrappedFetch)[MPPX_FETCH_SPEND] = spendConfig
+  if (requireHttps) (wrappedFetch as WrappedFetch)[MPPX_FETCH_HTTPS] = true
   return wrappedFetch as from.Fetch<methods>
 }
 
@@ -820,6 +916,12 @@ export declare namespace from {
       | undefined
     /** Filters and sorts supported challenges before credential creation. */
     orderChallenges?: AcceptPayment.OrderChallenges<methods> | undefined
+    /**
+     * Throws instead of paying when the Credential would go to a plain `http:` URL. Loopback hosts
+     * (`localhost`, `127.0.0.0/8`, `::1`) stay allowed.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Transport to use for challenge extraction and credential attachment. */
     transport?: Transport.AnyTransport | undefined
     /**
@@ -1272,10 +1374,27 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
       signal && copy.body
         ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
         : copy
-    return body.text().catch(() => undefined)
+    return body
+      .arrayBuffer()
+      .then(exactText)
+      .catch(() => undefined)
   } catch {
     return undefined
   }
+}
+
+/** Encodes a FormData body once, with the multipart `content-type` its bytes need. */
+async function encodeFormData<init extends RequestInit>(
+  input: RequestInfo | URL,
+  init: init,
+): Promise<init> {
+  const encoded = new Request('http://localhost', { body: init.body ?? null, method: 'POST' })
+  const headers = new Headers(
+    init.headers ?? (input instanceof Request ? input.headers : undefined),
+  )
+  const contentType = encoded.headers.get('content-type')
+  if (contentType && !headers.has('content-type')) headers.set('content-type', contentType)
+  return { ...init, body: await encoded.arrayBuffer(), headers }
 }
 
 function withCapturedBody<methods extends readonly Method.AnyClient[]>(
@@ -1297,6 +1416,11 @@ export function identityOf(fetch: typeof globalThis.fetch): IdentityClient.Clien
   return (fetch as WrappedFetch)[MPPX_FETCH_IDENTITY]
 }
 
+/** Whether `fetch` is an mppx fetch wrapper in HTTPS-only mode. @internal */
+export function requiresHttps(fetch: typeof globalThis.fetch): boolean {
+  return Boolean((fetch as WrappedFetch)[MPPX_FETCH_HTTPS])
+}
+
 /** Returns the spending options of an mppx fetch wrapper, if it sets any. @internal */
 export function spendConfigOf(fetch: typeof globalThis.fetch): SpendGate.Config | undefined {
   return (fetch as WrappedFetch)[MPPX_FETCH_SPEND]
@@ -1309,6 +1433,11 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
     current = current[MPPX_FETCH_WRAPPER] as WrappedFetch
   }
   return current as typeof globalThis.fetch
+}
+
+/** Whether `init` sends a stream body, which can't be sent again without buffering it. */
+function isStreamBody(init: RequestInit | undefined): boolean {
+  return typeof ReadableStream !== 'undefined' && init?.body instanceof ReadableStream
 }
 
 function cloneRequestInput(input: RequestInfo | URL): RequestInfo | URL {
@@ -1577,4 +1706,30 @@ async function isInvalidChallengeResponse(
 function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
   return /(^|,)\s*Payment\s+\S/i.test(headers.get(Constants.Headers.authorization) ?? '')
+}
+
+/**
+ * Returns a `PaymentOutcomeUnknownError` when the initial request already carried a broadcast
+ * credential (in `Payment-Authorization`, `Authorization`, or MCP `_meta`) whose funds moved
+ * before the server answered, so the client reconciles instead of paying again.
+ */
+function getInitialBroadcastPayment(
+  methods: readonly Method.AnyClient[],
+  headers: Headers,
+  request: RequestInit | undefined,
+): PaymentOutcomeUnknownError | undefined {
+  for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization]) {
+    const value = headers.get(field)
+    if (!value) continue
+    for (const candidate of Credential.paymentSchemes(value)) {
+      const broadcast = MethodResponse.getAttachedBroadcastPayment(methods, candidate)
+      if (broadcast) return new PaymentOutcomeUnknownError(broadcast)
+    }
+  }
+  const mcpCredential = Mcp_protocol.getCredential(request)
+  if (mcpCredential !== undefined) {
+    const broadcast = MethodResponse.getDecodedAttachedBroadcastPayment(methods, mcpCredential)
+    if (broadcast) return new PaymentOutcomeUnknownError(broadcast)
+  }
+  return undefined
 }

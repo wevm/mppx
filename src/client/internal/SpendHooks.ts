@@ -7,16 +7,42 @@ export type Hooks = {
    * Throws when the method's own policy refuses `challenge`, so authorization and funders never
    * run for an offer the method would not sign.
    */
-  assert?: ((challenge: Challenge.Challenge) => void) | undefined
+  assert?: ((challenge: Challenge.Challenge, context?: unknown) => void) | undefined
+  /**
+   * Projects `(challenge, context)` to the part that affects `fee` or `resumes`, so an override
+   * changing only unrelated fields reuses a finished spending preparation without re-running
+   * `authorize` or funders.
+   */
+  contextKey?: ((challenge: Challenge.Challenge, context?: unknown) => unknown) | undefined
+  /**
+   * Returns any extra atomic amount the method pays on top of the challenge's `amount` in the
+   * same asset (such as a Zone withdrawal fee), so `maxPayment`, `authorize` and `funders`
+   * cover the full debit. When `credential` is provided, the quote applies to that replacement
+   * credential.
+   */
+  fee?:
+    | ((
+        challenge: Challenge.Challenge,
+        context?: unknown,
+        credential?: string | undefined,
+      ) => Promise<bigint | undefined>)
+    | undefined
+  /**
+   * Whether this method knows how to quote and account for `credential` (for example, a Zone
+   * credential matching this method's configured Zone ID).
+   */
+  matchesCredential?: ((credential: string, challenge: Challenge.Challenge) => boolean) | undefined
   /**
    * Whether a credential for `challenge` resumes a payment the method already made, such as an
    * outstanding Zone withdrawal, which the spending options counted when it started.
    */
-  resumes?: ((challenge: Challenge.Challenge) => boolean) | undefined
+  resumes?: ((challenge: Challenge.Challenge, context?: unknown) => boolean) | undefined
 }
 
 /** How the client's spending options constrain one credential the method creates. */
 export type Constraints = Readonly<{
+  /** Extra atomic amount (such as a Zone withdrawal fee) included in the spending checks. */
+  fee?: bigint | undefined
   /** The limit a refusal names: `maxPayment` when it is set, else `budget`. */
   limit: 'maxPayment' | 'budget'
   /**
@@ -24,6 +50,11 @@ export type Constraints = Readonly<{
    * checks were skipped, so a new payment must not start.
    */
   resume: boolean
+  /**
+   * Lowers the reserved fee when signing takes a path with a smaller actual fee (such as falling
+   * back to L1 or a lower Zone withdrawal fee), freeing the unused portion before commit.
+   */
+  setFee?: ((fee: bigint) => void) | undefined
 }>
 
 const hooks = new WeakMap<Method.AnyClient, Hooks>()

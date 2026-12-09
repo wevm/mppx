@@ -191,6 +191,17 @@ describe('http', () => {
       expect(transport.getCredential(request)?.challenge.id).toBe(challenge.id)
     })
 
+    test('reads the Payment credential the count counted, past a quoted comma', () => {
+      const transport = Transport.http()
+      const request = new Request('https://example.com', {
+        headers: {
+          Authorization: `Digest realm="a, Payment bogus", ${Credential.serialize(credential)}`,
+        },
+      })
+
+      expect(transport.getCredential(request)?.challenge.id).toBe(challenge.id)
+    })
+
     test('uses Payment-Authorization when application authentication is required', () => {
       const transport = Transport.http({ requiresAuth: true })
       const request = new Request('https://example.com', {
@@ -517,6 +528,44 @@ describe('http', () => {
       const body = await response.json()
       expect(body.type).toBe('https://paymentauth.org/problems/session/channel-finalized')
       expect(body.status).toBe(410)
+    })
+
+    test('sends Retry-After when the error sets retryAfter', async () => {
+      const transport = Transport.http()
+      const request = new Request('https://example.com')
+      const error = new VerificationFailedError({ reason: 'settlement pending', retryAfter: 5 })
+
+      const response = await transport.respondChallenge({ challenge, input: request, error })
+
+      expect(response.status).toBe(402)
+      expect(response.headers.get('Retry-After')).toBe('5')
+      expect(response.headers.has('WWW-Authenticate')).toBe(true)
+      expect(await response.json()).toEqual(error.toProblemDetails(challenge.id))
+    })
+
+    test('sends Retry-After on a 500 that sets retryAfter', async () => {
+      const transport = Transport.http()
+      const request = new Request('https://example.com')
+      const error = new InternalPaymentError({ retryAfter: 30 })
+
+      const response = await transport.respondChallenge({ challenge, input: request, error })
+
+      expect(response.status).toBe(500)
+      expect(response.headers.get('Retry-After')).toBe('30')
+    })
+
+    test('sends no Retry-After by default', async () => {
+      const transport = Transport.http()
+      const request = new Request('https://example.com')
+
+      for (const error of [
+        undefined,
+        new VerificationFailedError({ reason: 'amount mismatch' }),
+        new InternalPaymentError(),
+      ]) {
+        const response = await transport.respondChallenge({ challenge, input: request, error })
+        expect(response.headers.has('Retry-After')).toBe(false)
+      }
     })
 
     test.each([

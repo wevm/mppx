@@ -1,5 +1,6 @@
-import { Secp256k1 } from 'ox'
+import { Hash, Hex, Json, Secp256k1 } from 'ox'
 import * as SignatureEnvelope from 'ox/tempo/SignatureEnvelope'
+import * as SignaturePreAuthorized from 'ox/tempo/SignaturePreAuthorized'
 import {
   type Address,
   type Client as viem_Client,
@@ -35,9 +36,12 @@ import {
 import * as Expires from '../../Expires.js'
 import * as ChallengeMeta from '../../internal/challengeMeta.js'
 import * as CredentialExpiry from '../../internal/CredentialExpiry.js'
+import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
+import * as PaymentReplay from '../../internal/PaymentReplay.js'
 import type { LooseOmit, NoExtraKeys } from '../../internal/types.js'
 import * as Method from '../../Method.js'
+import type * as Receipt from '../../Receipt.js'
 import * as Store from '../../Store.js'
 import * as Client from '../../viem/Client.js'
 import type * as z from '../../zod.js'
@@ -93,37 +97,46 @@ export function charge<const parameters extends charge.Parameters>(
     supportedModes,
     validateSender,
     waitForConfirmation = true,
-    zoneCredentialGraceMs = 0,
     zones,
   } = parameters
   // Set only on the MACH offer that `acceptMachineToken` adds.
   const machineTokenOffer = MachineTokenOffer.isOffer(parameters)
+  const credentialGraceMs = parameters.credentialGraceMs ?? parameters.zoneCredentialGraceMs ?? 0
   if (
-    !Number.isFinite(zoneCredentialGraceMs) ||
-    zoneCredentialGraceMs < 0 ||
-    zoneCredentialGraceMs > Zone.redemptionGraceMs
+    !Number.isFinite(credentialGraceMs) ||
+    credentialGraceMs < 0 ||
+    credentialGraceMs > Zone.redemptionGraceMs
   )
     throw new Error(
-      `\`zoneCredentialGraceMs\` must be between 0 and ${Zone.redemptionGraceMs} milliseconds.`,
+      `\`credentialGraceMs\` must be between 0 and ${Zone.redemptionGraceMs} milliseconds.`,
     )
-  // A relay verifies credentials itself, without the local check that a late `zone` credential
-  // settled before its challenge expired, so it can't honor the grace safely.
-  if (relay && zoneCredentialGraceMs > 0)
-    throw new Error('`zoneCredentialGraceMs` is not supported with `relay`.')
+  // A relay verifies credentials itself, without the local check that a late `hash` or `zone`
+  // credential settled before its challenge expired, so it can't honor the grace safely.
+  if (relay && credentialGraceMs > 0)
+    throw new Error('`credentialGraceMs` is not supported with `relay`.')
   /**
-   * Grace for a credential presented after its challenge expired: only a `zone` credential gets
-   * one, and only for a challenge issued with the grace on. A challenge issued without it (by an
-   * earlier release, whose replay claims end at the expiry, or with no grace) gets none.
+   * Grace for a credential presented after its challenge expired: only a `hash` or `zone`
+   * credential gets one, and only for a challenge issued with the grace on. A challenge issued
+   * without it (with no grace, or by an earlier release, whose replay claims end at the expiry)
+   * gets none, and a `hash` credential gets none for a challenge whose marker an earlier
+   * release issued, since that release claimed transaction hashes only until the expiry.
    */
   const graceMsFor = (credential: {
     challenge: Parameters<typeof ChallengeMeta.hasExpiryGrace>[0]
     payload: unknown
-  }) =>
-    zoneCredentialGraceMs > 0 &&
-    isZoneCredential(credential) &&
-    ChallengeMeta.hasExpiryGrace(credential.challenge)
-      ? zoneCredentialGraceMs
-      : undefined
+  }) => {
+    if (credentialGraceMs <= 0) return undefined
+    const { payload } = credential
+    const type =
+      typeof payload === 'object' && payload !== null && 'type' in payload
+        ? payload.type
+        : undefined
+    if (type === 'zone' && ChallengeMeta.hasExpiryGrace(credential.challenge))
+      return credentialGraceMs
+    if (type === 'hash' && ChallengeMeta.hasHashExpiryGrace(credential.challenge))
+      return credentialGraceMs
+    return undefined
+  }
   if (configuredAllowedFeeTokens?.length === 0)
     throw new Error('`allowedFeeTokens` must contain at least one token.')
   const storeKeyPrefix = parameters.storeKeyPrefix ?? ''
@@ -162,11 +175,6 @@ export function charge<const parameters extends charge.Parameters>(
     ? (Store.from(sponsorBudgetConfig.store ?? rawStore) as Store.AtomicStore<{
         [key: `mppx:charge:sponsor-budget:${string}`]: SponsorBudget.State
       }>)
-    : undefined
-  const proofStore = parameters.store
-    ? Store.from(parameters.store as Store.AtomicStore<charge.StoreItemMap>, {
-        keyPrefix: storeKeyPrefix,
-      })
     : undefined
 
   const { recipient, feePayer, remoteFeePayer } = Account.resolve(parameters)
@@ -214,6 +222,14 @@ export function charge<const parameters extends charge.Parameters>(
 
     if (isZeroAmount && payload.type !== 'proof')
       throw new MismatchError('Zero-amount challenges require a proof credential.', {})
+    // Requests are issued with 1 to 10 splits; a credential for a request outside that bound
+    // (built by hand, not by this server) is refused before any transfer is matched.
+    const splits = methodDetails?.splits as readonly unknown[] | undefined
+    if (splits !== undefined && (splits.length === 0 || splits.length > maxSplits))
+      throw new MismatchError(
+        `Challenges with splits must have 1 to ${maxSplits} splits, not ${splits.length}.`,
+        {},
+      )
 
     // Request-level local sponsorship takes precedence over the hosted provider.
     const localFeePayer = Account.is(request.feePayer) ? request.feePayer : feePayer
@@ -253,6 +269,7 @@ export function charge<const parameters extends charge.Parameters>(
     context: CredentialContext,
     transfers: readonly ExpectedTransfer[],
     isFeePayerTx = false,
+    requireBoundMemo = !isFeePayerTx,
   ) {
     const { amount, currency, machineTokenEnabled, recipient } = context
     const machineRoute = machineTokenEnabled
@@ -273,6 +290,7 @@ export function charge<const parameters extends charge.Parameters>(
     assertChallengeBoundCallMemo(matchedCalls, {
       challengeId: context.challenge.id,
       realm: context.challenge.realm,
+      required: requireBoundMemo,
     })
 
     if (machineRoute)
@@ -313,12 +331,35 @@ export function charge<const parameters extends charge.Parameters>(
     } = context
     if (supportedModes && !supportedModes.includes('push'))
       throw new MismatchError('Hash credentials are not supported for this challenge.', {})
+    // Read from the signed Challenge, which can differ from the route's current request.
+    const offered = credential.challenge.request.methodDetails as
+      | { feePayer?: unknown; memo?: unknown }
+      | undefined
+    // A server memo is shared by every payer of a route, so it can't bind a pushed transfer
+    // to the client that claims it.
+    if (offered?.memo !== undefined)
+      throw new MismatchError('Hash credentials are not supported for a challenge with a memo.', {})
+    // A sponsored charge is paid only with a transaction the server co-signs.
+    if (offered?.feePayer === true)
+      throw new MismatchError(
+        'Hash credentials are not supported for a challenge with a fee payer.',
+        {},
+      )
 
     const source = parseHashCredentialSource({
       chainId: chainId ?? client.chain?.id,
       source: credential.source,
     })
-    const transfers = getExpectedTransfers({ amount, methodDetails, recipient })
+    // Only a primary transfer carrying this challenge's attribution memo counts toward it.
+    const isBound = boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
+    const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
+    // A credential presented after its challenge expired needs a block lookup to accept: refuse
+    // one whose transaction hash is already claimed before reading the chain.
+    if (
+      Date.parse(challenge.expires!) <= Date.now() &&
+      (await isHashUsed(store, payload.hash as `0x${string}`))
+    )
+      throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
     const receipt = await getTransactionReceipt(client, {
       hash: payload.hash as `0x${string}`,
     })
@@ -334,9 +375,16 @@ export function charge<const parameters extends charge.Parameters>(
     // A push payment (hash credential) must carry the challenge-bound attribution memo.
     assertChallengeBoundMemo(matchedLogs, {
       challengeId: challenge.id,
+      isBound,
       realm: challenge.realm,
       required: true,
     })
+    // A counted transfer without this challenge's attribution memo (a plain split) isn't tied to
+    // it, so another challenge paid in the same transaction could count it again once this hash
+    // claim expires. Count such a transfer only when the transaction pays no other challenge.
+    if (matchedLogs.some((log) => log.kind !== 'memo' || !isBound(log.args.memo)))
+      assertNoOtherChallenge(receipt, { currency, isBound })
+    await assertSettledBeforeExpiry(client, receipt, challenge.expires!)
     // The payer is the account the matched transfers debited, not the submitter.
     // Settlement-contract transfers are funded by the transaction sender.
     const payers = new Set(
@@ -419,14 +467,7 @@ export function charge<const parameters extends charge.Parameters>(
         {},
       )
 
-    // A credential presented after its challenge expired is accepted only for a withdrawal
-    // that settled before then; see `zoneCredentialGraceMs`.
-    const expiresAt = Date.parse(challenge.expires!)
-    if (expiresAt <= Date.now()) {
-      const block = await getBlock(client, { blockNumber: receipt.blockNumber })
-      if (Number(block.timestamp) * 1000 >= expiresAt)
-        throw new PaymentExpiredError({ expires: challenge.expires! })
-    }
+    await assertSettledBeforeExpiry(client, receipt, challenge.expires!)
 
     return { hash, portal, receipt, senderTag }
   }
@@ -450,6 +491,13 @@ export function charge<const parameters extends charge.Parameters>(
 
     const valid = await verifyTypedData(client, {
       address: source.address,
+      // A TIP-1165 pre-authorized signature bundles the root key's authorization of an access
+      // key the chain may not have registered yet. Tempo's `verifyHash` accepts it only in
+      // `allowAccessKey` mode, after it checks that the account's root key signed the
+      // authorization for this chain, that it is unexpired, and that the key is not revoked.
+      ...(SignaturePreAuthorized.validate(payload.signature as `0x${string}`)
+        ? { mode: 'allowAccessKey' }
+        : {}),
       ...Proof.typedData({
         account: source.address,
         chainId: resolvedChainId,
@@ -518,12 +566,29 @@ export function charge<const parameters extends charge.Parameters>(
       methodDetails?.feePayer === true &&
       requestAllowsFeePayer &&
       !!(Account.is(request.feePayer) ? request.feePayer : feePayer || remoteFeePayer)
-    const transfers = getExpectedTransfers({ amount, methodDetails, recipient })
+    // A transaction this server already broadcast for this challenge, with an unknown outcome,
+    // is recovered on retry under the rules it was first sent with, which may not have needed
+    // the attribution memo.
+    const boundMemoRequired =
+      !isFeePayerTx &&
+      !(await isOwnBroadcast(
+        store,
+        keccak256(await Transaction.serialize(Transaction.deserialize(serializedTransaction))),
+        challenge.id,
+      ))
+    // A Challenge with a body digest binds the body only through a transaction that names it, so
+    // the primary transfer must carry this challenge's attribution memo.
+    const isBound =
+      credential.challenge.digest === undefined
+        ? undefined
+        : boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
+    const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
     const { settlementSenders, fundingCurrency } = validatePaymentRoute(
       transaction.calls ?? [],
       context,
       transfers,
       isFeePayerTx,
+      boundMemoRequired,
     )
 
     if (isFeePayerTx) {
@@ -561,6 +626,7 @@ export function charge<const parameters extends charge.Parameters>(
     }
 
     return {
+      boundMemoRequired,
       fundingCurrency,
       isFeePayerTx,
       serializedTransaction,
@@ -625,6 +691,7 @@ export function charge<const parameters extends charge.Parameters>(
 
       case 'transaction': {
         const {
+          boundMemoRequired,
           fundingCurrency,
           isFeePayerTx,
           serializedTransaction,
@@ -639,6 +706,7 @@ export function charge<const parameters extends charge.Parameters>(
             serializedTransaction,
             transfers,
           },
+          boundMemoRequired,
           fundingCurrency,
           isFeePayerTx,
           payer: transaction.from as `0x${string}`,
@@ -650,6 +718,25 @@ export function charge<const parameters extends charge.Parameters>(
         }
       }
     }
+  }
+
+  /**
+   * Returns `receipt` after keeping it when the route's request may be recovered, so that the same
+   * Credential sent again for the same request (such as after a lost response) recovers it once
+   * instead of paying again.
+   */
+  async function settled<const receipt extends Receipt.Receipt>(
+    credential: Credential,
+    envelope: Method.VerifyContext<typeof Methods.charge>['envelope'],
+    receipt: receipt,
+  ): Promise<receipt> {
+    if (envelope && PaymentReplay.isRecoverable(envelope))
+      await saveSettled(store, {
+        capturedRequest: envelope.capturedRequest,
+        credential,
+        receipt,
+      })
+    return receipt
   }
 
   type Defaults = charge.DeriveDefaults<parameters>
@@ -780,7 +867,7 @@ export function charge<const parameters extends charge.Parameters>(
       }
     },
 
-    async broadcast({ credential, request }) {
+    async broadcast({ credential, envelope, request }) {
       const context = await resolveCredentialContext({ credential, request })
       const {
         amount,
@@ -802,11 +889,16 @@ export function charge<const parameters extends charge.Parameters>(
       CredentialExpiry.assert(credential, graceMsFor(credential))
       const expires = challenge.expires!
       const replayExpires = Date.parse(expires)
+      // A transaction that pays a challenge issued with the expiry grace stays claimed through the
+      // longest grace any server may grant, so a `hash` credential presented after the expiry,
+      // or a server with a longer grace on the same store, can't redeem it again.
+      const hashReplayExpires =
+        replayExpires + (ChallengeMeta.hasHashExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0)
 
       switch (validated.type) {
         case 'hash': {
           const { hash, receipt } = validated
-          if (!(await tryClaimHash(store, hash, replayExpires))) {
+          if (!(await tryClaimHash(store, hash, hashReplayExpires))) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -826,7 +918,7 @@ export function charge<const parameters extends charge.Parameters>(
               // Unrecognized calls do not invalidate an already verified payment.
             }
           }
-          return toReceipt(receipt.transactionHash, fundingCurrency)
+          return settled(credential, envelope, toReceipt(receipt.transactionHash, fundingCurrency))
         }
 
         case 'zone': {
@@ -845,11 +937,13 @@ export function charge<const parameters extends charge.Parameters>(
               reason: 'Zone withdrawal has already been used',
             })
           }
-          return toReceipt(receipt.transactionHash)
+          return settled(credential, envelope, toReceipt(receipt.transactionHash))
         }
 
         case 'proof': {
-          if (proofStore && !(await tryClaimProof(proofStore, challenge.id, replayExpires))) {
+          if (!(await tryClaimProof(store, challenge.id, replayExpires))) {
+            // A claim also fails when the Challenge expired since the check above.
+            Expires.assert(expires, challenge.id)
             throw new CredentialReplayedError({
               reason: 'Proof credential has already been used',
             })
@@ -861,6 +955,7 @@ export function charge<const parameters extends charge.Parameters>(
 
         case 'transaction': {
           const {
+            boundMemoRequired,
             fundingCurrency,
             isFeePayerTx,
             serializedTransaction,
@@ -872,7 +967,7 @@ export function charge<const parameters extends charge.Parameters>(
           // Pre-broadcast dedup: catch exact byte-for-byte replays early.
           const hash = keccak256(serializedTransaction)
           const owner = Secp256k1.randomPrivateKey()
-          if (!(await tryClaimHash(store, hash, replayExpires, owner))) {
+          if (!(await tryClaimHash(store, hash, hashReplayExpires, owner))) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -971,7 +1066,7 @@ export function charge<const parameters extends charge.Parameters>(
             finalHash = keccak256(serializedTransaction_final)
 
             if (finalHash.toLowerCase() !== hash.toLowerCase()) {
-              if (!(await tryClaimHash(store, finalHash, replayExpires, owner)))
+              if (!(await tryClaimHash(store, finalHash, hashReplayExpires, owner)))
                 throw new CredentialReplayedError({
                   reason: 'Transaction hash has already been used',
                 })
@@ -1054,11 +1149,6 @@ export function charge<const parameters extends charge.Parameters>(
                   ? Number.POSITIVE_INFINITY
                   : transaction.validBefore * 1_000 + 2_000
               let receipt: TransactionReceipt
-              // Set when the node already held the transaction this server
-              // sent: someone else (another server, or anyone who saw it
-              // pending) may have submitted it, so its receipt pays this
-              // challenge only with an attribution memo bound to it.
-              let submittedElsewhere = false
               try {
                 receipt = await withDeadline(
                   sendRawTransactionSync(client, {
@@ -1072,10 +1162,9 @@ export function charge<const parameters extends charge.Parameters>(
                 if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
                 // A duplicate of this server's own earlier broadcast for this
                 // challenge, whose outcome was unknown, is not someone else's.
-                submittedElsewhere =
+                duplicateElsewhere =
                   isDuplicateBroadcastError(broadcastError) &&
                   !(await isOwnBroadcast(store, finalHash, challenge.id))
-                duplicateElsewhere = submittedElsewhere
                 // The node may have accepted the transaction, so poll for its receipt.
                 const timeout = Math.min(deadline, validUntil) - Date.now()
                 let recovered: TransactionReceipt | undefined
@@ -1102,8 +1191,8 @@ export function charge<const parameters extends charge.Parameters>(
                 receipt = recovered
                 // The record of this server's own broadcast may have landed while
                 // polling, written by the request whose outcome was unknown.
-                if (submittedElsewhere && (await isOwnBroadcast(store, finalHash, challenge.id)))
-                  submittedElsewhere = duplicateElsewhere = false
+                if (duplicateElsewhere && (await isOwnBroadcast(store, finalHash, challenge.id)))
+                  duplicateElsewhere = false
               }
               if (reservation) await SponsorBudget.release(sponsorBudgetStore!, reservation)
               const matchedLogs = await assertTransferLogs(receipt, {
@@ -1115,7 +1204,7 @@ export function charge<const parameters extends charge.Parameters>(
               assertChallengeBoundMemo(matchedLogs, {
                 challengeId: challenge.id,
                 realm: challenge.realm,
-                required: submittedElsewhere && !isFeePayerTx,
+                required: boundMemoRequired,
               })
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({
@@ -1124,7 +1213,11 @@ export function charge<const parameters extends charge.Parameters>(
               // The transfer has settled: a marker left behind expires on its own and
               // must not fail the payment.
               await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
-              return toReceipt(receipt.transactionHash, fundingCurrency)
+              return settled(
+                credential,
+                envelope,
+                toReceipt(receipt.transactionHash, fundingCurrency),
+              )
             }
 
             // Optimistic path: broadcast without waiting for confirmation
@@ -1153,7 +1246,7 @@ export function charge<const parameters extends charge.Parameters>(
               throw new VerificationFailedError({
                 reason: 'Sponsor budget reservation ownership was lost after broadcast',
               })
-            return toReceipt(reference, fundingCurrency)
+            return settled(credential, envelope, toReceipt(reference, fundingCurrency))
           } catch (error) {
             if (reservation) {
               try {
@@ -1211,7 +1304,17 @@ export function charge<const parameters extends charge.Parameters>(
       }
     },
   })
-  CredentialExpiry.register(method, graceMsFor, { issue: zoneCredentialGraceMs > 0 })
+  CredentialExpiry.register(method, graceMsFor, { issue: credentialGraceMs > 0 })
+  if (!relay)
+    PaymentReplay.register(method, async ({ capturedRequest, credential, take }) => {
+      const payload = Methods.charge.schema.credential.payload.safeParse(credential.payload)
+      if (!payload.success) return undefined
+      return takeSettled(store, {
+        capturedRequest,
+        credential: { ...credential, payload: payload.data },
+        take,
+      })
+    })
   return relay ? (Relay.configure(method, relay) as typeof method) : method
 }
 
@@ -1222,6 +1325,7 @@ export declare namespace charge {
       | SponsorBudget.State
       | Store.ReplayMarker
       | BroadcastMarker
+      | SettledMarker
   }
 
   type Defaults = LooseOmit<Method.RequestDefaults<typeof Methods.charge>, 'feePayer' | 'recipient'>
@@ -1305,9 +1409,15 @@ export declare namespace charge {
      * in-memory store. Pass `Store.memory()` explicitly to accept replay
      * protection scoped to one instance.
      *
-     * For zero-dollar proof auth, replay prevention is enabled only when a store
-     * is explicitly provided; otherwise proofs remain reusable until the
-     * challenge expires.
+     * Zero-dollar proof credentials are single use per Challenge, claimed in
+     * this store until the Challenge expires.
+     *
+     * It also keeps the Receipt of each payment settled through a route for a
+     * `GET` or `HEAD` request, or a request whose Challenge binds its body
+     * digest, so the same Credential sent again for the same request recovers
+     * it once. A record is deleted when that replay uses it or when it is read
+     * after it expired; in a store without expiry of its own, one that is never
+     * read again stays stored.
      */
     store?: Store.AtomicStore | undefined
     /**
@@ -1356,15 +1466,15 @@ export declare namespace charge {
      */
     waitForConfirmation?: boolean | undefined
     /**
-     * How long, in milliseconds, after its challenge expires a `zone` credential is still
-     * accepted, for a withdrawal that settled on Tempo before the challenge expired. Lets a
-     * payer whose withdrawal settled late in the challenge's lifetime redeem it on retry.
-     * At most 5 minutes (`300_000`).
+     * How long, in milliseconds, after its challenge expires a `hash` or `zone` credential is
+     * still accepted, for a transaction or withdrawal that settled on Tempo before the challenge
+     * expired. Lets a payer whose payment settled late in the challenge's lifetime redeem it on
+     * retry instead of paying again. At most 5 minutes (`300_000`).
      *
      * Only a Challenge issued while the grace is on gets it: issuance marks the Challenge in its
      * HMAC-bound `opaque` metadata (`_mppx_expiry_grace`). A Challenge issued without the mark,
      * by an earlier release or with no grace, is rejected at its expiry as before, since an
-     * earlier release records a redeemed withdrawal only until then.
+     * earlier release records a redeemed payment only until then.
      *
      * Enable it once no instance of an earlier release verifies credentials from the same store:
      * such an instance could redeem a marked Challenge and record it only until its expiry.
@@ -1372,6 +1482,10 @@ export declare namespace charge {
      * Not supported with `relay`, which verifies credentials without the settled-before-expiry check.
      *
      * @default 0
+     */
+    credentialGraceMs?: number | undefined
+    /**
+     * @deprecated Use `credentialGraceMs`, which this sets when `credentialGraceMs` is not given.
      */
     zoneCredentialGraceMs?: number | undefined
   } & Client.getResolver.Parameters &
@@ -1483,12 +1597,25 @@ function chargeBinding(request: ChargeRequest) {
 type ExpectedTransfer = {
   amount: string
   allowAnyMemo?: boolean | undefined
+  /**
+   * Push payments: whether a memo is this challenge's attribution memo. Matching prefers such a
+   * transfer and skips one carrying another challenge's attribution memo.
+   */
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
+  /** The transfer must carry this challenge's attribution memo (the primary of a push payment). */
+  requireBound?: boolean | undefined
   memo?: `0x${string}` | undefined
   recipient: `0x${string}`
 }
 
+/**
+ * The transfers a charge expects. With isBound (push payments), the primary transfer must carry
+ * this challenge's attribution memo, and no transfer counts one carrying another challenge's,
+ * so transfers for other challenges in the same transaction are skipped rather than matched.
+ */
 function getExpectedTransfers(parameters: {
   amount: string
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
   methodDetails: { splits?: readonly Charge_internal.Split[] | undefined } | undefined
   recipient: `0x${string}`
 }): ExpectedTransfer[] {
@@ -1498,10 +1625,17 @@ function getExpectedTransfers(parameters: {
       splits: parameters.methodDetails?.splits,
     },
     recipient: parameters.recipient,
-  }).map((transfer) => ({
-    ...transfer,
-    ...(!transfer.memo ? { allowAnyMemo: true } : {}),
-  })) as ExpectedTransfer[]
+  }).map((transfer, index) => {
+    const { isBound } = parameters
+    // Matching checks requireBound first; allowAnyMemo keeps the fee-payer route check accepting it.
+    if (index === 0 && isBound)
+      return { ...transfer, allowAnyMemo: true, isBound, requireBound: true }
+    return {
+      ...transfer,
+      ...(!transfer.memo ? { allowAnyMemo: true } : {}),
+      ...(isBound ? { isBound } : {}),
+    }
+  }) as ExpectedTransfer[]
 }
 
 function assertTransferCalls(
@@ -1523,8 +1657,10 @@ function assertTransferCalls(
   // Match memo-specific transfers before wildcards to avoid greedy
   // consumption of memo-bearing calls by allowAnyMemo entries.
   const sorted = [...parameters.transfers].sort((a, b) => {
-    if (a.memo && !b.memo) return -1
-    if (!a.memo && b.memo) return 1
+    const aSpecific = !!(a.memo || a.requireBound)
+    const bSpecific = !!(b.memo || b.requireBound)
+    if (aSpecific && !bSpecific) return -1
+    if (!aSpecific && bSpecific) return 1
     return 0
   })
 
@@ -1538,6 +1674,8 @@ function assertTransferCalls(
 
       if (!TempoAddress.isEqual(decoded.recipient, expected.recipient)) return false
       if (decoded.amount !== expected.amount) return false
+      if (expected.requireBound)
+        return !!decoded.memo && !!expected.isBound?.(decoded.memo as `0x${string}`)
       if (expected.memo) {
         return decoded.memo?.toLowerCase() === expected.memo.toLowerCase()
       }
@@ -1641,28 +1779,45 @@ async function assertTransferLogs(
   // Match memo-specific transfers before wildcards to avoid greedy
   // consumption of memo-bearing logs by allowAnyMemo entries.
   const sorted = [...parameters.transfers].sort((a, b) => {
-    if (a.memo && !b.memo) return -1
-    if (!a.memo && b.memo) return 1
+    const aSpecific = !!(a.memo || a.requireBound)
+    const bSpecific = !!(b.memo || b.requireBound)
+    if (aSpecific && !bSpecific) return -1
+    if (!aSpecific && bSpecific) return 1
     return 0
   })
 
   for (const transfer of sorted) {
     let matchIndex = -1
+    // An eligible transfer without this challenge's attribution memo, used when none carries it.
+    let fallbackIndex = -1
+    // A transfer with the right amount and recipient whose memo isn't bound to this challenge.
+    let unboundIndex = -1
     for (const [index, log] of logs.entries()) {
       if (used.has(index)) continue
       if (!TempoAddress.isEqual(log.address, parameters.currency)) continue
       if (!TempoAddress.isEqual(log.args.to, transfer.recipient)) continue
       if (log.args.amount.toString() !== transfer.amount) continue
+      const memo = log.kind === 'memo' ? log.args.memo : undefined
+      const bound = !!memo && !!transfer.isBound?.(memo)
       const memoMatches = (() => {
-        if (transfer.memo)
-          return log.kind === 'memo' && log.args.memo.toLowerCase() === transfer.memo.toLowerCase()
-        if (transfer.allowAnyMemo) return log.kind === 'transfer' || log.kind === 'memo'
+        if (transfer.requireBound) return bound
+        if (transfer.memo) return !!memo && memo.toLowerCase() === transfer.memo.toLowerCase()
+        // Another challenge's attribution memo never counts toward this one.
+        if (transfer.isBound && memo && Attribution.isMppMemo(memo) && !bound) return false
+        if (transfer.allowAnyMemo) return true
         return log.kind === 'transfer'
       })()
-      if (!memoMatches) continue
+      if (!memoMatches) {
+        if (transfer.isBound && !transfer.memo && unboundIndex === -1) unboundIndex = index
+        continue
+      }
       // A Zone portal's payout settles a Zone withdrawal, which pays only through its `zone`
       // credential, so the same settlement can't also be redeemed by transaction hash.
       if (Zone.isPortalAddress(log.args.from)) continue
+      // A wildcard prefers a transfer carrying this challenge's attribution memo: keep the first
+      // usable one without it as a fallback, and don't check the sender of any later one.
+      const fallback = !!transfer.isBound && !transfer.requireBound && !transfer.memo && !bound
+      if (fallback && fallbackIndex !== -1) continue
       if (
         !(await isValidTransferSender({
           expectedSender: parameters.sender,
@@ -1674,11 +1829,21 @@ async function assertTransferLogs(
         }))
       )
         continue
+      if (fallback) {
+        fallbackIndex = index
+        continue
+      }
       matchIndex = index
       break
     }
+    if (matchIndex === -1) matchIndex = fallbackIndex
 
     if (matchIndex === -1) {
+      if (unboundIndex !== -1)
+        throw new MismatchError(
+          'Payment verification failed: memo is not bound to this challenge.',
+          {},
+        )
       throw new MismatchError('Payment verification failed: no matching transfer found.', {
         amount: transfer.amount,
         currency: parameters.currency,
@@ -1706,6 +1871,42 @@ type ParsedTransferLog =
       address: `0x${string}`
       logIndex: number
     }
+
+/**
+ * Returns whether a memo is an attribution memo bound to this challenge's realm and ID, whatever
+ * its client. The expected segments are hashed once, not per transfer.
+ */
+function boundMemoMatcher(binding: { challengeId: string; realm: string }) {
+  const expected = Attribution.encode({
+    challengeId: binding.challengeId,
+    serverId: binding.realm,
+  }).toLowerCase()
+  const server = expected.slice(12, 32)
+  const nonce = expected.slice(52)
+  return (memo: `0x${string}`) => {
+    if (!Attribution.isMppMemo(memo)) return false
+    const lower = memo.toLowerCase()
+    return lower.slice(12, 32) === server && lower.slice(52) === nonce
+  }
+}
+
+/**
+ * Rejects a transaction that carries an attribution memo for any other challenge, in any realm.
+ * @internal
+ */
+function assertNoOtherChallenge(
+  receipt: TransactionReceipt,
+  parameters: { currency: `0x${string}`; isBound: (memo: `0x${string}`) => boolean },
+) {
+  for (const log of getTransferLogEffects(receipt)) {
+    if (log.kind !== 'memo' || !TempoAddress.isEqual(log.address, parameters.currency)) continue
+    if (Attribution.isMppMemo(log.args.memo) && !parameters.isBound(log.args.memo))
+      throw new MismatchError(
+        'Payment verification failed: memo is not bound to this challenge.',
+        {},
+      )
+  }
+}
 
 function getTransferLogEffects(receipt: TransactionReceipt): TransferLog[] {
   const transferLogs = parseEventLogs({
@@ -1814,12 +2015,19 @@ function getZoneWithdrawalStoreKey(
   return `mppx:charge:zone:${portal.toLowerCase()}:${senderTag.toLowerCase()}`
 }
 
-/** Whether a credential pays with a Zone withdrawal. */
-function isZoneCredential(credential: { payload: unknown }) {
-  const { payload } = credential
-  return (
-    typeof payload === 'object' && payload !== null && 'type' in payload && payload.type === 'zone'
-  )
+/**
+ * Rejects a credential presented after its challenge expired unless the transaction that pays it
+ * was mined before then; see `credentialGraceMs`.
+ */
+async function assertSettledBeforeExpiry(
+  client: viem_Client,
+  receipt: { blockNumber: bigint },
+  expires: string,
+): Promise<void> {
+  const expiresAt = Date.parse(expires)
+  if (expiresAt > Date.now()) return
+  const block = await getBlock(client, { blockNumber: receipt.blockNumber })
+  if (Number(block.timestamp) * 1000 >= expiresAt) throw new PaymentExpiredError({ expires })
 }
 
 async function tryClaimZoneWithdrawal(
@@ -1862,6 +2070,108 @@ async function isOwnBroadcast(
     typeof expires === 'number' &&
     expires > Date.now()
   )
+}
+
+/**
+ * The Receipt of a settled payment, kept through its challenge's expiry plus the longest grace
+ * any server grants, so that the same Credential sent again for the same request recovers it once.
+ * It is written with that expiry as its `ttlMs`, so the store reclaims it where it can, but in its
+ * own shape (see {@link Expiring.ownExpiry}), and is deleted when that replay uses it or when it
+ * is read after it expired.
+ */
+type SettledMarker = {
+  challengeId: string
+  expires: number
+  receipt: Receipt.Receipt
+  /** Digest of the request's method and URL. The Challenge binds its body digest, if any. */
+  request: `0x${string}`
+  type: 'mppx:settled'
+}
+
+/**
+ * Store key of the payment a Credential settled: one per Challenge, payload and source, so one
+ * transaction paying several Challenges keeps a record for each.
+ */
+function getSettledStoreKey(credential: {
+  challenge: { id: string }
+  payload: unknown
+  source?: string | undefined
+}): `mppx:charge:${string}` {
+  const id = Json.stringify([
+    credential.challenge.id,
+    credential.payload,
+    credential.source ?? null,
+  ])
+  return `mppx:charge:settled:${Hash.sha256(Hex.fromString(id))}`
+}
+
+/** Digest of a request's method and URL, to recover a payment only for the request it paid. */
+function getRequestDigest(request: Method.CapturedRequest): `0x${string}` {
+  return Hash.sha256(Hex.fromString(`${request.method.toUpperCase()} ${request.url.href}`))
+}
+
+/** Whether `value` is a {@link SettledMarker}. */
+function isSettledMarker(value: unknown): value is SettledMarker {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Partial<SettledMarker>).type === 'mppx:settled' &&
+    typeof (value as Partial<SettledMarker>).expires === 'number'
+  )
+}
+
+/** Records the `receipt` of a settled payment, for one replay. A failed write does not fail the payment. */
+async function saveSettled(
+  store: Store.AtomicStore<charge.StoreItemMap>,
+  parameters: {
+    capturedRequest: Method.CapturedRequest
+    credential: {
+      challenge: { expires?: string | undefined; id: string }
+      payload: unknown
+      source?: string | undefined
+    }
+    receipt: Receipt.Receipt
+  },
+): Promise<void> {
+  const { capturedRequest, credential, receipt } = parameters
+  const value: SettledMarker = {
+    challengeId: credential.challenge.id,
+    expires: Date.parse(credential.challenge.expires!) + Zone.redemptionGraceMs,
+    receipt,
+    request: getRequestDigest(capturedRequest),
+    type: 'mppx:settled',
+  }
+  const ttlMs = value.expires - Date.now()
+  // Past its expiry the record could never be used.
+  if (!(ttlMs > 0)) return
+  // The record keeps its own expiry, which every reader checks: the store sets only its backend's
+  // expiry and stores the record as is, so servers that predate `ttlMs` still read it.
+  const options: Expiring.OwnExpiryOptions = { [Expiring.ownExpiry]: true, ttlMs }
+  await store.put(getSettledStoreKey(credential), value, options).catch(() => {})
+}
+
+/**
+ * Returns the Receipt of the payment `credential` settled for this request; with `take`, uses its
+ * one replay and deletes the record. A record read after it expired is deleted.
+ */
+async function takeSettled(
+  store: Store.AtomicStore<charge.StoreItemMap>,
+  parameters: {
+    capturedRequest: Method.CapturedRequest
+    credential: { challenge: { id: string }; payload: unknown; source?: string | undefined }
+    take: boolean
+  },
+): Promise<Receipt.Receipt | undefined> {
+  const { capturedRequest, credential, take } = parameters
+  const key = getSettledStoreKey(credential)
+  const request = getRequestDigest(capturedRequest)
+  return store.update<typeof key, Receipt.Receipt | undefined>(key, (current) => {
+    if (!isSettledMarker(current)) return { op: 'noop', result: undefined }
+    if (current.expires <= Date.now()) return { op: 'delete', result: undefined }
+    if (current.challengeId !== credential.challenge.id || current.request !== request)
+      return { op: 'noop', result: undefined }
+    return { op: take ? 'delete' : 'noop', result: current.receipt }
+  })
 }
 
 /** Whether a live replay marker holds `hash`, read without claiming it. */
@@ -1971,6 +2281,9 @@ async function isActiveAccessKey(
   }
 }
 
+/** The most splits a charge request may carry (`req-tempo-charge-042`). */
+const maxSplits = 10
+
 const ambiguousErrorNames = new Set([
   'AbortError',
   'SocketClosedError',
@@ -2079,13 +2392,16 @@ function assertChallengeBoundCallMemo(
 /** The challenge a payment's attribution memo binds to. */
 type ChallengeBinding = {
   challengeId: string
+  /** Matches this binding's memos, when the caller already built it with `boundMemoMatcher`. */
+  isBound?: ((memo: `0x${string}`) => boolean) | undefined
   realm: string
   /**
    * Whether the payment must carry an attribution memo bound to this challenge. Push payments
    * (hash and Zone credentials) are already settled, so only the memo ties them to one
    * challenge: without it, the same settlement could pay for another challenge. Pull
-   * payments (transaction credentials) are broadcast by the server from the client's own
-   * signed transaction, which the chain accepts once, so their memo is optional.
+   * payments (transaction credentials) need it too unless the server co-signs them as fee
+   * payer: anyone holding the client's signed transaction can submit it, so only the memo
+   * ties its settlement to this challenge.
    */
   required?: boolean | undefined
 }
@@ -2095,20 +2411,22 @@ type ChallengeBinding = {
  * that is not for this challenge's realm and ID is rejected, whatever the credential type:
  * a pull payment carrying another realm's attribution memo could later be presented to that
  * realm as a push payment, and that realm keeps no record of it. With required (push
- * payments), at least one matched transfer must also carry an attribution memo bound to this
- * challenge. Otherwise (pull payments) plain transfers and memos not in attribution format
- * are accepted.
+ * payments and unsponsored pull payments), at least one matched transfer must also carry an
+ * attribution memo bound to this challenge. Otherwise (sponsored pull payments) plain
+ * transfers and memos not in attribution format are accepted.
  * @internal
  */
 function isChallengeBound(
   memos: readonly (`0x${string}` | undefined)[],
   parameters: ChallengeBinding,
 ): boolean {
+  // Hashes the expected realm and challenge ID once, on the first attribution memo.
+  let isBound = parameters.isBound
   let bound = false
   for (const memo of memos) {
     if (!memo || !Attribution.isMppMemo(memo)) continue
-    if (!Attribution.verifyServer(memo, parameters.realm)) return false
-    if (!Attribution.verifyChallengeBinding(memo, parameters.challengeId)) return false
+    isBound ??= boundMemoMatcher(parameters)
+    if (!isBound(memo)) return false
     bound = true
   }
   return bound || !parameters.required

@@ -3,9 +3,11 @@ import type * as http from 'node:http'
 import * as Credential from '../Credential.js'
 import * as Metadata from '../discovery/internal/Metadata.js'
 import { generateProxy } from '../discovery/OpenApi.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import * as Scope from '../server/internal/scope.js'
 import * as Mppx from '../server/Mppx.js'
 import * as Request from '../server/Request.js'
+import * as Transport from '../server/Transport.js'
 import {
   captureRequestBodyProbe,
   isSessionContentRequest,
@@ -168,7 +170,8 @@ export function create(config: create.Config): Proxy {
       ? Replay.credentialOf(request, credentialHeaders(handler))
       : undefined
     let boundedBody: Uint8Array | undefined
-    if ((!handler || paymentCredential) && request.body) {
+    // A route that binds the body reads it before its Challenge, so it is bounded here too.
+    if ((!handler || paymentCredential || bindsBody(handler)) && request.body) {
       const body = await Replay.readBody(request, maxRequestBodySize)
       if (!body) return new Response('Payload Too Large', { status: 413 })
       boundedBody = body
@@ -206,8 +209,13 @@ export function create(config: create.Config): Proxy {
     let replayBody: Uint8Array | undefined
     let replayKey: string | undefined
     // Identity and session routes retain their normal verification and metered delivery.
+    // A request with more than one Payment credential is a bad request: its handler answers it
+    // with 400, never with the delivery one of those credentials paid for.
     const credential =
-      replay && !fallbackMatch && !requiresFreshVerification(handler, selected?.challenge)
+      replay &&
+      !fallbackMatch &&
+      !requiresFreshVerification(handler, selected?.challenge) &&
+      Transport.paymentCredentialCount(request.headers) <= 1
         ? paymentCredential
         : undefined
     if (replay && credential) {
@@ -218,7 +226,9 @@ export function create(config: create.Config): Proxy {
         return new Response('Payload Too Large', { status: 413 })
       if (!body) return new Response('Payload Too Large', { status: 413 })
       replayBody = body
-      paidRequest = Replay.withBody(request, body)
+      // Replay delivers a duplicate's paid response itself, so the payment method must not
+      // recover the payment and run the upstream again.
+      paidRequest = PaymentReplay.skip(Replay.withBody(request, body))
       replayKey = Replay.key({
         authority: replay.authority,
         scope: JSON.stringify([
@@ -613,6 +623,15 @@ function requiresFreshVerification(
     offers.some((offer) => offer._identity) ||
     (!selected && offers.some((offer) => offer.intent === 'session'))
   )
+}
+
+/** Whether any offer of a handler binds its Challenges to the request body. */
+function bindsBody(handler: Service.IntentHandler): boolean {
+  if (!('_internal' in handler)) return false
+  type Offer = { _digest?: boolean | undefined }
+  const internal = handler._internal as (Offer & { offers?: readonly Offer[] }) | undefined
+  const offers = internal?.offers ?? (internal ? [internal] : [])
+  return offers.some((offer) => offer._digest === true)
 }
 
 function getConfiguredScope(handler: Service.IntentHandler): string | undefined {

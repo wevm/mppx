@@ -177,12 +177,10 @@ export function fromStore(
   // One shared secret survives across workers; anonymous issuance never grows the store.
   async function getSealingKey() {
     const candidate = Hex.fromBytes(crypto.getRandomValues(new Uint8Array(32)))
-    const secret = await store.update(
-      sealingKey,
-      (current): Store.Change<unknown, `0x${string}`> =>
-        current
-          ? { op: 'noop', result: current as `0x${string}` }
-          : { op: 'set', value: candidate, result: candidate },
+    const secret = await store.update(sealingKey, (current): Store.Change<unknown, `0x${string}`> =>
+      current
+        ? { op: 'noop', result: current as `0x${string}` }
+        : { op: 'set', value: candidate, result: candidate },
     )
     return crypto.subtle.importKey('raw', new Uint8Array(Hex.toBytes(secret)), 'AES-GCM', false, [
       'encrypt',

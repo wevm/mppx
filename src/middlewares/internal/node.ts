@@ -27,7 +27,13 @@ export function toRequest(request: ParsedRequest): Request {
 
 /** Preserves Fetch-compatible bodies and serializes parsed JSON values. */
 function toBody(body: unknown): BodyInit {
-  if (
+  if (isBodyInit(body)) return body
+  return JSON.stringify(body)
+}
+
+/** Whether {@link toRequest} passes `body` to Fetch as is, rather than serializing it as JSON. */
+export function isBodyInit(body: unknown): body is BodyInit {
+  return (
     typeof body === 'string' ||
     body instanceof ArrayBuffer ||
     ArrayBuffer.isView(body) ||
@@ -36,6 +42,4 @@ function toBody(body: unknown): BodyInit {
     body instanceof URLSearchParams ||
     body instanceof ReadableStream
   )
-    return body as BodyInit
-  return JSON.stringify(body)
 }

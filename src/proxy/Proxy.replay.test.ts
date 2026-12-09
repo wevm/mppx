@@ -1,7 +1,9 @@
+import { Challenge, Method, z } from 'mppx'
 import { describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 
 import * as Credential from '../Credential.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import * as Mppx from '../server/Mppx.js'
 import * as Store from '../Store.js'
 import * as Proxy from './Proxy.js'
@@ -266,6 +268,62 @@ describe('replay review fixes', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  test('answers several Payment credentials with 400, not the stored delivery', async () => {
+    const verify = vi.fn(async () => ({
+      method: 'mock',
+      reference: 'ref',
+      status: 'success' as const,
+      timestamp: new Date().toISOString(),
+    }))
+    const method = Method.toServer(
+      Method.from({
+        name: 'mock',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      { verify },
+    )
+    const mppx = Mppx.create({
+      methods: [method],
+      realm: 'proxy.example',
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const fetch = vi.fn(async () => Response.json({ ok: true })) as typeof globalThis.fetch
+    const proxy = Proxy.create({
+      fetch,
+      replay: { authority: 'test', store: Store.memory() },
+      services: [
+        Service.from('api', {
+          baseUrl: 'https://upstream.example',
+          routes: { 'POST /generate': mppx.charge({ amount: '1' }) },
+        }),
+      ],
+    })
+    const request = (headers: Record<string, string> = {}) =>
+      new Request('https://proxy.example/api/generate', { body: '{}', headers, method: 'POST' })
+    const challenge = Challenge.fromResponse(await proxy.fetch(request()))
+    const credential = (token: string) => Credential.serialize({ challenge, payload: { token } })
+
+    expect((await proxy.fetch(request({ Authorization: credential('a') }))).status).toBe(200)
+    await new Promise((r) => setTimeout(r, 0))
+    for (const headers of [
+      { Authorization: `${credential('a')}, ${credential('b')}` },
+      { Authorization: credential('a'), 'Payment-Authorization': credential('b') },
+    ]) {
+      const response = await proxy.fetch(request(headers))
+      expect(response.status).toBe(400)
+      expect(response.headers.has('WWW-Authenticate')).toBe(false)
+      expect(((await response.json()) as { type: string }).type).toBe(
+        'https://paymentauth.org/problems/bad-request',
+      )
+    }
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   test('lets the payer retry when the upstream body breaks off', async () => {
     const onPayment = vi.fn()
     const pending: Promise<unknown>[] = []
@@ -497,6 +555,40 @@ describe('replay review fixes (cyclops)', () => {
     await (await proxy.fetch(paidRequest())).text()
     expect(onPayment).toHaveBeenCalledTimes(2)
   })
+
+  test.each([
+    { replay: true, recoverable: false },
+    { replay: false, recoverable: true },
+  ])(
+    'leaves payment recovery to its own replay (replay: $replay)',
+    async ({ replay, recoverable }) => {
+      const seen: boolean[] = []
+      const paid = createPaidHandler(() => {})
+      const proxy = Proxy.create({
+        fetch: async () => Response.json({ ok: true }),
+        ...(replay ? { replay: { authority: 'test', store: Store.memory() } } : {}),
+        services: [
+          Service.from('api', {
+            baseUrl: 'https://upstream.example',
+            routes: {
+              'GET /item': async (request) => {
+                seen.push(PaymentReplay.applies(request, { meta: { _mpp_nonce: 'nonce' } }))
+                return paid(request)
+              },
+            },
+          }),
+        ],
+      })
+
+      const response = await proxy.fetch(
+        new Request('https://proxy.example/api/item', {
+          headers: { Authorization: 'Payment credential-1' },
+        }),
+      )
+      expect(response.status).toBe(200)
+      expect(seen).toEqual([recoverable])
+    },
+  )
 })
 
 describe('replay retry headers', () => {

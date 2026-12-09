@@ -9,6 +9,7 @@ import {
   http,
   isAddressEqual,
   keccak256,
+  zeroAddress,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { tempoLocalnet } from 'viem/chains'
@@ -165,6 +166,189 @@ describe('tempo.charge client', () => {
       vi.doUnmock('viem/actions')
       vi.resetModules()
     }
+  })
+
+  describe('fee token of an unsponsored transaction', () => {
+    const chainId = 42431
+    const feeCurrency = Addresses.pathUsd
+
+    async function pay(options: {
+      account?: typeof account | Account.AccessKeyAccount | Address
+      autoSwap?: boolean
+      chainFeeToken?: Address
+      challenge: Parameters<typeof createChallenge>[0]
+      feeToken?: Address
+      userToken?: Address
+    }) {
+      vi.resetModules()
+      const hash = `0x${'ab'.repeat(32)}`
+      const prepareTransactionRequest = vi.fn(async (_client: unknown, parameters: object) => ({
+        ...parameters,
+        gas: 100n,
+      }))
+      const sendCallsSync = vi.fn(async () => ({ receipts: [{ transactionHash: hash }] }))
+      const sendTransactionSync = vi.fn(async () => ({ transactionHash: hash }))
+      const signTransaction = vi.fn(async (_client: unknown, _parameters: object) => '0xdeadbeef')
+      vi.doMock('viem/actions', () => ({
+        prepareTransactionRequest,
+        sendCallsSync,
+        sendTransactionSync,
+        signTransaction,
+        signTypedData: vi.fn(),
+      }))
+      if (options.autoSwap)
+        vi.doMock('../internal/auto-swap.js', () => ({
+          defaultCurrencies: [feeCurrency],
+          findCalls: vi.fn(async () => [
+            { data: '0x5678', to: '0x5555555555555555555555555555555555555555' },
+          ]),
+          resolve: vi.fn(() => ({ slippage: 1, tokenIn: [feeCurrency] })),
+        }))
+      try {
+        const { charge: chargeWithMockedActions } = await import('./Charge.js')
+        const payer = options.account ?? account
+        const client = createClient({
+          account: payer,
+          chain: {
+            ...tempoLocalnet,
+            id: chainId,
+            ...(options.chainFeeToken ? { feeToken: options.chainFeeToken } : {}),
+          },
+          // Answers the payer's fee-token preference read (none by default).
+          transport: custom({
+            async request({ method }) {
+              if (method === 'eth_call')
+                return `0x${(options.userToken ?? zeroAddress).slice(2).padStart(64, '0')}`
+              throw new Error(`unexpected ${method}`)
+            },
+          }),
+        })
+        await chargeWithMockedActions({
+          account: payer,
+          ...(options.autoSwap ? { autoSwap: true } : {}),
+          ...(options.feeToken ? { feeToken: options.feeToken } : {}),
+          getClient: () => client,
+        }).createCredential({
+          challenge: createChallenge({
+            amount: '1',
+            chainId,
+            currency: feeCurrency,
+            ...options.challenge,
+          }),
+          context: {},
+        })
+        return { client, sendCallsSync, sendTransactionSync, signTransaction }
+      } finally {
+        vi.doUnmock('viem/actions')
+        vi.doUnmock('../internal/auto-swap.js')
+        vi.resetModules()
+      }
+    }
+
+    test('sets the payment currency when it is a fee token on a pull transaction', async () => {
+      const { client, signTransaction } = await pay({ challenge: { supportedModes: ['pull'] } })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: feeCurrency }),
+      )
+    })
+
+    test('sets the payment currency on a push transaction', async () => {
+      const { client, sendTransactionSync } = await pay({
+        challenge: { supportedModes: ['push'] },
+      })
+
+      expect(sendTransactionSync).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({ feeToken: feeCurrency }),
+      )
+    })
+
+    test("sets the payer's fee-token preference", async () => {
+      const userToken = '0x20C0000000000000000000000000000000000001'
+      const { signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+        userToken,
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: userToken }),
+      )
+    })
+
+    test('leaves the fee token to the chain when the payment currency is not a fee token', async () => {
+      const { signTransaction } = await pay({
+        challenge: { currency: otherCurrency, supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test("prefers the chain's fee token", async () => {
+      const { signTransaction } = await pay({
+        chainFeeToken: otherCurrency,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: otherCurrency }),
+      )
+    })
+
+    test('prefers the configured fee token', async () => {
+      const { signTransaction } = await pay({
+        challenge: { supportedModes: ['pull'] },
+        feeToken: otherCurrency,
+      })
+
+      expect(signTransaction).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feeToken: otherCurrency }),
+      )
+    })
+
+    test('leaves the fee token of an access key to the chain', async () => {
+      const accessKey = Account.fromSecp256k1(Secp256k1.randomPrivateKey(), { access: account })
+      const { signTransaction } = await pay({
+        account: accessKey,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test('leaves the fee token of an auto-swap to the chain', async () => {
+      const { signTransaction } = await pay({
+        autoSwap: true,
+        challenge: { supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
+
+    test('leaves the fee token to a wallet that sends the calls', async () => {
+      const { sendCallsSync } = await pay({
+        account: account.address,
+        challenge: { supportedModes: ['push'] },
+      })
+
+      expect(sendCallsSync).toHaveBeenCalledOnce()
+      expect(sendCallsSync).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ capabilities: expect.anything() }),
+      )
+    })
+
+    test('leaves the fee token of a sponsored transaction empty', async () => {
+      const { signTransaction } = await pay({
+        challenge: { feePayer: true, supportedModes: ['pull'] },
+      })
+
+      expect(signTransaction.mock.calls[0]?.[1]).not.toHaveProperty('feeToken')
+    })
   })
 
   test('uses client chain ID when the challenge omits chainId', async () => {
@@ -444,6 +628,190 @@ describe('tempo.charge client', () => {
       vi.doUnmock('viem/actions')
       vi.resetModules()
     }
+  })
+
+  describe('a challenge whose request sets a memo', () => {
+    const memo = `0x${'11'.repeat(32)}` as const
+
+    function memoChallenge(supportedModes: readonly ('pull' | 'push')[]) {
+      const challenge = createChallenge({ amount: '1', chainId: 42431, supportedModes })
+      return {
+        ...challenge,
+        request: {
+          ...challenge.request,
+          methodDetails: { ...challenge.request.methodDetails, memo },
+        },
+      } as typeof challenge
+    }
+
+    async function pay(parameters: {
+      mode?: 'pull' | 'push' | undefined
+      supportedModes: readonly ('pull' | 'push')[]
+    }) {
+      vi.resetModules()
+      const sendCallsSync = vi.fn(async () => ({
+        receipts: [{ transactionHash: `0x${'ab'.repeat(32)}` }],
+      }))
+      const signTransaction = vi.fn(async () => '0xdeadbeef')
+      vi.doMock('viem/actions', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('viem/actions')>()),
+        prepareTransactionRequest: vi.fn(async () => ({})),
+        sendCallsSync,
+        sendTransactionSync: vi.fn(),
+        signTransaction,
+      }))
+      try {
+        const { charge: chargeWithMockedActions } = await import('./Charge.js')
+        const rpcClient = createClient({
+          account: account.address,
+          chain: { ...tempoLocalnet, id: 42431 },
+          transport: http('http://127.0.0.1'),
+        })
+        const result = await chargeWithMockedActions({
+          account: account.address,
+          getClient: () => rpcClient,
+          ...(parameters.mode ? { mode: parameters.mode } : {}),
+        })
+          .createCredential({ challenge: memoChallenge(parameters.supportedModes), context: {} })
+          .then(
+            (credential) => Credential.deserialize(credential),
+            (error: Error) => error,
+          )
+        return { result, sendCallsSync }
+      } finally {
+        vi.doUnmock('viem/actions')
+        vi.resetModules()
+      }
+    }
+
+    test('refuses an explicit push', async () => {
+      const { result, sendCallsSync } = await pay({
+        mode: 'push',
+        supportedModes: ['pull', 'push'],
+      })
+      expect(result).toBeInstanceOf(Error)
+      expect((result as Error).message).toBe(
+        'Push mode is not supported for a challenge with a memo.',
+      )
+      expect(sendCallsSync).not.toHaveBeenCalled()
+    })
+
+    test('refuses a push-only challenge without paying', async () => {
+      const { result, sendCallsSync } = await pay({ supportedModes: ['push'] })
+      expect(result).toBeInstanceOf(Error)
+      expect((result as Error).message).toBe('Challenge has a memo but does not support pull mode.')
+      expect(sendCallsSync).not.toHaveBeenCalled()
+    })
+
+    test('pays a JSON-RPC account by pull instead of its preferred push', async () => {
+      const { result, sendCallsSync } = await pay({ supportedModes: ['pull', 'push'] })
+      expect(sendCallsSync).not.toHaveBeenCalled()
+      expect(result).not.toBeInstanceOf(Error)
+      expect((result as Credential.Credential).payload).toMatchObject({ type: 'transaction' })
+    })
+  })
+
+  describe('a challenge that offers a fee payer', () => {
+    async function pay(parameters: {
+      account: 'json-rpc' | 'local'
+      mode?: 'pull' | 'push' | undefined
+      supportedModes: readonly ('pull' | 'push')[]
+    }) {
+      vi.resetModules()
+      const sendCallsSync = vi.fn(async () => ({
+        receipts: [{ transactionHash: `0x${'ab'.repeat(32)}` }],
+      }))
+      const sendTransactionSync = vi.fn(async () => ({
+        transactionHash: `0x${'ab'.repeat(32)}`,
+      }))
+      const signTransaction = vi.fn(async () => '0xdeadbeef')
+      vi.doMock('viem/actions', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('viem/actions')>()),
+        prepareTransactionRequest: vi.fn(async () => ({})),
+        sendCallsSync,
+        sendTransactionSync,
+        signTransaction,
+      }))
+      try {
+        const { charge: chargeWithMockedActions } = await import('./Charge.js')
+        const payer = parameters.account === 'local' ? account : account.address
+        const client = createClient({
+          account: payer,
+          chain: { ...tempoLocalnet, id: 42431 },
+          transport: http('http://127.0.0.1'),
+        })
+        const result = await chargeWithMockedActions({
+          account: payer,
+          getClient: () => client,
+          ...(parameters.mode ? { mode: parameters.mode } : {}),
+        })
+          .createCredential({
+            challenge: createChallenge({
+              amount: '1',
+              chainId: 42431,
+              feePayer: true,
+              supportedModes: parameters.supportedModes,
+            }),
+            context: {},
+          })
+          .then(
+            (credential) => Credential.deserialize(credential),
+            (error: Error) => error,
+          )
+        return { result, sendCallsSync, sendTransactionSync, signTransaction }
+      } finally {
+        vi.doUnmock('viem/actions')
+        vi.resetModules()
+      }
+    }
+
+    test.each(['json-rpc', 'local'] as const)(
+      'refuses a push-only challenge without paying (%s account)',
+      async (kind) => {
+        const { result, sendCallsSync, sendTransactionSync, signTransaction } = await pay({
+          account: kind,
+          supportedModes: ['push'],
+        })
+        expect(result).toBeInstanceOf(Error)
+        expect((result as Error).message).toBe(
+          'Challenge has a fee payer but does not support pull mode.',
+        )
+        expect(sendCallsSync).not.toHaveBeenCalled()
+        expect(sendTransactionSync).not.toHaveBeenCalled()
+        expect(signTransaction).not.toHaveBeenCalled()
+      },
+    )
+
+    test('refuses an explicit push', async () => {
+      const { result, sendTransactionSync } = await pay({
+        account: 'local',
+        mode: 'push',
+        supportedModes: ['pull', 'push'],
+      })
+      expect(result).toBeInstanceOf(Error)
+      expect((result as Error).message).toBe(
+        'Push mode is not supported for a challenge with a fee payer.',
+      )
+      expect(sendTransactionSync).not.toHaveBeenCalled()
+    })
+
+    test('pays a JSON-RPC account by pull instead of its preferred push', async () => {
+      const { result, sendCallsSync } = await pay({
+        account: 'json-rpc',
+        supportedModes: ['pull', 'push'],
+      })
+      expect(sendCallsSync).not.toHaveBeenCalled()
+      expect(result).not.toBeInstanceOf(Error)
+      expect((result as Credential.Credential).payload).toMatchObject({ type: 'transaction' })
+    })
+
+    test('skips a push-only offer', () => {
+      const method = charge({ account })
+      const offer = (supportedModes: readonly ('pull' | 'push')[]) =>
+        createChallenge({ amount: '1', chainId: 42431, feePayer: true, supportedModes })
+      expect(method.canHandleChallenge!({ challenge: offer(['push']) } as never)).toBe(false)
+      expect(method.canHandleChallenge!({ challenge: offer(['pull', 'push']) } as never)).toBe(true)
+    })
   })
 
   test('under spending options, never broadcasts or signs a challenge that expired meanwhile', async () => {
@@ -1427,15 +1795,15 @@ describe('tempo.charge client', () => {
       expect(signTransaction).not.toHaveBeenCalled()
     })
 
-    test('signs a sponsored challenge expiring in under 15 seconds in push mode', async () => {
-      const { prepareTransactionRequest, result, sendTransactionSync } = await sign({
-        expires: at(base + 5),
+    test('refuses a sponsored push-only challenge without broadcasting', async () => {
+      const { result, sendTransactionSync, signTransaction } = await sign({
+        expires: at(base + 300),
         feePayer: true,
         supportedModes: ['push'],
       })
-      expect(result).toBeUndefined()
-      expect(prepareTransactionRequest).not.toHaveBeenCalled()
-      expect(sendTransactionSync).toHaveBeenCalledOnce()
+      expect(result?.message).toBe('Challenge has a fee payer but does not support pull mode.')
+      expect(signTransaction).not.toHaveBeenCalled()
+      expect(sendTransactionSync).not.toHaveBeenCalled()
     })
 
     test('signs an unsponsored challenge expiring in under 15 seconds', async () => {
@@ -1688,6 +2056,71 @@ describe('tempo.charge client', () => {
       const credential = Credential.serialize({ challenge: createChallenge(), payload })
 
       expect(MethodResponse.getTransactionHash(charge(), credential)).toBe(expected)
+    })
+
+    test('reports only push and Zone credentials as already broadcast', () => {
+      const hash = `0x${'ab'.repeat(32)}` as const
+      const push = Credential.serialize({
+        challenge: createChallenge(),
+        payload: { hash, type: 'hash' },
+      })
+      const zone = Credential.serialize({
+        challenge: createChallenge(),
+        payload: { hash, senderTag: `0x${'cd'.repeat(32)}`, type: 'zone', zoneId: 1 },
+      })
+      const pull = Credential.serialize({
+        challenge: createChallenge(),
+        payload: { signature: unsponsored, type: 'transaction' },
+      })
+
+      expect(MethodResponse.getBroadcastHash(charge(), push)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(charge(), zone)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(charge(), pull)).toBeUndefined()
+    })
+
+    test('extracts broadcast hashes directly from oversized decoded credentials', () => {
+      const hash = `0x${'ab'.repeat(32)}` as const
+      const method = charge()
+      const oversizedChallenge = Challenge.from({
+        ...createChallenge(),
+        description: 'z'.repeat(70 * 1024),
+      })
+      const push = { challenge: oversizedChallenge, payload: { hash, type: 'hash' } }
+      const zone = {
+        challenge: oversizedChallenge,
+        payload: { hash, senderTag: `0x${'cd'.repeat(32)}`, type: 'zone', zoneId: 1 },
+      }
+      const pull = {
+        challenge: oversizedChallenge,
+        payload: { signature: unsponsored, type: 'transaction' },
+      }
+
+      expect(Credential.serialize(push).length).toBeGreaterThan(64 * 1024)
+      expect(MethodResponse.getBroadcastHash(method, push)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(method, zone)).toBe(hash)
+      expect(MethodResponse.getBroadcastHash(method, pull)).toBeUndefined()
+
+      expect(MethodResponse.getDecodedAttachedBroadcastPayment([method], push)).toMatchObject({
+        challenge: { id: oversizedChallenge.id },
+        transactionHash: hash,
+      })
+      expect(MethodResponse.getDecodedAttachedBroadcastPayment([method], zone)).toMatchObject({
+        challenge: { id: oversizedChallenge.id },
+        transactionHash: hash,
+      })
+      expect(MethodResponse.getDecodedAttachedBroadcastPayment([method], pull)).toBeUndefined()
+      expect(
+        MethodResponse.getDecodedAttachedBroadcastPayment([method], {
+          challenge: { id: '' },
+          payload: { hash, type: 'hash' },
+        }),
+      ).toBeUndefined()
+      expect(
+        MethodResponse.getDecodedAttachedBroadcastPayment([method], {
+          challenge: oversizedChallenge,
+          payload: null,
+        }),
+      ).toBeUndefined()
     })
   })
 

@@ -141,6 +141,16 @@ export type PaymentCheck<value = unknown> = {
   readonly headers?: ProtocolHeaders | undefined
   /** Identities the check requires, advertised in every 402 of the route. */
   readonly requires: readonly Requirement[]
+  /**
+   * Returns headers to add to every 402 of the route, such as a proof request bound to its
+   * Challenges. Receives every Payment Challenge of the 402, including those of composed offers.
+   * Each header must be listed in `headers.response`.
+   */
+  readonly challenge?:
+    | ((parameters: {
+        readonly challenges: readonly Challenge.Challenge[]
+      }) => MaybePromise<HeadersInit | undefined>)
+    | undefined
   /** Returns the check's outcome for the paid retry (or, without a Credential, for `authorize`). */
   readonly verify: (parameters: {
     readonly request: Request
@@ -252,5 +262,19 @@ export type Prover = {
         response: Response,
         context: RetryContext,
       ) => MaybePromise<HeadersInit | boolean | undefined>)
+    | undefined
+  /**
+   * Inspects a 402 to an unpaid attempt and decides whether to resend it once, still unpaid, with
+   * proof that may let the server grant access without payment, such as an x402 `sign-in-with-x`
+   * signature. Return headers to resend with, or `undefined` to pay as usual.
+   *
+   * `context.request` is the request that got the 402, as sent. The headers are set before every
+   * in-scope prover proves the resend, and payment credential headers are ignored. They stay on
+   * that one resend: when the server still answers 402, the client pays that new 402 without them.
+   * Paid attempts never reach this hook, nor do requests whose body is a stream that can't be sent
+   * again without buffering it.
+   */
+  readonly paymentRequired?:
+    | ((response: Response, context: RetryContext) => MaybePromise<HeadersInit | undefined>)
     | undefined
 }

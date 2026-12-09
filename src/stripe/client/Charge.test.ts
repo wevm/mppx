@@ -203,3 +203,134 @@ describe('stripe.charge client param', () => {
     expect(receivedClient).toBe(mockClient)
   })
 })
+
+describe('stripe.charge spt param', () => {
+  test('default: pays with a held SPT string', async () => {
+    const charge = stripe.charge({ spt: 'spt_held_123' })
+
+    const challenge = await createChallenge({ externalId: 'order_456' })
+    const credential = await charge.createCredential({ challenge, context: {} })
+
+    expect(Credential.deserialize(credential).payload).toEqual({
+      externalId: 'order_456',
+      spt: 'spt_held_123',
+    })
+  })
+
+  test('behavior: spt callback receives the challenge terms', async () => {
+    let received: Record<string, unknown> | undefined
+    const charge = stripe.charge({
+      spt: async (terms) => {
+        received = terms as unknown as Record<string, unknown>
+        return 'spt_held_123'
+      },
+    })
+
+    const challenge = await createChallenge()
+    const credential = await charge.createCredential({ challenge, context: {} })
+
+    expect(Credential.deserialize(credential).payload).toEqual({ spt: 'spt_held_123' })
+    expect(received!.amount).toBe('10000')
+    expect(received!.currency).toBe('usd')
+    expect(received!.networkId).toBe('internal')
+    expect(received!.challenge).toBe(challenge)
+    expect(typeof received!.expiresAt).toBe('number')
+    expect(received).not.toHaveProperty('paymentMethod')
+  })
+
+  test('behavior: needs no paymentMethod', async () => {
+    const mppx = Mppx.create({
+      methods: [stripe.charge({ spt: () => 'spt_held_123' })],
+      polyfill: false,
+    })
+
+    const challenge = await createChallenge()
+    const credential = await mppx.createCredential(
+      new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+      }),
+    )
+
+    expect(Credential.deserialize(credential).payload).toEqual({ spt: 'spt_held_123' })
+  })
+
+  test('error: rejects an empty SPT', async () => {
+    const charge = stripe.charge({ spt: async () => '' })
+    const challenge = await createChallenge()
+    await expect(charge.createCredential({ challenge, context: {} })).rejects.toThrow(
+      'An SPT is required to pay',
+    )
+  })
+
+  test('error: requires createToken or spt', () => {
+    expect(() => stripe.charge({} as never)).toThrow('requires either `createToken` or `spt`')
+  })
+})
+
+describe('stripe.charge livemode', () => {
+  function challengeFor(livemode: boolean | undefined) {
+    return Challenge.from({
+      id: 'ch_livemode',
+      intent: 'charge',
+      method: 'stripe',
+      realm,
+      request: {
+        amount: '100',
+        currency: 'usd',
+        methodDetails: {
+          networkId: 'profile_123',
+          paymentMethodTypes: ['card'],
+          ...(livemode !== undefined && { livemode }),
+        },
+      },
+    }) as never
+  }
+
+  test('server: puts livemode in the challenge', async () => {
+    const server = Mppx_server.create({
+      methods: [
+        stripe_server.charge({
+          livemode: false,
+          networkId: 'internal',
+          paymentMethodTypes: ['card'],
+          secretKey: 'sk_test',
+        }),
+      ],
+      realm,
+      secretKey,
+    })
+    const result = await server.charge({ amount: '1', currency: 'usd', decimals: 2 })(
+      new Request('https://example.com'),
+    )
+    if (result.status !== 402) throw new Error('Expected 402')
+    const challenge = Challenge.fromResponse(result.challenge, { methods: [dummyClientCharge] })
+    expect(challenge.request.methodDetails).toMatchObject({ livemode: false })
+  })
+
+  test('behavior: gives the challenge livemode to spt', async () => {
+    const spt = vi.fn(() => 'spt_test_123')
+    await stripe.charge({ spt }).createCredential({ challenge: challengeFor(false), context: {} })
+    expect(spt).toHaveBeenCalledWith(expect.objectContaining({ livemode: false }))
+  })
+
+  test('behavior: pays a challenge in the same mode or without one', async () => {
+    const charge = stripe.charge({ livemode: false, spt: 'spt_test_123' })
+    await expect(
+      charge.createCredential({ challenge: challengeFor(false), context: {} }),
+    ).resolves.toMatch(/^Payment /)
+    await expect(
+      charge.createCredential({ challenge: challengeFor(undefined), context: {} }),
+    ).resolves.toMatch(/^Payment /)
+  })
+
+  test('error: refuses a challenge for the other mode before creating an SPT', async () => {
+    const spt = vi.fn(() => 'spt_123')
+    await expect(
+      stripe
+        .charge({ livemode: true, spt })
+        .createCredential({ challenge: challengeFor(false), context: {} }),
+    ).rejects.toThrow('This client pays in live mode, but the challenge is for test mode.')
+    expect(spt).not.toHaveBeenCalled()
+  })
+})

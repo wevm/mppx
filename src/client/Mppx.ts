@@ -6,6 +6,8 @@ import * as IdentityClient from '../identity/Client.js'
 import * as IdentityHeaders from '../identity/Headers.js'
 import type * as Identity from '../identity/Types.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
+import { exactText } from '../internal/exactText.js'
+import * as Https from '../internal/https.js'
 import type * as Method from '../Method.js'
 import type * as z from '../zod.js'
 import * as Fetch from './internal/Fetch.js'
@@ -227,6 +229,10 @@ export function create<
   if ('attestation' in config)
     throw new TypeError('Mppx client `attestation` was replaced by `identity: [prover]`.')
   const rawFetch = Fetch.unwrapFetch(config.fetch ?? globalThis.fetch)
+  // Rewrapping an mppx fetch in HTTPS-only mode keeps that mode.
+  const requireHttps =
+    (config.requireHttps ?? Https.required()) ||
+    Fetch.requiresHttps(config.fetch ?? globalThis.fetch)
   // Rewrapping an mppx fetch keeps its identity provers unless new ones are configured.
   const identityClient = identity
     ? IdentityClient.from(identity as readonly Identity.Prover[])
@@ -252,6 +258,7 @@ export function create<
     ...(resolvedOnChallenge && { onChallenge: resolvedOnChallenge }),
     ...(orderChallenges && { orderChallenges }),
     methods,
+    requireHttps,
     transport,
     ...(trustedTempoProofRealms && { trustedTempoProofRealms }),
   } satisfies Fetch.from.Config<FlattenMethods<methods>>
@@ -306,6 +313,11 @@ export function create<
     // `createCredential`, so methods can accept offers they would otherwise skip.
     selectionContext?: unknown,
   ): Promise<PreparedPayment<FlattenMethods<methods>, transport>> {
+    // Refused before a Challenge is selected, so nothing is signed: the Response's own URL, and
+    // its request's when given, must not be plain HTTP.
+    if (requireHttps)
+      for (const url of [(response as { url?: unknown })?.url, requestUrlOf(options?.request)])
+        if (url) Https.assertSecureUrl(String(url))
     const eventResponse = snapshotResponse(response)
     const challenges = await transport.getChallenges(response as never, options?.request as never)
     const challengeSnapshots = Object.freeze(
@@ -381,6 +393,7 @@ export function create<
         selectedChallenge,
         requestSignal(options?.request),
         selectedMethod,
+        methods,
       )
       const createPreparedCredential = memoizeCreateCredential<FlattenMethods<methods>>(
         async (context) => {
@@ -390,17 +403,21 @@ export function create<
 
             let checkedCredential: Promise<string> | undefined
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
-              (overrideContext) =>
+              (overrideContext) => {
+                const credentialContext = overrideContext ?? context
                 // Spending limits, authorization and funding run before signing.
-                (checkedCredential = spend.track((constraints) =>
-                  createCredentialForMethod(
-                    selectedChallenge,
-                    selectedMethod,
-                    overrideContext ?? context,
-                    responseUrl?.origin,
-                    constraints,
-                  ),
-                )),
+                return (checkedCredential = spend.track(
+                  (constraints) =>
+                    createCredentialForMethod(
+                      selectedChallenge,
+                      selectedMethod,
+                      credentialContext,
+                      responseUrl?.origin,
+                      constraints,
+                    ),
+                  credentialContext,
+                ))
+              },
             )
             const eventCredential = await events.emit(
               'challenge.received',
@@ -504,6 +521,14 @@ export function create<
         redirects: preparedHttp.redirects,
       })
     }
+    // Refused before any credential is created, so nothing is signed or paid. Every hop counts:
+    // a redirect answered over plain HTTP could have been rewritten to choose the payee.
+    if (requireHttps)
+      for (const url of [
+        ...preparedHttp.redirects.map((redirect) => redirect.from),
+        preparedHttp.replayRequest.url,
+      ])
+        Https.assertSecureUrl(url)
 
     const payment = (await preparePayment(preparedHttp.response as never, {
       ...paymentOptions,
@@ -528,9 +553,9 @@ export function create<
         preparedHttp.replayRequest.url,
       )
       // Method preparation can sign (such as opening a channel), so limits run first.
-      await spend?.prepare()
       try {
-        if (MethodChallenge.has(paymentMethod))
+        if (MethodChallenge.has(paymentMethod)) {
+          await spend?.prepare(context)
           await MethodChallenge.handle(paymentMethod, {
             challenge: payment.challenge,
             context,
@@ -542,6 +567,7 @@ export function create<
             input: preparedHttp.replayRequest,
             signal: preparedHttp.replayRequest.signal,
           })
+        }
         return await payment.createCredential(context)
       } catch (error) {
         // A no-op once the created credential committed it.
@@ -697,6 +723,15 @@ export declare namespace create {
     methods: methods
     /** Whether to polyfill `globalThis.fetch` with the payment-aware wrapper. @default true */
     polyfill?: boolean | undefined
+    /**
+     * Throws instead of paying when the Credential would go to a plain `http:` URL, in `fetch`
+     * and `prepareRequest`, or when `prepareRequest` reached the Challenge through a redirect
+     * from one. `preparePayment` and `createCredential` throw when the Response's URL, or the
+     * `request` option's, is plain `http:`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`)
+     * stay allowed.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Transport to use (defaults to HTTP). */
     transport?: transport | undefined
     /**
@@ -844,8 +879,10 @@ async function replayBody(
   if (
     request.headers.has('mcp-method') ||
     (accept.includes('application/json') && accept.includes('text/event-stream'))
-  )
-    return request.clone().text()
+  ) {
+    const body = await request.clone().arrayBuffer()
+    return exactText(body) ?? body
+  }
   return request.clone().arrayBuffer()
 }
 
@@ -1066,4 +1103,10 @@ function resolveResponseUrl(response: unknown): URL | undefined {
   if (typeof Response !== 'undefined' && response instanceof Response && response.url)
     return new URL(response.url)
   return undefined
+}
+
+/** The URL of a request-like value (a `Request`, `URL` or string), when it has one. */
+function requestUrlOf(request: unknown): unknown {
+  if (request instanceof URL || typeof request === 'string') return request
+  return (request as { url?: unknown } | undefined)?.url
 }

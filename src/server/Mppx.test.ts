@@ -107,6 +107,84 @@ describe('create', () => {
       vi.unstubAllEnvs()
     }
   })
+
+  test('error: rejects a short secret key in a list', () => {
+    expect(() =>
+      Mppx.create({ methods: [method], realm, secretKey: [secretKey, 'short'] }),
+    ).toThrow('Secret key must be at least 32 bytes.')
+  })
+
+  test('error: rejects an empty secret key list', () => {
+    expect(() => Mppx.create({ methods: [method], realm, secretKey: [] })).toThrow(
+      'Missing secret key.',
+    )
+  })
+})
+
+describe('secret key rotation', () => {
+  const previousSecretKey = 'previous-secret-key-previous-secret-key'
+  const rotatedSecretKeys = [secretKey, previousSecretKey]
+  const options = {
+    amount: '1000',
+    currency: '0x0000000000000000000000000000000000000001',
+    expires: new Date(Date.now() + 60_000).toISOString(),
+  }
+  const mockMethod = Method.toServer(
+    Method.from({
+      name: 'mock',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string() }),
+      },
+    }),
+    {
+      async verify() {
+        return {
+          method: 'mock',
+          reference: 'tx-mock',
+          status: 'success' as const,
+          timestamp: new Date().toISOString(),
+        }
+      },
+    },
+  )
+
+  function create(keys: string | readonly string[]) {
+    return Mppx.create({ methods: [mockMethod], realm, secretKey: keys })
+  }
+
+  function request(challenge: Challenge.Challenge) {
+    return new Request('https://example.com/resource', {
+      headers: {
+        Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
+      },
+    })
+  }
+
+  test('issues challenges with the first secret key', async () => {
+    const challenge = await create(rotatedSecretKeys).challenge.mock.charge(options)
+
+    expect(Challenge.verify(challenge, { secretKey })).toBe(true)
+    expect(Challenge.verify(challenge, { secretKey: previousSecretKey })).toBe(false)
+  })
+
+  test('route accepts challenges issued under a previous secret key', async () => {
+    const challenge = await create(previousSecretKey).challenge.mock.charge(options)
+
+    expect((await create(rotatedSecretKeys).charge(options)(request(challenge))).status).toBe(200)
+    expect((await create(secretKey).charge(options)(request(challenge))).status).toBe(402)
+  })
+
+  test('verifyCredential accepts challenges issued under a previous secret key', async () => {
+    const challenge = await create(previousSecretKey).challenge.mock.charge(options)
+    const credential = Credential.from({ challenge, payload: { token: 'valid' } })
+
+    expect((await create(rotatedSecretKeys).verifyCredential(credential)).status).toBe('success')
+    await expect(create(secretKey).verifyCredential(credential)).rejects.toThrow(
+      'challenge was not issued by this server',
+    )
+  })
 })
 
 describe('multi-method intent handler', () => {
@@ -3345,6 +3423,88 @@ describe('compose', () => {
     expect(header).toBeTruthy()
     const paymentRequired = x402_Header.decodePaymentRequired(header!)
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
+  })
+
+  test('rejects x402 offers with different digest settings advertised in one header', async () => {
+    const mppx = Mppx.create({ methods: [x402Method], realm, secretKey })
+    const handler = mppx.compose(
+      ['evm/charge', { amount: '0.01', digest: true }],
+      ['evm/charge', { amount: '0.02' }],
+    )
+
+    // A bodyless request gets no digest, so both offers share one header.
+    const result = await handler(new Request('https://example.com/resource'))
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const paymentRequired = x402_Header.decodePaymentRequired(
+      result.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
+
+    await expect(
+      handler(new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' })),
+    ).rejects.toThrow(
+      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    )
+  })
+
+  test('serves same-terms x402 offers with different digest settings', async () => {
+    const mppx = Mppx.create({ methods: [x402Method], realm, secretKey })
+    const result = await mppx.compose(
+      ['evm/charge', { amount: '0.01', digest: true }],
+      ['evm/charge', { amount: '0.01' }],
+    )(new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' }))
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const paymentRequired = x402_Header.decodePaymentRequired(
+      result.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000'])
+    expect(paymentRequired.error).not.toContain('Cannot merge')
+  })
+
+  test('serves different digest settings when one offer is selected', async () => {
+    const mppx = Mppx.create({
+      methods: [x402Method],
+      realm,
+      secretKey,
+      selectOffers: (offers) => offers.slice(0, 1),
+    })
+    const result = await mppx.compose(
+      ['evm/charge', { amount: '0.01', digest: true }],
+      ['evm/charge', { amount: '0.02' }],
+    )(new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' }))
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const paymentRequired = x402_Header.decodePaymentRequired(
+      result.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000'])
+  })
+
+  test('composes different digest settings on a transport without x402', async () => {
+    const method = Method.toServer(mockChargeA, {
+      transport: { ...Transport.http(), matchCredential: async () => false },
+      async verify() {
+        return mockReceipt('alpha')
+      },
+    })
+    const mppx = Mppx.create({ methods: [method], realm, secretKey })
+    const request = {
+      currency: '0x0000000000000000000000000000000000000001',
+      decimals: 6,
+      recipient: '0x0000000000000000000000000000000000000002',
+    }
+    const result = await mppx.compose(
+      ['alpha/charge', { ...request, amount: '1', digest: true }],
+      ['alpha/charge', { ...request, amount: '2' }],
+    )(new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' }))
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    expect(Challenge.fromResponseList(result.challenge)).toHaveLength(2)
   })
 
   test.each(['canOffer', 'selectOffers'] as const)(

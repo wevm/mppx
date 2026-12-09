@@ -11,11 +11,15 @@ import * as IdentityRequirements from '../identity/internal/Requirements.js'
 import * as IdentityServer from '../identity/Server.js'
 import type * as Identity from '../identity/Types.js'
 import * as AcceptPayment from '../internal/AcceptPayment.js'
+import * as BodyDigest_internal from '../internal/bodyDigest.js'
 import * as ChallengeMeta from '../internal/challengeMeta.js'
+import { constantTimeEqual } from '../internal/constantTimeEqual.js'
 import * as CredentialExpiry from '../internal/CredentialExpiry.js'
 import * as Env from '../internal/env.js'
 import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
+import * as Https from '../internal/https.js'
+import * as PaymentReplay from '../internal/PaymentReplay.js'
 import type { DeepReadonly, MaybePromise } from '../internal/types.js'
 import { warnOnce } from '../internal/warnOnce.js'
 import * as x402_Header from '../internal/x402/Header.js'
@@ -26,6 +30,7 @@ import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
+import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
 import * as SecretKey from './internal/SecretKey.js'
 import * as NodeListener from './NodeListener.js'
@@ -561,10 +566,16 @@ export function create<
     challengeNonce = true,
     requiresAuth,
     realm = Env.get('realm'),
+    requireHttps = Https.required(),
     selectOffers,
-    secretKey = Env.get('secretKey'),
+    secretKey: secretKeyOption = Env.get('secretKey'),
     transport = Transport.http({ requiresAuth }) as transport,
   } = config
+  // Challenges are issued with the first key and verified against every key, so a rotated key
+  // keeps unexpired Challenges valid.
+  const secretKeys =
+    typeof secretKeyOption === 'string' ? [secretKeyOption] : [...(secretKeyOption ?? [])]
+  const secretKey = secretKeys[0]
   const credentialHeader = requiresAuth ? Constants.Headers.paymentAuthorization : undefined
   if ('attestation' in config)
     throw new TypeError(
@@ -581,7 +592,7 @@ export function create<
       'Missing secret key. Set the MPP_SECRET_KEY environment variable or pass `secretKey` to Mppx.create().',
     )
   }
-  SecretKey.assert(secretKey)
+  for (const key of secretKeys) SecretKey.assert(key)
   const methods = config.methods.flat() as unknown as FlattenMethods<methods>
   // Fail at startup rather than on every 402: a challenge can't carry these values. MCP
   // transports return the Challenge as JSON, so only a header-emitting transport needs the realm check.
@@ -632,10 +643,13 @@ export function create<
       realm,
       events: serverEvents as never,
       preflight: mi.preflight as never,
+      rebuildChallengeOnFailure: mi.rebuildChallengeOnFailure,
       request: mi.request as never,
+      requireHttps,
       respond: mi.respond as never,
       broadcast: mi.broadcast as never,
       secretKey,
+      secretKeys,
       stableBinding: mi.stableBinding as never,
       transport: (mi.transport ?? transport) as never,
       validate: mi.validate as never,
@@ -769,7 +783,7 @@ export function create<
       )
     }
 
-    if (!Challenge.verify(credential.challenge, { secretKey: secretKey! })) {
+    if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
       await fail(
         new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -1120,12 +1134,27 @@ export declare namespace create {
     challengeNonce?: boolean | undefined
     /** Array of configured methods. @example [tempo()] */
     methods: methods
+    /**
+     * Answers 400 instead of issuing a Challenge or accepting a Credential when the request didn't
+     * arrive over HTTPS. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay allowed. Behind a
+     * TLS-terminating proxy, have it set `X-Forwarded-Proto`: its first value then decides.
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /** Uses `Payment-Authorization` for Payment credentials so `Authorization` remains available for application authentication. */
     requiresAuth?: transport extends Transport.Http ? boolean | undefined : never
     /** Server realm (e.g., hostname). Resolution order: explicit value > env vars (`MPP_REALM`, `FLY_APP_NAME`, `VERCEL_URL`, etc.) > request URL hostname > `"MPP Payment"`. */
     realm?: string | undefined
-    /** Secret key for HMAC-bound challenge IDs for stateless verification. Must be at least 32 bytes. Auto-detected from `MPP_SECRET_KEY` environment variable. */
-    secretKey?: string | undefined
+    /**
+     * Secret key for HMAC-bound challenge IDs for stateless verification. Must be at least 32 bytes. Auto-detected from `MPP_SECRET_KEY` environment variable.
+     *
+     * To rotate the key, pass an array with the new key first and the previous keys after it:
+     * Challenges are issued with the first key and verified against every key, so Challenges
+     * issued before the rotation stay valid until they expire.
+     *
+     * @example [newSecretKey, previousSecretKey]
+     */
+    secretKey?: string | readonly string[] | undefined
     /** Selects a subset of composed HTTP offers before challenges are issued. Authenticated Payment credentials bypass this hook; native transport credentials must remain eligible. */
     selectOffers?: transport extends Transport.Http
       ? SelectOffers<FlattenMethods<methods>> | undefined
@@ -1153,8 +1182,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     method,
     preflight,
     realm,
+    rebuildChallengeOnFailure,
+    requireHttps,
     respond,
     secretKey,
+    secretKeys,
     broadcast,
     stableBinding,
     transport,
@@ -1192,6 +1224,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         `Payment-stage identity is not supported on ${method.name}/${method.intent} routes with the HTML checkout.`,
       )
     const { description, meta, scope, ...rest } = options
+    // A boolean `digest` is the route option; any other value is a custom Method's own `digest`
+    // request input, which stays in the request.
+    const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
+    if (digest !== undefined) delete rest.digest
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -1208,9 +1244,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         ]),
       ],
       _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
+      _digest: digest === true,
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
       _paymentCheck: paymentCheck,
+      _requireHttps: requireHttps,
       _stableBinding: stableBinding as never,
       _transport: transport,
     } as unknown as ConfiguredHandler['_internal']
@@ -1220,6 +1258,9 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       input: Transport.InputOf,
       context?: unknown,
     ): Promise<MethodFn.Response> => {
+      // Challenges and Credentials don't cross plain HTTP when HTTPS is required.
+      if (requireHttps && input instanceof globalThis.Request && !Https.allowsRequest(input))
+        return { challenge: Https.refusal(), status: 402 } as MethodFn.Response
       // `compose` passes one identity context to every offer it calls, so each verifier runs
       // at most once per request; a route called directly creates its own.
       const identityContext = IdentityServer.contextOf(context)
@@ -1236,7 +1277,10 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
               )
             : IdentityServer.none,
       })
-      if (identityState.phase === 'rejected') return identityRejection(identityState)
+      if (identityState.phase === 'rejected')
+        return identityRejection(identityState, {
+          credential: Transport.paymentCredentialCount((input as globalThis.Request).headers) > 0,
+        })
       // Runs the payment check (if any) for a Challenge: on the paid retry with its Credential,
       // or without one before `authorize`.
       const checkIdentity = async (
@@ -1276,7 +1320,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenge: createServiceWorkerResponse(),
         } as MethodFn.Response<Transport.Http>
 
-      const expires =
+      let expires =
         'expires' in options
           ? normalizeExpires(options.expires as z.DatetimeInput | undefined)
           : Expires.minutes(5)
@@ -1312,6 +1356,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           options: { ...defaults, ...rest },
           realm: realm ?? new URL(input.url).hostname ?? 'MPP Payment',
           secretKey,
+          secretKeys,
         } as never)
         if (response) {
           if (response.status === 402) return { challenge: response, status: 402 }
@@ -1357,6 +1402,9 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           response instanceof globalThis.Response
         )
           response = withIdentityRequirements(response, challenged.requirements) as typeof response
+        // The payment check's own 402 headers, even when it lists no identity requirements.
+        if (response instanceof globalThis.Response)
+          response = (await withPaymentCheckHeaders(response, paymentCheck)) as typeof response
         if (isIssuedChallengeResponse(response))
           await events.emit(
             'challenge.created',
@@ -1397,12 +1445,20 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         )
       }
 
+      // More than one Payment credential gets a 400 without a Challenge, so its body is not hashed.
+      const bodyDigest =
+        digest && !(credentialError instanceof Errors.MultipleCredentialsError)
+          ? await computeBodyDigest(input)
+          : undefined
+      // The default expiry counts from when the body has arrived, not from before its upload.
+      if (bodyDigest !== undefined && !('expires' in options)) expires = Expires.minutes(5)
       const routeChallenge = await resolveRouteChallenge({
         capturedRequest,
         challengeNonce,
         credential,
         defaults,
         description,
+        digest: bodyDigest,
         expires,
         header: credentialHeader,
         meta: challengeMeta,
@@ -1418,6 +1474,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challengeNonce,
           defaults: defaults ?? {},
           description,
+          digest: bodyDigest,
           expires,
           header: credentialHeader,
           meta: challengeMeta,
@@ -1604,7 +1661,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // This is the authoritative binding per §5.1.2.1.1 of the spec
       // (https://paymentauth.org/draft-httpauth-payment-00.html#section-5.1.2.1.1).
       // No database lookup is needed; the HMAC is stateless verification.
-      if (!Challenge.verify(credential.challenge, { secretKey })) {
+      if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
           reason: 'challenge was not issued by this server',
@@ -1679,10 +1736,16 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         }
       }
 
-      // A body digest bound into the Challenge must match this request's body.
+      // A body digest bound into the Challenge must match this request's body, and a route that
+      // binds the body accepts no Credential without one. A route that already hashed the body
+      // compares against that digest rather than hashing it again.
+      const submittedDigest = credential.challenge.digest
       if (
-        credential.challenge.digest !== undefined &&
-        !(await matchesBodyDigest(input, credential.challenge.digest))
+        submittedDigest === undefined
+          ? bodyDigest !== undefined
+          : bodyDigest !== undefined
+            ? !constantTimeEqual(bodyDigest, BodyDigest_internal.normalize(submittedDigest))
+            : !(await matchesBodyDigest(input, submittedDigest))
       ) {
         const error = new Errors.InvalidChallengeError({
           id: credential.challenge.id,
@@ -1707,14 +1770,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      // Reject credentials without expires (fail-closed) or with expired timestamp
-      try {
-        CredentialExpiry.assertFor(method, credential)
-      } catch (error) {
+      const rejectExpiry = async (error: Errors.PaymentError) => {
         await emitPaymentFailed({
           challenge,
           credential,
-          error: error as Errors.PaymentError,
+          error,
           request: parsedRequest,
           retryChallenge: challenge,
           submittedChallenge: credential.challenge,
@@ -1723,9 +1783,27 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           challenge,
           credential,
           request: parsedRequest,
-          error: error as Errors.PaymentError,
+          error,
         })
-        return { challenge: response, status: 402 }
+        return { challenge: response, status: 402 } as const
+      }
+      // Whether a Credential sent again after its payment settled (such as when its response was
+      // lost) gets the original Receipt once, without settling again.
+      const recoverable = PaymentReplay.applies(input, credential.challenge)
+      // Reject credentials without expires (fail-closed) or with expired timestamp, unless this
+      // same Credential already paid for this request: then it is recovered after the identity
+      // check.
+      let expired: Errors.PaymentExpiredError | undefined
+      try {
+        CredentialExpiry.assertFor(method, credential)
+      } catch (error) {
+        if (
+          !recoverable ||
+          !(error instanceof Errors.PaymentExpiredError) ||
+          !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))
+        )
+          return rejectExpiry(error as Errors.PaymentError)
+        expired = error
       }
       // Validate payload structure against method schema
       let parsedCredential: Credential.Credential
@@ -1753,12 +1831,15 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      const envelope: Method.VerifiedChallengeEnvelope = Object.freeze({
+      const fields = {
         capturedRequest,
         challenge: credential.challenge,
         credential: parsedCredential,
         request: parsedRequest,
-      })
+      }
+      const envelope: Method.VerifiedChallengeEnvelope = Object.freeze(
+        recoverable ? PaymentReplay.recoverable(fields) : fields,
+      )
 
       // The payment check runs once against the answered Challenge, before settlement.
       const checked = await checkIdentity(credential.challenge, parsedCredential, {
@@ -1776,7 +1857,24 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         })
         // The client may already have pushed this payment, so a fresh 402 would invite it to
         // pay again. Reject without a Challenge, like a replayed Credential.
-        return identityRejection(checked)
+        return identityRejection(checked, { credential: true })
+      }
+
+      const replay = (receipt: Receipt.Receipt) =>
+        success(receipt, {
+          challengeId: credential.challenge.id,
+          credentialForReceipt: parsedCredential,
+          envelopeForReceipt: envelope,
+        })
+      if (expired) {
+        // Takes the one replay only after the identity check passed, so a failed check leaves it
+        // for a retry.
+        const recovered = await PaymentReplay.recover(method, {
+          capturedRequest,
+          credential,
+          take: true,
+        })
+        return recovered ? replay(recovered) : rejectExpiry(expired)
       }
 
       // User-provided verification (e.g., check signature, submit tx, verify payment).
@@ -1798,22 +1896,63 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           request,
         } as never)
       } catch (e) {
+        // A duplicate of a Credential whose payment already settled for this request gets that
+        // payment's Receipt once instead of the replay error, or the expiry error when its
+        // Challenge expired while it was being verified.
+        if (
+          recoverable &&
+          (e instanceof Errors.CredentialReplayedError || e instanceof Errors.PaymentExpiredError)
+        ) {
+          const settled = await PaymentReplay.recover(method, {
+            capturedRequest,
+            credential,
+            take: true,
+          })
+          if (settled) return replay(settled)
+        }
         if (!(e instanceof Errors.PaymentError))
           console.error('mppx: internal verification error', e)
         const error =
           e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
+        // Verify can retire what the request hook offered (a single-use recipient, a quote), so a
+        // method that opts in rebuilds the retry Challenge without the Credential, as a fresh 402
+        // would. Others reuse the original: their hooks can have side effects (minting keys).
+        // A rebuild that fails or outlasts `retryChallengeTimeoutMs` falls back to the original.
+        const retry =
+          rebuildChallengeOnFailure && parameters.request
+            ? await withRetryChallengeTimeout(
+                resolveRouteChallenge({
+                  capturedRequest,
+                  challengeNonce,
+                  credential: null,
+                  defaults,
+                  description,
+                  digest: bodyDigest,
+                  expires,
+                  header: credentialHeader,
+                  meta: challengeMeta,
+                  method,
+                  realm,
+                  request: parameters.request,
+                  routeRequest: rest,
+                  secretKey,
+                }),
+              )
+            : undefined
+        const retryChallenge = retry?.challenge ?? challenge
+        const retryRequest = retry?.parsedRequest ?? parsedRequest
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge: challenge,
+          retryChallenge,
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge,
+          challenge: retryChallenge,
           credential: parsedCredential,
-          request: parsedRequest,
+          request: retryRequest,
           error,
         })
         return { challenge: response, status: 402 }
@@ -1930,10 +2069,13 @@ declare namespace createMethodFn {
     events: ServerEventDispatcher<readonly [method], transport>
     preflight?: Method.PreflightFn<method>
     realm: string | undefined
+    rebuildChallengeOnFailure?: boolean | undefined
     request?: Method.RequestFn<method>
+    requireHttps?: boolean | undefined
     respond?: Method.RespondFn<method>
     broadcast?: Method.BroadcastFn<method>
     secretKey: string
+    secretKeys: readonly string[]
     stableBinding?: Method.StableBindingFn<method>
     transport: transport
     validate?: Method.ValidateFn<method>
@@ -2343,6 +2485,28 @@ async function matchesBodyDigest(input: unknown, digest: string): Promise<boolea
   }
 }
 
+/** Body digests by request, so composed offers hash one request's body once. */
+const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
+
+/**
+ * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
+ * the body stays available to the route.
+ */
+async function computeBodyDigest(input: unknown): Promise<string | undefined> {
+  if (!(input instanceof globalThis.Request) || input.body === null) return undefined
+  let digest = bodyDigests.get(input)
+  if (!digest) {
+    if (input.bodyUsed)
+      throw new TypeError('A route with `digest` needs a request body that has not been read.')
+    digest = input
+      .clone()
+      .arrayBuffer()
+      .then((body) => BodyDigest.compute(new Uint8Array(body)))
+    bodyDigests.set(input, digest)
+  }
+  return digest
+}
+
 function normalizeExpires(expires: z.DatetimeInput | undefined): string | undefined {
   return expires === undefined ? undefined : z.toDatetimeString(expires)
 }
@@ -2360,12 +2524,37 @@ function resolveRealmFromCapturedRequest(capturedRequest: Method.CapturedRequest
   return defaultRealm
 }
 
+/**
+ * Longest wait, in milliseconds, for a `rebuildChallengeOnFailure` rebuild of the retry Challenge.
+ * The failed-verify `402` and `payment.failed` wait on it, so a `request` hook that stays
+ * pending can delay them by at most this long before the original Challenge is used.
+ */
+const retryChallengeTimeoutMs = 2_000
+
+/** Resolves a retry Challenge rebuild, or `undefined` when it rejects or outlasts the bound. */
+async function withRetryChallengeTimeout<value>(
+  promise: Promise<value>,
+): Promise<value | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => resolve(undefined), retryChallengeTimeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 async function resolveRouteChallenge(parameters: {
   capturedRequest?: Method.CapturedRequest | undefined
   challengeNonce?: boolean | undefined
   credential?: Credential.Credential | null | undefined
   defaults?: Record<string, unknown> | undefined
   description?: string | undefined
+  digest?: string | undefined
   expires?: string | undefined
   header?: string | undefined
   meta?: Record<string, string> | undefined
@@ -2402,6 +2591,7 @@ async function resolveRouteChallenge(parameters: {
 
   const challenge = Challenge.fromMethod(parameters.method, {
     description: parameters.description,
+    digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
     meta: ChallengeMeta.withNonce(
@@ -2425,6 +2615,7 @@ function createFallbackChallenge(parameters: {
   challengeNonce?: boolean | undefined
   defaults: Record<string, unknown>
   description?: string | undefined
+  digest?: string | undefined
   expires?: string | undefined
   header?: string | undefined
   meta?: Record<string, string> | undefined
@@ -2435,6 +2626,7 @@ function createFallbackChallenge(parameters: {
 }) {
   return Challenge.fromMethod(parameters.method, {
     description: parameters.description,
+    digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
     meta: ChallengeMeta.withNonce(
@@ -2668,6 +2860,28 @@ function getConfiguredStableBindingMismatch(
   )
 }
 
+/**
+ * How a Credential's echoed request matches an offer when a composed route dispatches it: `exact`
+ * when the whole binding agrees, fields the offer leaves unset included, and `configured` when only
+ * the fields the offer sets agree (its `request()` hook may add the rest). An offer that is an
+ * exact match is preferred, so a twin that leaves a field unset cannot take its Credentials.
+ */
+function getDispatchBindingMatch(
+  internal: Pick<ConfiguredHandler['_internal'], '_canonicalRequest' | '_stableBinding'>,
+  request: Record<string, unknown>,
+): 'exact' | 'configured' | undefined {
+  if (internal._stableBinding) {
+    const expected = getStableBinding(internal._canonicalRequest, internal._stableBinding)
+    const actual = getStableBinding(request, internal._stableBinding)
+    if (getConfiguredStableBindingMismatch(expected, actual)) return undefined
+    return getRequestBindingMismatch(expected, actual) ? 'configured' : 'exact'
+  }
+  if (getConfiguredRequestBindingMismatch(internal._canonicalRequest, request)) return undefined
+  return getPinnedRequestBindingMismatch(internal._canonicalRequest, request)
+    ? 'configured'
+    : 'exact'
+}
+
 function getRequestBindingMismatch(
   expected: StableBinding,
   actual: StableBinding,
@@ -2791,7 +3005,25 @@ declare namespace MethodFn {
     meta?: Record<string, string> | undefined
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
-  } & Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+  } & RouteDigest<z.input<method['schema']['request']>> &
+    Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+
+  /**
+   * The route's `digest` option, unless the Method's request defines its own `digest` input.
+   * @internal
+   */
+  export type RouteDigest<request> = 'digest' extends keyof request
+    ? {}
+    : {
+        /**
+         * Binds each Challenge to the HTTP request body with a `digest`, so a Credential is
+         * accepted only with the same body. Requests without a body get no digest. The route reads
+         * the whole body before payment, so bound its size in the server (`Mppx.toNodeListener`'s
+         * `maxBodySize`, the proxy's `maxRequestBodySize` or the framework's body limit).
+         * @default false
+         */
+        digest?: boolean | undefined
+      }
 
   export type Response<transport extends Transport.AnyTransport = Transport.Http> =
     | {
@@ -2830,12 +3062,16 @@ type ConfiguredHandler<transport extends Transport.AnyTransport = Transport.Http
     scope?: string | undefined
     _canonicalRequest: Record<string, unknown>
     _stableBinding?: Method.StableBindingFn<Method.Method> | undefined
+    /** Whether the route binds its Challenges to the request body. */
+    _digest?: boolean | undefined
     /** Whether the route requires identity (request-stage verifiers or a payment check). */
     _identity?: boolean | undefined
     /** Headers the route's identity protocols send, which a proxy strips. */
     _identityHeaders?: Identity.ProtocolHeaders | undefined
     /** The route's payment check, compared across composed offers. */
     _paymentCheck?: Identity.PaymentCheck | undefined
+    /** Whether the route refuses requests that didn't arrive over HTTPS. */
+    _requireHttps?: boolean | undefined
     _transport: Transport.AnyTransport
   }
 }
@@ -2868,9 +3104,10 @@ const paymentAuthChallengeHeader = Constants.Headers.wwwAuthenticate
 /** Builds the result of an identity rejection: the rejection response on the non-200 branch. */
 function identityRejection(
   state: Extract<IdentityServer.State, { phase: 'rejected' }>,
+  options: IdentityServer.toResponse.Options,
 ): MethodFn.Response {
   return {
-    challenge: IdentityServer.toResponse(state),
+    challenge: IdentityServer.toResponse(state, options),
     rejection: state.rejection,
     status: 402,
   } as MethodFn.Response
@@ -2886,6 +3123,40 @@ function withIdentityRequirements(
   )
 }
 
+/** Adds the headers a payment check returns for a 402's Payment Challenges. */
+async function withPaymentCheckHeaders(
+  response: Response,
+  paymentCheck: Identity.PaymentCheck | undefined,
+): Promise<Response> {
+  if (!paymentCheck?.challenge || !response.headers.has(paymentAuthChallengeHeader)) return response
+  const extra = await paymentCheck.challenge({
+    challenges: Challenge.fromHeadersList(response.headers),
+  })
+  const result = extra
+    ? withHeaders(response, (headers) => setPaymentCheckHeaders(headers, paymentCheck, extra))
+    : response
+  paymentChecked.add(result)
+  return result
+}
+
+/** 402s whose Payment Challenges a payment check covers, so a composer covers them again. */
+const paymentChecked = new WeakSet<Response>()
+
+/** Sets a payment check's 402 headers, each of which it must list in `headers.response`. */
+function setPaymentCheckHeaders(
+  headers: Headers,
+  paymentCheck: Identity.PaymentCheck,
+  extra: HeadersInit | undefined,
+): void {
+  if (!extra) return
+  const allowed = new Set(paymentCheck.headers?.response?.map((name) => name.toLowerCase()))
+  new Headers(extra).forEach((value, name) => {
+    if (!allowed.has(name))
+      throw new TypeError(`Payment check header "${name}" must be listed in its headers.response.`)
+    headers.set(name, value)
+  })
+}
+
 /** Rebuilds a 402 with edited headers, keeping the x402 requirements it withholds. */
 function withHeaders(response: Response, edit: (headers: Headers) => void): Response {
   const headers = new Headers(response.headers)
@@ -2897,6 +3168,7 @@ function withHeaders(response: Response, edit: (headers: Headers) => void): Resp
   })
   const withheld = withheldX402.get(response)
   if (withheld) withheldX402.set(result, withheld)
+  if (paymentChecked.has(response)) paymentChecked.add(result)
   return result
 }
 
@@ -3077,6 +3349,9 @@ function composeHandlers(
     )
 
   const offerSelector = selectOffers
+  const requireHttps = handlers.some((handler) =>
+    getConfiguredOffers(handler as ConfiguredHandler).some((offer) => offer._requireHttps),
+  )
   const offerEntries = handlers.map((handler) => {
     const internal = (handler as ConfiguredHandler)._internal
     const offer =
@@ -3093,6 +3368,9 @@ function composeHandlers(
     const identityContext = IdentityServer.contextOf(context)
     const call = (handler: (typeof handlers)[number]) =>
       (handler as InternalHandler)(input, identityContext)
+    // Refused before any offer runs, so no offer's Challenge is merged into the answer.
+    if (requireHttps && !Https.allowsRequest(input))
+      return { challenge: Https.refusal(), status: 402 } as MethodFn.Response<Transport.Http>
     // Serve service worker for html-enabled compose
     if (new URL(input.url).searchParams.has(Html.params.serviceWorker)) {
       const hasHtml = handlers.some((h) => (h as ConfiguredHandler)._internal?.html)
@@ -3139,36 +3417,48 @@ function composeHandlers(
         // Uses the schema-parsed canonical form (not raw options) so that
         // transformed fields (e.g. amount with decimals) match correctly.
         // Also checks inside methodDetails for fields moved there by transforms.
-        const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
+        const bindingMatch = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
           try {
-            if (internal.name !== credMethod || internal.intent !== credIntent) return false
-            const mismatch = internal._stableBinding
-              ? getConfiguredStableBindingMismatch(
-                  getStableBinding(internal._canonicalRequest, internal._stableBinding),
-                  getStableBinding(credReq, internal._stableBinding),
-                )
-              : getConfiguredRequestBindingMismatch(internal._canonicalRequest, credReq)
+            if (internal.name !== credMethod || internal.intent !== credIntent) return undefined
+            // A Credential without a digest answers an offer that binds no body, so an offer that
+            // binds this request's body is left to a twin without a digest.
+            if (
+              internal._digest &&
+              credential.challenge.digest === undefined &&
+              input.body !== null
+            )
+              return undefined
             // A handler without a static scope issues challenges scoped to the request's route.
             const effectiveMeta =
               internal.scope === undefined
                 ? Scope.merge({ meta: internal.meta, scope: Scope.get(input) })
                 : internal.meta
-            return !mismatch && opaqueValuesMatch(effectiveMeta, credential.challenge.meta)
+            if (!opaqueValuesMatch(effectiveMeta, credential.challenge.meta)) return undefined
+            return getDispatchBindingMatch(internal, credReq)
           } catch {
-            return false
+            return undefined
           }
         }
+        const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          bindingMatch(internal) !== undefined
+        const exact = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          bindingMatch(internal) === 'exact'
         const candidates = handlers.filter((handler) => getConfiguredOffers(handler).some(matches))
+        const prefer = (
+          predicate: (internal: ReturnType<typeof getConfiguredOffers>[number]) => boolean,
+        ) => candidates.find((handler) => getConfiguredOffers(handler).some(predicate))
 
-        // Offers with the same terms are indistinguishable, so a handler whose matching offer has
-        // a payment check (all share the same one) is preferred and an unchecked twin cannot skip
-        // it, including one inside a nested composer.
+        // An offer whose whole binding matches the echoed Challenge is preferred over one that
+        // only leaves the differing fields unset, so an offer without (for example) metadata
+        // cannot take a Credential issued for a twin with metadata. Offers with the same terms
+        // are indistinguishable, so a handler whose matching offer has a payment check (all share
+        // the same one) is preferred and an unchecked twin cannot skip it, including one inside a
+        // nested composer. compose() refuses a checked and an unchecked offer whose configured
+        // terms match, so preferring an exact match never skips a payment check.
         const match =
-          candidates.find((handler) =>
-            getConfiguredOffers(handler).some(
-              (internal) => matches(internal) && internal._paymentCheck !== undefined,
-            ),
-          ) ??
+          prefer((internal) => exact(internal) && internal._paymentCheck !== undefined) ??
+          prefer(exact) ??
+          prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
           candidates[0] ??
           handlers.find((handler) =>
             getConfiguredOffers(handler).some(
@@ -3340,11 +3630,32 @@ function composeHandlers(
       }
     }
 
-    if (identityRequirements.length > 0)
+    if (identityRequirements.length > 0) {
       mergedHeaders.set(
         IdentityRequirements.header,
         IdentityRequirements.serialize(identityRequirements),
       )
+    }
+
+    // The payment check's own 402 headers cover every merged Challenge, not one offer's, whenever
+    // a negotiated offer has the check (even one that lists no identity requirements).
+    const [paymentCheck] = paymentChecks
+    const checked =
+      paymentCheck?.challenge !== undefined &&
+      mergedHeaders.has(paymentAuthChallengeHeader) &&
+      negotiatedChallengeResponses.some((response) => paymentChecked.has(response))
+    if (checked)
+      setPaymentCheckHeaders(
+        mergedHeaders,
+        paymentCheck!,
+        await paymentCheck!.challenge!({
+          challenges: Challenge.fromHeadersList(mergedHeaders),
+        }),
+      )
+    const withChecked = (response: Response) => {
+      if (checked) paymentChecked.add(response)
+      return response
+    }
 
     // Collect html-enabled handlers and their challenges
     const htmlEntries = challengeEntries.filter((entry) => entry.handler._internal?.html)
@@ -3393,9 +3704,8 @@ function composeHandlers(
 
       return {
         status: 402,
-        challenge: withWithheldX402(
-          new Response(body, { status: 402, headers: mergedHeaders }),
-          withheld,
+        challenge: withChecked(
+          withWithheldX402(new Response(body, { status: 402, headers: mergedHeaders }), withheld),
         ),
       }
     }
@@ -3418,9 +3728,8 @@ function composeHandlers(
 
     return {
       status: 402,
-      challenge: withWithheldX402(
-        new Response(body, { status: 402, headers: mergedHeaders }),
-        withheld,
+      challenge: withChecked(
+        withWithheldX402(new Response(body, { status: 402, headers: mergedHeaders }), withheld),
       ),
     }
   }
@@ -3491,24 +3800,30 @@ function composeMcpHandlers(
             internal.intent === credential.challenge.intent,
         ),
       )
-      const match = candidates.find((handler) =>
-        getConfiguredOffers(handler as never).some((internal) => {
-          try {
-            const mismatch = internal._stableBinding
-              ? getConfiguredStableBindingMismatch(
-                  getStableBinding(internal._canonicalRequest, internal._stableBinding),
-                  getStableBinding(credential.challenge.request, internal._stableBinding),
-                )
-              : getConfiguredRequestBindingMismatch(
-                  internal._canonicalRequest,
-                  credential.challenge.request,
-                )
-            return !mismatch && opaqueValuesMatch(internal.meta, credential.challenge.meta)
-          } catch {
-            return false
-          }
-        }),
-      )
+      const bindingMatch = (internal: ConfiguredHandler['_internal']) => {
+        try {
+          // Only a leaf with the Credential's method and intent can rank its handler.
+          if (
+            internal.name !== credential.challenge.method ||
+            internal.intent !== credential.challenge.intent
+          )
+            return undefined
+          if (!opaqueValuesMatch(internal.meta, credential.challenge.meta)) return undefined
+          return getDispatchBindingMatch(internal, credential.challenge.request)
+        } catch {
+          return undefined
+        }
+      }
+      const prefer = (level?: 'exact') =>
+        candidates.find((handler) =>
+          getConfiguredOffers(handler as never).some((internal) => {
+            const result = bindingMatch(internal)
+            return level ? result === level : result !== undefined
+          }),
+        )
+      // An offer whose whole binding matches the echoed Challenge wins over one that only leaves
+      // the differing fields unset.
+      const match = prefer('exact') ?? prefer()
       // Verification and settlement belong to exactly one handler, including failures.
       return (match ?? candidates[0] ?? handlers[0])!(input)
     }
@@ -3628,13 +3943,16 @@ async function selectOfferHandlers(parameters: {
 /** Clones a request for offer hooks, falling back to a bodyless metadata copy. */
 function cloneOfferInput(input: Request): Request {
   try {
-    return input.clone()
+    return RequestLine.copy(input, input.clone())
   } catch {
-    return new globalThis.Request(input.url, {
-      headers: new Headers(input.headers),
-      method: input.method,
-      signal: input.signal,
-    })
+    return RequestLine.copy(
+      input,
+      new globalThis.Request(input.url, {
+        headers: new Headers(input.headers),
+        method: input.method,
+        signal: input.signal,
+      }),
+    )
   }
 }
 
@@ -3668,17 +3986,34 @@ type ChallengeHeaderMerge = {
 
 function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly string[] {
   if (values.length === 0) return []
-  const [first, ...rest] = values.map((value) => x402_Header.decodePaymentRequired(value))
+  const [first, ...others] = values.map((value) => x402_Header.decodePaymentRequired(value))
   if (!first) throw new Error('Expected at least one x402 payment-required header.')
-  const incompatible = rest.some(
+  const compatible = (value: x402_Types.PaymentRequired) =>
+    isDeepStrictEqual(value.resource, first.resource) &&
+    mergeExtensions([first, value]) !== undefined
+  const advertised = [first, ...others.filter(compatible)].flatMap((value) => value.accepts)
+  // A header whose requirements are all advertised already loses nothing when left out, such as a
+  // same-terms twin that differs only in its route binding.
+  const rest = others.filter(
     (value) =>
-      !isDeepStrictEqual(value.resource, first.resource) ||
-      !isDeepStrictEqual(
-        withoutSiwx(value.extensions as Record<string, unknown> | undefined),
-        withoutSiwx(first.extensions as Record<string, unknown> | undefined),
+      compatible(value) ||
+      !value.accepts.every((accepted) =>
+        advertised.some((other) => isDeepStrictEqual(other, accepted)),
       ),
   )
-  if (incompatible)
+  const incompatible = rest.filter((value) => !compatible(value))
+  // One header carries one `extensions.mppx`, so it cannot advertise offers that bind the request
+  // body together with offers that do not.
+  if (
+    incompatible.some(
+      (value) => (bodyDigestOf(value) === undefined) !== (bodyDigestOf(first) === undefined),
+    )
+  )
+    throw new TypeError(
+      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    )
+  const extensions = incompatible.length === 0 ? mergeExtensions([first, ...rest]) : undefined
+  if (!extensions)
     return [
       x402_Header.encodePaymentRequired({
         ...first,
@@ -3691,11 +4026,12 @@ function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly st
     .filter((value): value is string => value !== undefined && value.length > 0)
     .join('; ')
   const siwx = mergeSiwx([first, ...rest])
+  const merged = siwx ? { ...extensions, [x402_Siwx.extensionKey]: siwx } : extensions
   return [
     x402_Header.encodePaymentRequired({
       ...first,
       accepts: [first.accepts, ...rest.map((value) => value.accepts)].flat(),
-      ...(siwx ? { extensions: { ...first.extensions, [x402_Siwx.extensionKey]: siwx } } : {}),
+      ...(Object.keys(merged).length > 0 ? { extensions: merged } : {}),
       ...(error ? { error } : {}),
     }),
   ]
@@ -3719,6 +4055,34 @@ function mergeSiwx(
     for (const chain of extension.supportedChains)
       chains.set(`${chain.chainId}:${chain.type}`, chain)
   return { ...first, supportedChains: [...chains.values()] }
+}
+
+const x402RouteBindingKey = 'mppx'
+
+/**
+ * x402 extensions sit beside every offer, so composed offers share one map. Offers may declare
+ * different extensions (one `evm()` declares `bazaar`, another none); they merge unless
+ * two declare the same key differently, or the `mppx` route binding differs. SIWX merges apart.
+ */
+function mergeExtensions(
+  values: readonly { extensions?: Record<string, unknown> | undefined }[],
+): x402_Types.Extensions | undefined {
+  const maps = values.map((value) => withoutSiwx(value.extensions) ?? {})
+  const binding = maps[0]?.[x402RouteBindingKey]
+  if (maps.some((map) => !isDeepStrictEqual(map[x402RouteBindingKey], binding))) return undefined
+  const merged: Record<string, unknown> = {}
+  for (const map of maps)
+    for (const [key, value] of Object.entries(map)) {
+      if (key in merged && !isDeepStrictEqual(merged[key], value)) return undefined
+      merged[key] = value
+    }
+  return merged as x402_Types.Extensions
+}
+
+/** The body digest an x402 header's route binding (`extensions.mppx`) carries, if any. */
+function bodyDigestOf(value: x402_Types.PaymentRequired): unknown {
+  const binding = value.extensions?.mppx as { info?: { digest?: unknown } } | undefined
+  return binding?.info?.digest
 }
 
 function withoutSiwx(extensions: Record<string, unknown> | undefined) {
@@ -3769,9 +4133,16 @@ export function toNodeListener(
   return async (req, res) => {
     let result: MethodFn.Response<any>
     try {
-      const request = Request.fromNodeListener(req, res, options)
-      await Request.waitForBody(request)
-      result = await handler(request)
+      const incoming = Request.fromNodeListener(req, res, options)
+      // Reads the body before the handler, to enforce its size limit, and hands the handler a
+      // readable copy (a route with `digest` hashes it).
+      const body = incoming.body
+        ? await new globalThis.Response(incoming.body).arrayBuffer().catch(() => undefined)
+        : undefined
+      await Request.waitForBody(incoming)
+      result = await handler(
+        body ? RequestLine.copy(incoming, new globalThis.Request(incoming, { body })) : incoming,
+      )
     } catch (error) {
       if (
         !(error instanceof Request.RequestBodyTooLargeError) &&

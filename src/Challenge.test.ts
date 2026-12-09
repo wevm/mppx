@@ -1310,6 +1310,80 @@ describe('verifyId', () => {
     expect(Challenge.verify(challenge, { secretKey: 'wrong-secret' })).toBe(false)
   })
 
+  test('behavior: returns true when any of several secret keys matches', () => {
+    const challenge = Challenge.from({
+      realm: 'api.example.com',
+      method: 'tempo',
+      intent: 'charge',
+      request: { amount: '1000000' },
+      secretKey: 'previous-secret',
+    })
+
+    expect(Challenge.verify(challenge, { secretKey: ['new-secret', 'previous-secret'] })).toBe(true)
+    expect(Challenge.verify(challenge, { secretKey: ['new-secret', 'other-secret'] })).toBe(false)
+    expect(Challenge.verify(challenge, { secretKey: [] })).toBe(false)
+  })
+
+  test('behavior: serializes the request once however many secret keys are tried', () => {
+    const challenge = Challenge.from({
+      realm: 'api.example.com',
+      method: 'tempo',
+      intent: 'charge',
+      request: { amount: '1000000' },
+      secretKey: 'my-secret',
+    })
+    let reads = 0
+    const counted = (id: string) => ({
+      ...challenge,
+      id,
+      request: {
+        get amount() {
+          reads++
+          return '1000000'
+        },
+      },
+    })
+
+    expect(Challenge.verify(counted(challenge.id), { secretKey: 'my-secret' })).toBe(true)
+    const perVerify = reads
+    expect(perVerify).toBeGreaterThan(0)
+
+    reads = 0
+    expect(
+      Challenge.verify(counted(challenge.id), { secretKey: ['a-secret', 'b-secret', 'c-secret'] }),
+    ).toBe(false)
+    expect(reads).toBe(perVerify)
+  })
+
+  test('behavior: rejects an ID of the wrong length without serializing the request', () => {
+    const challenge = Challenge.from({
+      realm: 'api.example.com',
+      method: 'tempo',
+      intent: 'charge',
+      request: { amount: '1000000' },
+      secretKey: 'my-secret',
+    })
+    let reads = 0
+    const request = {
+      get amount() {
+        reads++
+        return '1000000'
+      },
+    }
+    const keys = ['my-secret', 'other-secret']
+
+    expect(
+      Challenge.verify({ ...challenge, id: 'x'.repeat(1_000_000), request }, { secretKey: keys }),
+    ).toBe(false)
+    expect(
+      Challenge.verify(
+        { ...challenge, id: challenge.id.slice(0, -1), request },
+        { secretKey: keys },
+      ),
+    ).toBe(false)
+    expect(reads).toBe(0)
+  })
+
   test('behavior: returns false for tampered challenge', () => {
     const challenge = Challenge.from({
       realm: 'api.example.com',
@@ -1526,5 +1600,50 @@ describe('opaque', () => {
       customer: 'cus_xyz',
       session_id: 'sess_abc',
     })
+  })
+})
+
+describe('isSamePayment', () => {
+  const base = Challenge.from({
+    id: 'ch_1',
+    realm: 'api.example.com',
+    method: 'tempo',
+    intent: 'charge',
+    request: { amount: '1000', currency: '0x20c0000000000000000000000000000000000001' },
+    expires: '2026-12-02T23:00:00.000Z',
+    meta: { order: 'one', _mpp_nonce: 'a' },
+  })
+
+  test('ignores id, expires and issuance-only metadata', () => {
+    for (const nonce of ['_mpp_nonce', '_mppx_nonce', '_mppx_identity', '_mppx_expiry_grace'])
+      expect(
+        Challenge.isSamePayment(base, {
+          ...base,
+          id: 'ch_2',
+          expires: '2026-12-02T23:05:00.000Z',
+          meta: { order: 'one', [nonce]: 'b' },
+          opaque: undefined,
+        }),
+      ).toBe(true)
+  })
+
+  test('reads metadata from opaque as received', () => {
+    const received = Challenge.deserialize(Challenge.serialize(base))
+    const next = Challenge.deserialize(
+      Challenge.serialize({ ...base, id: 'ch_2', meta: { order: 'one', _mpp_nonce: 'b' } }),
+    )
+    expect(Challenge.isSamePayment(received, next)).toBe(true)
+  })
+
+  test('rejects changed payment terms', () => {
+    const changes: Partial<Challenge.Challenge>[] = [
+      { request: { ...base.request, amount: '2000' } },
+      { realm: 'other.example.com' },
+      { intent: 'session' },
+      { description: 'Something else' },
+      { meta: { order: 'two', _mpp_nonce: 'a' }, opaque: undefined },
+    ]
+    for (const change of changes)
+      expect(Challenge.isSamePayment(base, { ...base, ...change })).toBe(false)
   })
 })

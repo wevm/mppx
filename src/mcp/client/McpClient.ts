@@ -2,14 +2,17 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { McpError } from '@modelcontextprotocol/sdk/types.js'
 
 import * as Challenge from '../../Challenge.js'
+import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as PendingSettlement from '../../client/internal/PendingSettlement.js'
 import * as ProofRealm from '../../client/internal/ProofRealm.js'
 import { adapterPaymentMetaKey } from '../../client/internal/protocols/Mcp.js'
 import * as SpendGate from '../../client/internal/SpendGate.js'
 import * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Credential from '../../Credential.js'
+import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
+import * as Https from '../../internal/https.js'
 import * as core_Mcp from '../../Mcp.js'
 import type * as Method from '../../Method.js'
 import * as z from '../../zod.js'
@@ -83,7 +86,9 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
 ): wrap.McpClient<client, methods> {
   const target = client as client & { [MPPX_MCP_CLIENT_WRAPPER]?: Client['callTool'] }
   const originalCallTool = target[MPPX_MCP_CLIENT_WRAPPER] ?? target.callTool
-  const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config)
+  const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config, () =>
+    assertSecureTransport(client),
+  )
 
   Object.defineProperty(target, MPPX_MCP_CLIENT_WRAPPER, {
     configurable: true,
@@ -131,6 +136,16 @@ export declare namespace wrap {
     paymentPreferences?: AcceptPayment.Config<FlattenMethods<methods>> | undefined
     /** Array of methods to use. Accepts individual clients or tuples (e.g. from `tempo()`). */
     methods: methods
+    /**
+     * Throws instead of paying when the client's transport sends to a plain `http:` or `ws:` URL, as the
+     * MCP SDK's Streamable HTTP, SSE and WebSocket transports do for an `http:` or `ws:` endpoint. Loopback hosts
+     * (`localhost`, `127.0.0.0/8`, `::1`) and the stdio and in-memory transports stay allowed.
+     * Also refuses to pay when the client can't see where a Challenge came from: an HTTP transport with
+     * `redirectPolicy: 'follow'` (or from an MCP SDK without redirect policies), any other transport,
+     * and a client without a `transport` (a `callTool`-only object).
+     * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
+     */
+    requireHttps?: boolean | undefined
     /**
      * Realms allowed to request zero-amount Tempo proofs or session payments. An MCP server has no origin that could
      * own a realm, so these signatures are refused unless their realm is listed here.
@@ -180,11 +195,13 @@ async function createCredential(
     constraints?: SpendHooks.Constraints | undefined
     context?: unknown
     method: Method.AnyClient
+    /** Commits spending reservations once a Zone withdrawal is pending settlement. */
+    onPending?: (() => void) | undefined
     /** Stops resuming a pending Zone settlement once the call is aborted. */
     signal?: AbortSignal | undefined
   },
 ): Promise<string> {
-  const { constraints, context, method, signal } = config
+  const { constraints, context, method, onPending, signal } = config
 
   if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
 
@@ -198,7 +215,7 @@ async function createCredential(
       if (constraints) SpendHooks.constrain(parameters, constraints)
       return method.createCredential(parameters as never)
     },
-    { attempts: maxPaymentAttempts, signal },
+    { attempts: maxPaymentAttempts, onPending, signal },
   )
 }
 
@@ -213,8 +230,10 @@ type CallToolCall = {
 function createPaymentAwareCallTool<methods extends Methods>(
   callTool: Client['callTool'],
   config: wrap.Config<methods>,
+  assertTransport: () => void,
 ): (params: CallToolParams, call: CallToolCall) => Promise<CallToolResult> {
   const methods = config.methods.flat() as unknown as FlattenMethods<methods>
+  const requireHttps = config.requireHttps ?? Https.required()
   const paymentPreferences = AcceptPayment.resolve(methods, config.paymentPreferences)
   // Validated here, so invalid spending options fail at `wrap()`.
   const spender = SpendGate.from(SpendGate.pick(config))
@@ -226,6 +245,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
     cause: unknown,
     attemptsRemaining = maxPaymentAttempts,
   ): Promise<CallToolResult> => {
+    // Refused before a Challenge is selected, so nothing is signed or paid.
+    if (requireHttps) assertTransport()
     const challenges = usableChallenges(paymentRequired.challenges)
     const candidates = AcceptPayment.selectChallengeCandidates(
       challenges,
@@ -264,16 +285,19 @@ function createPaymentAwareCallTool<methods extends Methods>(
 
     const signal = call.requestOptions?.signal
     // Spending limits, authorization and funding run before any signing work.
-    const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method)
+    const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods)
     let credential: string
     try {
-      credential = await spend.track((constraints) =>
-        createCredential(selected.challenge, {
-          constraints,
-          context: call.context,
-          method: selected.method,
-          signal,
-        }),
+      credential = await spend.track(
+        (constraints, markFundsMoved) =>
+          createCredential(selected.challenge, {
+            constraints,
+            context: call.context,
+            method: selected.method,
+            onPending: markFundsMoved,
+            signal,
+          }),
+        call.context,
       )
     } catch (error) {
       // A no-op once the credential committed it.
@@ -281,6 +305,16 @@ function createPaymentAwareCallTool<methods extends Methods>(
       throw error
     }
     const parsed = Credential.deserialize(credential)
+    // A push payment moved funds before the server answered: paying a new Challenge would pay
+    // twice, so hand back its transaction hash to reconcile instead.
+    const broadcastHash = MethodResponse.getBroadcastHash(selected.method, credential)
+    const pushedPayment = (cause: unknown) =>
+      new PaymentOutcomeUnknownError({
+        cause,
+        challenge: selected.challenge,
+        credential,
+        transactionHash: broadcastHash,
+      })
 
     try {
       const retryResult = await callTool(
@@ -300,7 +334,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
       // (a replay): paying the fresh Challenge would pay twice, so the result is final.
       if (nextPaymentRequired && isInvalidChallenge(nextPaymentRequired))
         return withReceipt(retryResult)
-      if (nextPaymentRequired && attemptsRemaining > 1)
+      if (nextPaymentRequired && attemptsRemaining > 1) {
+        if (broadcastHash) throw pushedPayment(undefined)
         return retryWithPayment(
           params,
           call,
@@ -308,29 +343,81 @@ function createPaymentAwareCallTool<methods extends Methods>(
           retryResult,
           attemptsRemaining - 1,
         )
+      }
       return withReceipt(retryResult)
     } catch (error) {
       if (!isPaymentRequiredError(error) || attemptsRemaining <= 1) throw error
       if (isInvalidChallenge(error.data)) throw error
+      if (broadcastHash) throw pushedPayment(error)
       return retryWithPayment(params, call, error.data, error, attemptsRemaining - 1)
     }
   }
 
   return async (params, call) => {
     // A credential the caller attached to the first call gets the same no-repay rule.
-    const credentialSent = params._meta?.[core_Mcp.credentialMetaKey] != null
+    const attachedCredential = params._meta?.[core_Mcp.credentialMetaKey]
+    const credentialSent = attachedCredential != null
+    const attachedBroadcast = (cause: unknown) => {
+      if (!credentialSent) return undefined
+      const broadcast = MethodResponse.getDecodedAttachedBroadcastPayment(
+        methods,
+        attachedCredential,
+      )
+      return broadcast ? new PaymentOutcomeUnknownError({ ...broadcast, cause }) : undefined
+    }
     try {
       const result = await callTool(params, call.resultSchema, call.requestOptions)
       const paymentRequired = getPaymentRequiredMeta(result)
-      if (paymentRequired && !(credentialSent && isInvalidChallenge(paymentRequired)))
+      if (paymentRequired && !(credentialSent && isInvalidChallenge(paymentRequired))) {
+        const pushed = attachedBroadcast(undefined)
+        if (pushed) throw pushed
         return retryWithPayment(params, call, paymentRequired, result)
+      }
       return withReceipt(result)
     } catch (error) {
       if (!isPaymentRequiredError(error)) throw error
       if (credentialSent && isInvalidChallenge(error.data)) throw error
+      const pushed = attachedBroadcast(error)
+      if (pushed) throw pushed
       return retryWithPayment(params, call, error.data, error)
     }
   }
+}
+
+/**
+ * Throws unless every message on the client's transport, Challenges included, arrives from an
+ * HTTPS or loopback endpoint. The MCP SDK's transports are recognized by their fields:
+ *
+ * - WebSocket (`_url` is `ws:` or `wss:`): a WebSocket doesn't follow redirects, so `_url` is checked.
+ * - Streamable HTTP and SSE (`_url` is `http:` or `https:`): only with the SDK's default
+ *   `redirectPolicy: 'same-origin'` (`_followRedirects` is `false`), which never leaves `_url`'s
+ *   origin or turns `https:` into `http:`, so `_url` is checked. With `redirectPolicy: 'follow'`,
+ *   or an SDK without redirect policies, a response may come from wherever a redirect led, which
+ *   the client can't see, so it is refused.
+ * - stdio (`_serverParams`) and in-memory (`_otherTransport`) transports stay local.
+ *
+ * Any other transport, and a client without one, is refused: its endpoint can't be checked.
+ */
+function assertSecureTransport(client: unknown): void {
+  const transport = (client as { transport?: unknown } | undefined)?.transport
+  if (!transport || typeof transport !== 'object')
+    throw new Error(
+      'McpClient.wrap: requireHttps needs a client with a transport (such as the MCP SDK Client) to check its endpoint.',
+    )
+  const { _followRedirects, _url } = transport as { _followRedirects?: unknown; _url?: unknown }
+  if (_url instanceof URL) {
+    if (_url.protocol === 'ws:' || _url.protocol === 'wss:') return Https.assertSecureUrl(_url)
+    if (_url.protocol === 'http:' || _url.protocol === 'https:') {
+      if (_followRedirects !== false)
+        throw new Error(
+          "McpClient.wrap: requireHttps needs the MCP SDK's redirectPolicy 'same-origin' (the default) to check where the transport's responses come from.",
+        )
+      return Https.assertSecureUrl(_url)
+    }
+  } else if ('_serverParams' in transport || '_otherTransport' in transport) return
+  throw new Error(
+    "McpClient.wrap: requireHttps supports the MCP SDK Streamable HTTP, SSE, WebSocket, stdio and in-memory transports; this transport's endpoint can't be checked.",
+  )
 }
 
 function getPaymentRequiredMeta(

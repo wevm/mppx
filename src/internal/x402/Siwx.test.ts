@@ -909,3 +909,100 @@ describe('Siwx.release', () => {
     await expect(Siwx.claim({ payload: fresh, store })).rejects.toThrow('invalid_siwx_nonce')
   })
 })
+
+describe('Siwx.prover', () => {
+  test('signs in through mppx identity and skips payment for a granted wallet', async () => {
+    const { handler, settled } = createRoute()
+    const requests: Request[] = []
+    const mppx = ClientMppx.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        requests.push(request)
+        return handler(request)
+      },
+      identity: [Siwx.prover({ account, scope: [origin] })],
+      methods: [client_evm({ account, currencies: [client_evm.assets.baseSepolia.USDC] })],
+      polyfill: false,
+    })
+    const response = await mppx.fetch(url)
+    expect(response.status).toBe(200)
+    expect(requests.map((request) => request.headers.has(Siwx.header))).toEqual([false, true])
+    expect(settled).toEqual([])
+  })
+
+  test('pays the next 402 without the used proof when the wallet is not granted', async () => {
+    const { handler, settled } = createRoute({ granted: [] })
+    const requests: Request[] = []
+    const mppx = ClientMppx.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        requests.push(request)
+        return handler(request)
+      },
+      identity: [Siwx.prover({ account, scope: [origin] })],
+      methods: [client_evm({ account, currencies: [client_evm.assets.baseSepolia.USDC] })],
+      polyfill: false,
+    })
+    const response = await mppx.fetch(url)
+    expect(response.status).toBe(200)
+    expect(settled).toEqual(['settle'])
+    expect(requests).toHaveLength(3)
+    const paid = requests[2]!
+    expect(paid.headers.get('authorization')).toMatch(/^Payment /)
+    expect(paid.headers.has(Siwx.header)).toBe(false)
+  })
+
+  test('does not sign for an origin outside its scope', async () => {
+    const { handler, settled } = createRoute()
+    const requests: Request[] = []
+    const mppx = ClientMppx.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        requests.push(request)
+        return handler(request)
+      },
+      identity: [Siwx.prover({ account, scope: ['https://other.example'] })],
+      methods: [client_evm({ account, currencies: [client_evm.assets.baseSepolia.USDC] })],
+      polyfill: false,
+    })
+    const response = await mppx.fetch(url)
+    expect(response.status).toBe(200)
+    expect(requests.some((request) => request.headers.has(Siwx.header))).toBe(false)
+    expect(settled).toEqual(['settle'])
+  })
+
+  test('does not hold a streamed upload to resend it with a proof', async () => {
+    const { handler } = createRoute()
+    const requests: Request[] = []
+    const mppx = ClientMppx.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        requests.push(request)
+        return handler(request)
+      },
+      identity: [Siwx.prover({ account, scope: [origin] })],
+      methods: [client_evm({ account, currencies: [client_evm.assets.baseSepolia.USDC] })],
+      polyfill: false,
+    })
+    // mppx can't pay again with a stream it already sent, so only the unpaid attempt goes out.
+    await mppx
+      .fetch(url, {
+        body: new ReadableStream({ start: (controller) => controller.close() }),
+        duplex: 'half',
+        method: 'POST',
+      } as RequestInit)
+      .catch(() => undefined)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.headers.has(Siwx.header)).toBe(false)
+  })
+
+  test('does not sign a challenge naming another site', async () => {
+    const { handler } = createRoute()
+    const prover = Siwx.prover({ account, scope: '*' })
+    const challenge = await handler(new Request(url))
+    const headers = await prover.paymentRequired!(challenge, {
+      request: new Request('https://evil.example/credits'),
+    })
+    expect(headers).toBeUndefined()
+  })
+})

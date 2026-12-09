@@ -4,6 +4,8 @@ import { finished } from 'node:stream/promises'
 
 import type { Request as ExpressRequest, Response as ExpressResponse } from 'express'
 
+import * as RequestBody from '../../server/internal/requestBody.js'
+import * as RequestLine from '../../server/internal/requestLine.js'
 import * as NodeListener from '../../server/NodeListener.js'
 import * as NodeRequest from './node.js'
 
@@ -22,7 +24,15 @@ export async function sendResponse(response: ExpressResponse, fetchResponse: Res
 
 export class InvalidRequestTargetError extends Error {}
 
-/** Converts an Express parsed request into the Fetch request consumed by mppx core. */
+/**
+ * Converts an Express parsed request into the Fetch request consumed by mppx core.
+ *
+ * The URL keeps the original request target (`req.originalUrl`), query included. The body is
+ * the request's raw bytes when the app keeps them: `req.rawBody` (set from a body parser's
+ * `verify` callback) or a `Buffer` or string body (`express.raw()`, `express.text()`).
+ * Otherwise a parsed JSON or form body is serialized again, which need not match the bytes the
+ * client sent.
+ */
 export function toRequest(request: ExpressRequest, protocol = request.protocol): Request {
   const url = new URL(`${protocol}://${request.get('host')}`)
   let target: URL
@@ -40,12 +50,41 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
     throw new InvalidRequestTargetError('Unsupported request target protocol')
   url.pathname = target.pathname
   url.search = target.search
-  return NodeRequest.toRequest({
-    body: request.body,
+  const body = rawBody(request) ?? request.body
+  const converted = NodeRequest.toRequest({
+    body,
     headers: request.headers,
     method: request.method,
     url: url.href,
   })
+  const reason = unavailableBody(request, body)
+  if (reason) RequestBody.markUnavailable(converted, reason)
+  // Signatures over the method and target cover them as received, before Fetch normalized them.
+  return RequestLine.attach(converted, { method: request.method, target: request.originalUrl })
+}
+
+/** Why the converted request does not carry the body as the client sent it, if it does not. */
+function unavailableBody(request: ExpressRequest, body: unknown): string | undefined {
+  const framed =
+    Number(request.get('content-length')) > 0 || request.get('transfer-encoding') !== undefined
+  if (request.method === 'GET' || request.method === 'HEAD')
+    return framed ? 'mppx does not read the body of a GET or HEAD request.' : undefined
+  if (body === undefined)
+    return framed
+      ? 'The request body was not read before mppx: keep its raw bytes with express.raw() or a body parser that sets req.rawBody.'
+      : undefined
+  if (!NodeRequest.isBodyInit(body))
+    return 'The request body reached mppx only as a parsed value: keep its raw bytes with express.raw() or a body parser that sets req.rawBody.'
+  return undefined
+}
+
+/**
+ * Returns the raw body bytes a body parser kept on `req.rawBody`, as the
+ * `verify: (req, _res, buf) => { req.rawBody = buf }` pattern stores them.
+ */
+export function rawBody(request: ExpressRequest): Uint8Array | string | undefined {
+  const value = (request as ExpressRequest & { rawBody?: unknown }).rawBody
+  return typeof value === 'string' || value instanceof Uint8Array ? value : undefined
 }
 
 /**

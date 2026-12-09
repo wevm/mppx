@@ -215,6 +215,15 @@ export type Server<
     extensions?: extensions | undefined
     html?: Html.Options | undefined
     preflight?: PreflightFn<method> | undefined
+    /**
+     * Runs the `request` hook again, with a `null` Credential, to build the
+     * retry Challenge after verification fails, so the retry reflects state
+     * that verification changed (such as a retired single-use recipient).
+     * Without it, the retry reuses the original Challenge.
+     *
+     * @default false
+     */
+    rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
     respond?: RespondFn<method> | undefined
     broadcast?: BroadcastFn<method> | undefined
@@ -351,7 +360,10 @@ export type PreflightFn<method extends Method> = (parameters: {
   input: globalThis.Request
   options: z.input<method['schema']['request']>
   realm: string
+  /** Secret key that issues Challenges. */
   secretKey: string
+  /** Every configured secret key, issuing key first: verify Challenges against all of them. */
+  secretKeys: readonly string[]
 }) => MaybePromise<globalThis.Response | undefined>
 
 /**
@@ -600,6 +612,7 @@ export function toServer<
     html,
     onPaymentSuccess,
     preflight,
+    rebuildChallengeOnFailure,
     request,
     respond,
     broadcast,
@@ -628,6 +641,7 @@ export function toServer<
     html,
     onPaymentSuccess,
     preflight,
+    rebuildChallengeOnFailure,
     request,
     respond,
     broadcast,
@@ -654,6 +668,15 @@ export declare namespace toServer {
     extensions?: extensions | undefined
     html?: Html.Options | undefined
     preflight?: PreflightFn<method> | undefined
+    /**
+     * Runs the `request` hook again, with a `null` Credential, to build the
+     * retry Challenge after verification fails, so the retry reflects state
+     * that verification changed (such as a retired single-use recipient).
+     * Without it, the retry reuses the original Challenge.
+     *
+     * @default false
+     */
+    rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
     respond?: RespondFn<method> | undefined
     stableBinding?: StableBindingFn<method> | undefined

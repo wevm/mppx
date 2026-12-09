@@ -1,6 +1,7 @@
 import type * as Challenge from '../../Challenge.js'
 import type * as Credential from '../../Credential.js'
 import {
+  CredentialReplayedError,
   InvalidChallengeError,
   PaymentActionRequiredError,
   VerificationFailedError,
@@ -98,6 +99,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     description,
     externalId,
     html: { text: htmlText, theme: htmlTheme, ...htmlConfig } = {},
+    livemode,
     metadata,
     networkId,
     paymentMethodTypes,
@@ -115,6 +117,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       decimals,
       description,
       externalId,
+      livemode,
       metadata,
       networkId,
       paymentMethodTypes,
@@ -150,6 +153,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     },
 
     onPaymentSuccess,
+
+    stableBinding: chargeBinding,
 
     async verify({ credential, envelope, request }) {
       const { challenge } = credential
@@ -229,7 +234,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           })
 
       if (pi.replayed)
-        throw new VerificationFailedError({ reason: 'Payment has already been processed.' })
+        throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
 
       if (pi.status === 'requires_action') {
         throw new PaymentActionRequiredError({ reason: 'Stripe PaymentIntent requires action' })
@@ -245,6 +250,24 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       } as const
     },
   })
+}
+
+/**
+ * Binds a Credential to the Challenge fields that must match the route's current request: the
+ * amount, currency and recipient every method binds, plus the Business Network (`networkId`) and
+ * custom metadata the Challenge was issued with.
+ *
+ * @see https://paymentauth.org/draft-stripe-charge-00.html#name-challenge-binding
+ */
+function chargeBinding(request: z.output<typeof Methods.charge.schema.request>) {
+  const { amount, currency, methodDetails, recipient } = request
+  return {
+    amount,
+    currency,
+    metadata: methodDetails?.metadata,
+    networkId: methodDetails?.networkId,
+    recipient,
+  }
 }
 
 export declare namespace charge {

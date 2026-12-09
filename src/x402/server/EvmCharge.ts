@@ -17,10 +17,12 @@ import * as PaymentRequest from '../../PaymentRequest.js'
 import * as Scope from '../../server/internal/scope.js'
 import * as ServerTransport from '../../server/Transport.js'
 import * as x402_RouteBinding from '../internal/RouteBinding.js'
+import * as x402_TempoSettlement from '../internal/TempoSettlement.js'
 import * as x402_Facilitator from './Facilitator.js'
 
 const pendingX402Credential = Symbol('mppx.evm.pendingX402Credential')
 const x402Credential = Symbol('mppx.evm.x402Credential')
+const x402PaymentPayload = Symbol('mppx.evm.x402PaymentPayload')
 const mppxExtensionKey = 'mppx'
 const mppxRouteBindingSchema = {
   additionalProperties: false,
@@ -36,6 +38,12 @@ const mppxRouteBindingSchema = {
 }
 
 export type Options = {
+  /**
+   * x402 extensions to declare in every `PAYMENT-REQUIRED`, such as a Bazaar discovery
+   * declaration (`bazaar`). Clients echo them in the payment payload, which reaches the
+   * facilitator. They can't override the `mppx` route binding or `sign-in-with-x`.
+   */
+  extensions?: x402_Types.Extensions | undefined
   /**
    * Extra fields added to every x402 payment requirement's `extra`, for facilitators that read
    * their own keys there. They can't override `assetTransferMethod`, `name` or `version`.
@@ -70,8 +78,8 @@ export type Options = {
    * `'resource'` is weaker for clients that don't bind: `resource` sits outside
    * the EIP-3009 signature, so a holder of a valid payload could re-present it at
    * another route with identical `accepted`. It prevents honest cross-route reuse
-   * and client bugs, not an active attacker. Body binding is unaffected either
-   * way — `challenge.digest` is verified against the actual body.
+   * and client bugs, not an active attacker. A Challenge with a body digest
+   * needs `extensions.mppx` either way: x402 itself binds no request body.
    *
    * @default 'required'
    */
@@ -88,6 +96,7 @@ export type RouteBindingMode = 'required' | 'resource'
 
 export type ResolvedOptions = {
   authorization: Types.AuthorizationConfig
+  extensions?: x402_Types.Extensions | undefined
   extra?: Record<string, unknown> | undefined
   facilitator?: x402_Types.Facilitator | undefined
   maxTimeoutSeconds: number
@@ -117,6 +126,7 @@ export function resolveOptions(parameters: {
 }): ResolvedOptions {
   return {
     authorization: parameters.authorization,
+    ...(parameters.options?.extensions ? { extensions: parameters.options.extensions } : {}),
     ...(parameters.options?.extra
       ? {
           // Normalize to the JSON the challenge carries, so credentials echoing it match exactly.
@@ -202,6 +212,11 @@ export function createPath(config: ResolvedOptions): Path {
         throw new VerificationFailedError({
           reason: 'x402 payment payload does not bind required route metadata',
         })
+      // Only `extensions.mppx` carries the body digest, so no other credential binds the body.
+      if (challenge.digest !== undefined && !isRouteBound)
+        throw new VerificationFailedError({
+          reason: 'x402 payment payload does not bind the request body',
+        })
 
       if (isRouteBound) {
         if (!isDeepStrictEqual(paymentPayload.resource, expectedResource))
@@ -218,8 +233,7 @@ export function createPath(config: ResolvedOptions): Path {
         // A scoped route still binds what x402 makes bindable: the resource must
         // be echoed, not merely left out, which is the one thing a scope can ask
         // of a client that doesn't implement mppx's binding. `accepted` was
-        // compared above, and `challenge.digest` was verified against the body by
-        // assertBodyDigest().
+        // compared above.
         //
         // Only the URL is compared. `ResourceInfo` carries optional descriptive
         // fields that mppx neither advertises nor attaches meaning to, so
@@ -239,12 +253,28 @@ export function createPath(config: ResolvedOptions): Path {
 
       const payload = payloadToAuthorization(paymentPayload)
       if (isRouteBound) {
-        const expectedNonce = x402_RouteBinding.nonce({
+        const routeNonce = x402_RouteBinding.nonce({
           accepted: paymentRequirements,
           extensions: paymentPayload.extensions!,
           resource: expectedResource,
         })
-        if (payload.nonce !== expectedNonce)
+        // Under the Tempo facilitator's binding the client salts its recipient commitment with the
+        // route-bound nonce, so the payload carries the route nonce as its salt.
+        const tempoRecipient = x402_TempoSettlement.recipientOf(paymentRequirements)
+        const salt =
+          'authorization' in paymentPayload.payload
+            ? paymentPayload.payload.tempoSettlementSalt
+            : undefined
+        const expectedNonce = tempoRecipient
+          ? salt?.toLowerCase() === routeNonce.toLowerCase()
+            ? x402_TempoSettlement.nonce({
+                chainId: request.methodDetails.chainId,
+                recipient: tempoRecipient,
+                salt: routeNonce,
+              })
+            : undefined
+          : routeNonce
+        if (payload.nonce.toLowerCase() !== expectedNonce?.toLowerCase())
           throw new VerificationFailedError({
             reason: 'x402 authorization nonce does not match route binding',
           })
@@ -259,6 +289,12 @@ export function createPath(config: ResolvedOptions): Path {
             chainId: request.methodDetails.chainId,
           }),
         }),
+        // The facilitator gets the resource this route advertised when the client left it out,
+        // so echoed extensions (a Bazaar declaration) always come with the URL they describe.
+        {
+          ...paymentPayload,
+          resource: facilitatorResource(paymentPayload.resource ?? expectedResource),
+        },
       )
     },
 
@@ -275,6 +311,7 @@ export function createPath(config: ResolvedOptions): Path {
           error:
             options.error?.message ?? `${x402_Types.paymentSignatureHeader} header is required`,
           extensions: {
+            ...config.extensions,
             ...routeExtensions(options.challenge, options.input),
             ...(config.siwx
               ? {
@@ -359,11 +396,27 @@ export async function verifyWithFacilitator(
 
 function facilitatorPayment(
   parameters: ResolvedOptions,
-  { payload, request }: Parameters<SettleWithFacilitator>[0],
+  { credential, payload, request }: Parameters<SettleWithFacilitator>[0],
 ) {
   const paymentRequirements = toPaymentRequirements(request, parameters)
+  // Facilitators read the client's `extensions` and `resource` (Bazaar catalogs resources
+  // from them), so forward them as `@x402/core` servers do. A SIWX proof is checked here, not by
+  // the facilitator, and its echoed `uri` holds the request query string, so it stays here.
+  const {
+    extensions: echoed,
+    payload: echoedPayload,
+    resource,
+  } = (credential as { [x402PaymentPayload]?: x402_Types.PaymentPayload })[x402PaymentPayload] ?? {}
+  // The Tempo facilitator recomputes the buyer's recipient commitment from this salt.
+  const salt =
+    echoedPayload && 'authorization' in echoedPayload
+      ? echoedPayload.tempoSettlementSalt
+      : undefined
+  const { [Siwx.extensionKey]: _siwx, ...forwarded } = echoed ?? {}
+  const extensions = Object.keys(forwarded).length > 0 ? forwarded : undefined
   const paymentPayload: x402_Types.PaymentPayload = {
     accepted: paymentRequirements,
+    ...(extensions ? { extensions } : {}),
     payload: {
       authorization: {
         from: payload.from,
@@ -374,7 +427,9 @@ function facilitatorPayment(
         value: payload.value,
       },
       signature: payload.signature,
+      ...(salt ? { [x402_TempoSettlement.saltKey]: salt } : {}),
     },
+    ...(resource ? { resource } : {}),
     x402Version: 2,
   }
   return { paymentPayload, paymentRequirements }
@@ -505,9 +560,10 @@ function stripClientNonce(info: Record<string, unknown>): Record<string, unknown
 
 async function assertBodyDigest(challenge: Challenge.Challenge, input: Request): Promise<void> {
   if (input.body === null || challenge.digest === undefined) return
-  let body: string
+  let body: Uint8Array
   try {
-    body = await input.clone().text()
+    // Compare the request's own bytes: text() would replace invalid UTF-8 and drop a BOM.
+    body = new Uint8Array(await input.clone().arrayBuffer())
   } catch {
     throw new VerificationFailedError({
       reason: 'x402 payment cannot bind streaming request body',
@@ -529,12 +585,28 @@ function markPendingCredential<const credential extends Credential.Credential>(
   return credential
 }
 
+/**
+ * The resource as forwarded to the facilitator: the request URL without its query string or
+ * fragment, which identify one request rather than the resource and stay on this server.
+ */
+function facilitatorResource(resource: x402_Types.ResourceInfo): x402_Types.ResourceInfo {
+  const url = new URL(resource.url)
+  url.search = ''
+  url.hash = ''
+  return { ...resource, url: url.toString() }
+}
+
 function markCredential<const credential extends Credential.Credential>(
   credential: credential,
+  paymentPayload: x402_Types.PaymentPayload,
 ): credential {
   Object.defineProperty(credential, x402Credential, {
     enumerable: true,
     value: true,
+  })
+  Object.defineProperty(credential, x402PaymentPayload, {
+    enumerable: true,
+    value: paymentPayload,
   })
   return credential
 }
