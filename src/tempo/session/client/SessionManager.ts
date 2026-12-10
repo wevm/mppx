@@ -27,6 +27,7 @@ import {
 } from '../client/ChannelStore.js'
 import {
   hydrateSessionSnapshot,
+  resolveConfirmedDeposit,
   sessionContextSchema,
   type SessionContext,
 } from '../client/CredentialState.js'
@@ -838,9 +839,15 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
   async function topUpIfNeeded(parameters: TopUpRequirement) {
     return withTopUpLock(async () => {
       parameters.signal?.throwIfAborted()
-      const channelDeposit =
-        runtime.channel?.channelId === parameters.channelId ? runtime.channel.deposit : 0n
-      const deposit = channelDeposit > parameters.deposit ? channelDeposit : parameters.deposit
+      const channel =
+        runtime.channel?.channelId === parameters.channelId ? runtime.channel : undefined
+      if (!channel) return
+      // The reported deposit is the server's view; a higher one is confirmed on chain first.
+      const deposit = await resolveConfirmedDeposit({
+        channel,
+        client: await getClient({ chainId: channel.chainId }),
+        reported: parameters.deposit,
+      })
       const additionalDeposit = resolveAutomaticTopUp({
         deposit,
         maxDeposit: config.maxVoucherCumulative,

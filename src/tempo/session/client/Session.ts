@@ -38,6 +38,7 @@ import {
   hasSessionAction,
   planCredential,
   resolveChallengeContext,
+  resolveConfirmedDeposit,
   resolveRecoverContext,
   sessionContextSchema,
   type ChallengeContext,
@@ -480,7 +481,11 @@ export function session(parameters: session.Parameters = {}) {
         throw new Error(
           'Session funding outcome is unknown; reconcile the pending payment before another top-up.',
         )
-      const knownDeposit = channel.deposit > deposit ? channel.deposit : deposit
+      const knownDeposit = await resolveConfirmedDeposit({
+        channel,
+        client: await getClient({ chainId: channel.chainId }),
+        reported: deposit,
+      })
       const { maxDeposit, topUpAmount } = resolveAmounts(challenge.request, channel.chainId)
       const additionalDeposit = resolveAutomaticTopUp({
         deposit: knownDeposit,
@@ -548,12 +553,11 @@ export function session(parameters: session.Parameters = {}) {
       resolved.snapshot?.channelId.toLowerCase() === channel.channelId.toLowerCase()
         ? resolved.snapshot
         : undefined
-    const nextCumulative = channel.cumulativeAmount + readSessionChallengeAmount(challenge)
-    const snapshotRequired = snapshot ? BigInt(snapshot.requiredCumulative) : nextCumulative
-    const requiredCumulative = snapshotRequired > nextCumulative ? snapshotRequired : nextCumulative
-    const snapshotDeposit = snapshot ? BigInt(snapshot.deposit) : channel.deposit
-    const deposit = snapshotDeposit > channel.deposit ? snapshotDeposit : channel.deposit
-    if (requiredCumulative <= deposit && deposit === channel.deposit) return
+    // Fund only the voucher this request signs: the snapshot's `requiredCumulative` is not signed.
+    // A higher snapshot deposit is confirmed on chain before it is relied on.
+    const requiredCumulative = channel.cumulativeAmount + readSessionChallengeAmount(challenge)
+    const deposit = snapshot ? BigInt(snapshot.deposit) : channel.deposit
+    if (requiredCumulative <= channel.deposit && deposit <= channel.deposit) return
     const account = await resolveCredentialAccount(resolved, sessionContext, channel)
     if (!canSignDescriptor(account, channel.descriptor)) return
     await topUpChannelIfNeeded({
@@ -621,7 +625,7 @@ export function session(parameters: session.Parameters = {}) {
               context === undefined ? undefined : sessionContextSchema.parse(context).autoSwap,
             challenge,
             channel,
-            deposit: channel.deposit > deposit ? channel.deposit : deposit,
+            deposit,
             fetch,
             input,
             requiredCumulative,

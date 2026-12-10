@@ -331,7 +331,7 @@ export type ResolveRecoveredCumulativeParameters = {
   decimals: number
   /** Current request amount from the active challenge. */
   requestAmount: bigint
-  /** Server snapshot for the recovered channel, when present. */
+  /** Server snapshot for the recovered channel whose signed voucher was verified, when present. */
   snapshot?: SessionSnapshot | undefined
   /** On-chain settled amount used when no local/server accounting is available. */
   settled: bigint
@@ -522,6 +522,26 @@ export async function resolveReusableChannel(
   return { channelId: expectedChannelId, state }
 }
 
+/**
+ * Returns the deposit to plan a voucher or top-up against: the local deposit, raised to a higher
+ * deposit the server reports only as far as the channel's on-chain state confirms it.
+ */
+export async function resolveConfirmedDeposit(parameters: {
+  /** Local channel entry. */
+  channel: Pick<ChannelEntry, 'channelId' | 'deposit' | 'escrow'>
+  /** Viem client for the channel's chain. */
+  client: Client
+  /** Optional state reader for deterministic tests. */
+  readChannelState?: ReadReusableChannelState | undefined
+  /** Deposit the server reports. */
+  reported: bigint
+}): Promise<bigint> {
+  const { channel, client, readChannelState = Chain.getChannelState, reported } = parameters
+  if (reported <= channel.deposit) return channel.deposit
+  const { deposit } = await readChannelState(client, channel.channelId, channel.escrow)
+  return deposit > channel.deposit ? deposit : channel.deposit
+}
+
 function assertReusableChannelDescriptor(parameters: {
   channelId?: string | undefined
   descriptor: Channel.ChannelDescriptor
@@ -559,19 +579,28 @@ export function resolveRecoverContext(
   }
 }
 
-/** Resolves a voucher boundary that can satisfy the resumed request. */
+/**
+ * Resolves a voucher boundary that can satisfy the resumed request.
+ *
+ * The snapshot must already carry a verified signed voucher for `acceptedCumulative`. The result
+ * never exceeds the higher of that voucher and the settled amount plus the request amount, since
+ * `requiredCumulative` and `spent` are not signed.
+ */
 export function resolveRecoveredCumulative(
   parameters: ResolveRecoveredCumulativeParameters,
 ): bigint {
   const { context, decimals, requestAmount, snapshot, settled } = parameters
 
   if (snapshot) {
-    return [
-      BigInt(snapshot.acceptedCumulative),
+    const accepted = BigInt(snapshot.acceptedCumulative)
+    const ceiling = (accepted > settled ? accepted : settled) + requestAmount
+    const proposed = [
+      accepted,
       BigInt(snapshot.requiredCumulative),
       BigInt(snapshot.spent) + requestAmount,
       settled,
     ].reduce((highest, value) => (value > highest ? value : highest), 0n)
+    return proposed > ceiling ? ceiling : proposed
   }
 
   const contextCumulative = parseOptionalContextAmount(context, decimals, 'cumulativeAmount')
@@ -579,17 +608,14 @@ export function resolveRecoveredCumulative(
   return settled + requestAmount
 }
 
-/** Checks a server snapshot against its signed voucher and current TIP-1034 state. */
-export async function hydrateSessionSnapshot(
-  parameters: HydrateSessionSnapshotParameters,
-): Promise<HydratedSessionSnapshot> {
-  const {
-    account,
-    client,
-    readChannelState,
-    snapshot,
-    verifyVoucherOnChain = Chain.verifyVoucher,
-  } = parameters
+/**
+ * Checks a server snapshot's amounts against its highest signed voucher. Throws when the voucher is
+ * missing or does not prove `acceptedCumulative`.
+ */
+export async function verifySessionSnapshotVoucher(
+  parameters: Omit<HydrateSessionSnapshotParameters, 'readChannelState'>,
+): Promise<void> {
+  const { account, client, snapshot, verifyVoucherOnChain = Chain.verifyVoucher } = parameters
   const signed = snapshot.highestVoucher
   if (!signed) throw new Error('session snapshot is missing its highest signed voucher')
   if (signed.channelId.toLowerCase() !== snapshot.channelId.toLowerCase())
@@ -597,7 +623,6 @@ export async function hydrateSessionSnapshot(
 
   const acceptedCumulative = BigInt(snapshot.acceptedCumulative)
   const voucherCumulative = BigInt(signed.cumulativeAmount)
-  const requiredCumulative = BigInt(snapshot.requiredCumulative)
   const snapshotDeposit = BigInt(snapshot.deposit)
   const snapshotSettled = BigInt(snapshot.settled)
   const spent = BigInt(snapshot.spent)
@@ -638,6 +663,16 @@ export async function hydrateSessionSnapshot(
         snapshot.escrow,
       ).catch(() => false)))
   if (!valid) throw new Error('session snapshot highest voucher signature is invalid')
+}
+
+/** Checks a server snapshot against its signed voucher and current TIP-1034 state. */
+export async function hydrateSessionSnapshot(
+  parameters: HydrateSessionSnapshotParameters,
+): Promise<HydratedSessionSnapshot> {
+  const { account, client, readChannelState, snapshot } = parameters
+  await verifySessionSnapshotVoucher(parameters)
+  const acceptedCumulative = BigInt(snapshot.acceptedCumulative)
+  const spent = BigInt(snapshot.spent)
 
   const reusable = await resolveReusableChannel({
     channelId: snapshot.channelId,
@@ -653,10 +688,10 @@ export async function hydrateSessionSnapshot(
     },
     readChannelState,
   })
-  const cumulativeAmount = [acceptedCumulative, requiredCumulative, reusable.state.settled].reduce(
-    (highest, value) => (value > highest ? value : highest),
-    0n,
-  )
+  // `requiredCumulative` is a boundary the server asks for, not a signed voucher, so only the
+  // verified voucher and the settled amount become cached authorization.
+  const cumulativeAmount =
+    acceptedCumulative > reusable.state.settled ? acceptedCumulative : reusable.state.settled
   if (cumulativeAmount > reusable.state.deposit)
     throw new Error('recovered session cumulative amount exceeds on-chain channel deposit')
 
@@ -848,12 +883,26 @@ async function recover(
       token: resolved.token,
     },
   })
+  // A snapshot without a valid signed voucher for this channel cannot raise authorization.
+  const snapshot =
+    resolved.snapshot &&
+    resolved.snapshot.channelId.toLowerCase() === reusable.channelId.toLowerCase() &&
+    (await verifySessionSnapshotVoucher({
+      account,
+      client: resolved.client,
+      snapshot: resolved.snapshot,
+    }).then(
+      () => true,
+      () => false,
+    ))
+      ? resolved.snapshot
+      : undefined
   const cumulativeAmount = resolveRecoveredCumulative({
     context,
     decimals,
     requestAmount: resolved.amount,
     settled: reusable.state.settled,
-    snapshot: resolved.snapshot,
+    snapshot,
   })
   if (cumulativeAmount > reusable.state.deposit)
     throw new Error('recovered voucher amount exceeds on-chain channel deposit')

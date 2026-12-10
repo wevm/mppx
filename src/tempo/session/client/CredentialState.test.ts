@@ -46,6 +46,7 @@ import {
   readCredentialCumulativeAmount,
   requireContextAmount,
   resolveChallengeContext,
+  resolveConfirmedDeposit,
   resolveRecoveredCumulative,
   resolveRecoverContext,
   resolveReusableChannel,
@@ -514,6 +515,22 @@ describe('CredentialPlan', () => {
           }),
         }),
       ).toBe(1_000_000n)
+    })
+
+    test('recovery cumulative stays within the accepted voucher plus the request amount', () => {
+      expect(
+        resolveRecoveredCumulative({
+          context: { descriptor, channelId },
+          decimals: 6,
+          requestAmount: 5n,
+          settled: 0n,
+          snapshot: snapshot({
+            acceptedCumulative: '100',
+            requiredCumulative: '900',
+            spent: '400',
+          }),
+        }),
+      ).toBe(105n)
     })
 
     test('plans manual credentials only when an explicit action includes descriptor', () => {
@@ -1024,5 +1041,64 @@ describe('hydrateSessionSnapshot', () => {
         verifyVoucherOnChain: async () => true,
       }),
     ).resolves.toMatchObject({ entry: { channelId, cumulativeAmount: 10n } })
+  })
+
+  test('caches the signed voucher amount instead of a higher requiredCumulative', async () => {
+    const client = createClient({ transport: http('http://127.0.0.1') })
+    const snapshot = { ...(await snapshotSignedBy(rotated)), requiredCumulative: '20' }
+    await expect(
+      hydrateSessionSnapshot({
+        account: rotated,
+        client,
+        snapshot,
+        readChannelState: async () => state,
+      }),
+    ).resolves.toMatchObject({ entry: { channelId, cumulativeAmount: 10n } })
+  })
+})
+
+describe('resolveConfirmedDeposit', () => {
+  const client = createClient({ transport: http('http://127.0.0.1') })
+  const channel = {
+    channelId: `0x${'aa'.repeat(32)}` as Hex,
+    deposit: 100n,
+    escrow: tip20ChannelEscrow as Address,
+  }
+
+  test('keeps the local deposit without a chain read when the server reports no more', async () => {
+    await expect(
+      resolveConfirmedDeposit({
+        channel,
+        client,
+        readChannelState: async () => {
+          throw new Error('unexpected chain read')
+        },
+        reported: 100n,
+      }),
+    ).resolves.toBe(100n)
+  })
+
+  test('raises the deposit only as far as the chain confirms', async () => {
+    const readChannelState = async (deposit: bigint) => ({
+      closeRequestedAt: 0,
+      deposit,
+      settled: 0n,
+    })
+    await expect(
+      resolveConfirmedDeposit({
+        channel,
+        client,
+        readChannelState: () => readChannelState(100n),
+        reported: 500n,
+      }),
+    ).resolves.toBe(100n)
+    await expect(
+      resolveConfirmedDeposit({
+        channel,
+        client,
+        readChannelState: () => readChannelState(300n),
+        reported: 500n,
+      }),
+    ).resolves.toBe(300n)
   })
 })
