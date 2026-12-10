@@ -3,12 +3,16 @@ import { Budget, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, tempo } from 'mppx/server'
 import { TxEnvelopeTempo } from 'ox/tempo'
 import {
+  BaseError,
+  ContractFunctionExecutionError,
   createClient,
   custom,
   decodeFunctionData,
   defineChain,
   encodeAbiParameters,
   encodeEventTopics,
+  http,
+  HttpRequestError,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { tempoModerato } from 'viem/chains'
@@ -3097,5 +3101,69 @@ describe('tempo.charge client zone selection of a sponsored offer', () => {
     expect(otherZone.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
     const noZone = tempo_client.charge({ getClient: () => l1 })
     expect(noZone.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
+  })
+})
+
+describe('tempo.charge client Zone RPC errors', () => {
+  // A Zone RPC URL may hold an API key in its path or query. Nothing listens on port 1.
+  const zoneRpcUrl = 'http://user:basic-key@127.0.0.1:1/path-key?apikey=query-key'
+
+  function httpZoneClient() {
+    return createClient({
+      account: payer,
+      chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+      transport: http(zoneRpcUrl, { retryCount: 0 }),
+    })
+  }
+
+  /** The text an error and its causes show: messages, stacks, details and URLs. */
+  function errorText(error: unknown) {
+    const text: unknown[] = []
+    for (let e = error; e instanceof Error; e = (e as { cause?: unknown }).cause) {
+      const { details, metaMessages, shortMessage, url } = e as unknown as Record<string, unknown>
+      text.push(e.message, e.stack, details, metaMessages, shortMessage, url, String(e))
+    }
+    return JSON.stringify(text)
+  }
+
+  function expectNoRpcUrl(error: unknown) {
+    const text = errorText(error)
+    for (const secret of ['basic-key', 'path-key', 'query-key']) expect(text).not.toContain(secret)
+    // viem's error types and causes are kept.
+    expect(error).toBeInstanceOf(BaseError)
+    const cause = (error as BaseError).walk((e) => e instanceof HttpRequestError)
+    expect(cause).toBeInstanceOf(HttpRequestError)
+    expect((cause as HttpRequestError).url).toBe('the Zone RPC')
+  }
+
+  test('leaves the Zone RPC URL out of a failed Zone payment', async () => {
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: httpZoneClient() },
+    })
+    const error = await method
+      .createCredential({ challenge: (await challenge()) as never, context: {} })
+      .catch((error: unknown) => error)
+    expect(error).toBeInstanceOf(ContractFunctionExecutionError)
+    expect((error as Error).message).toContain('URL: the Zone RPC')
+    expectNoRpcUrl(error)
+  })
+
+  test('leaves the Zone RPC URL out of a failed Zone withdrawal fee quote', async () => {
+    const c = await challenge()
+    const mppx = Mppx_client.create({
+      fetch: vi.fn(
+        async () =>
+          new Response(null, {
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+            status: 402,
+          }),
+      ) as never,
+      maxPayment: [{ network: `eip155:${tempoModerato.id}`, asset: currency, amount: 2_000_000n }],
+      methods: [tempo_client.charge({ getClient: () => l1, zone: { client: httpZoneClient() } })],
+      polyfill: false,
+    })
+    const error = await mppx.fetch('https://example.com/resource').catch((error: unknown) => error)
+    expectNoRpcUrl(error)
   })
 })
