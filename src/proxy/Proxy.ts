@@ -82,7 +82,10 @@ export function create(config: create.Config): Proxy {
 
   const services = new Map(
     config.services.map((s) => {
-      const proxy = createFetchProxy(s.baseUrl, { fetch: fetchImpl })
+      const proxy = createFetchProxy(s.baseUrl, {
+        fetch: fetchImpl,
+        mountPath: withBasePath(config.basePath, `/${s.id}`),
+      })
       return [s.id, { service: s, proxy }] as const
     }),
   )
@@ -716,10 +719,11 @@ function matchesPaymentBinding(endpoint: unknown, binding: PaymentBinding | null
 
 function createFetchProxy(
   target: string | URL,
-  options?: { fetch?: typeof globalThis.fetch },
+  options?: { fetch?: typeof globalThis.fetch; mountPath?: string | undefined },
 ): (input: URL | RequestInfo, init?: RequestInit) => Promise<Response> {
   const localFetch = options?.fetch ?? globalThis.fetch
   const targetUrl = normalizeBaseUrl(target)
+  const mountPath = options?.mountPath ?? ''
 
   return async (input, init) => {
     const request = new globalThis.Request(input, init)
@@ -742,8 +746,46 @@ function createFetchProxy(
       proxyInit.body = request.body
       proxyInit.duplex = 'half'
     }
-    return localFetch(proxyUrl, proxyInit)
+    return rewriteLocation(await localFetch(proxyUrl, proxyInit), proxyUrl, targetUrl, mountPath)
   }
+}
+
+/**
+ * Maps an upstream `Location` onto the proxy. A relative or same-origin
+ * `Location` would otherwise resolve against the proxy's origin and send the
+ * client (and, for a 307 or 308, its body) to another mounted service.
+ */
+function rewriteLocation(
+  response: Response,
+  requestUrl: URL,
+  targetUrl: URL,
+  mountPath: string,
+): Response {
+  const location = response.headers.get('location')
+  if (location === null) return response
+
+  let resolved: URL | undefined
+  try {
+    resolved = new URL(location, requestUrl)
+  } catch {}
+  // A `Location` on another origin already points away from the proxy.
+  if (resolved && resolved.origin !== targetUrl.origin) return response
+
+  const base = targetUrl.pathname === '/' ? '' : targetUrl.pathname
+  const headers = new globalThis.Headers(response.headers)
+  if (resolved && (resolved.pathname === base || resolved.pathname.startsWith(`${base}/`)))
+    headers.set(
+      'location',
+      `${mountPath}${resolved.pathname.slice(base.length) || '/'}${resolved.search}${resolved.hash}`,
+    )
+  // A path outside the service's base URL has no address on the proxy.
+  else headers.delete('location')
+
+  return new Response(response.body, {
+    headers,
+    status: response.status,
+    statusText: response.statusText,
+  })
 }
 
 /** Uses the same canonical upstream base for delivery and replay scope. */

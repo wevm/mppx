@@ -79,7 +79,44 @@ describe('route matching', () => {
     const res = await proxy.fetch(new Request('https://proxy.example/news/articles/1'))
 
     expect(res.status).toBe(302)
-    expect(res.headers.get('location')).toBe('/admin')
+    expect(res.headers.get('location')).toBe('/news/admin')
     expect(fetch.mock.calls[0]![1]?.redirect).toBe('manual')
+  })
+
+  test('behavior: maps an upstream Location onto the service mount', async () => {
+    const cases: [string, string, string | null][] = [
+      ['https://upstream.example', '/admin', '/news/admin'],
+      ['https://upstream.example', 'other?x=1#y', '/news/articles/other?x=1#y'],
+      ['https://upstream.example', 'https://upstream.example/a', '/news/a'],
+      ['https://upstream.example', '//upstream.example/a', '/news/a'],
+      ['https://upstream.example', 'https://elsewhere.example/a', 'https://elsewhere.example/a'],
+      ['https://upstream.example/v1', '/v1/next', '/api/news/next'],
+      ['https://upstream.example/v1', '/v1', '/api/news/'],
+      ['https://upstream.example/v1', '/other/capture', null],
+      ['https://upstream.example/v1', '/v10/capture', null],
+    ]
+    for (const [baseUrl, location, expected] of cases) {
+      const fetch = vi.fn(
+        async (_input: URL | RequestInfo, _init?: RequestInit) =>
+          new Response('moved', { headers: { Location: location }, status: 307 }),
+      )
+      const proxy = Proxy.create({
+        ...(baseUrl.endsWith('/v1') ? { basePath: '/api' } : {}),
+        fetch,
+        services: [Service.from('news', { baseUrl, routes: { 'POST /articles/:id': true } })],
+      })
+      const prefix = baseUrl.endsWith('/v1') ? '/api' : ''
+
+      const res = await proxy.fetch(
+        new Request(`https://proxy.example${prefix}/news/articles/1`, {
+          body: 'x',
+          method: 'POST',
+        }),
+      )
+
+      expect(res.status, location).toBe(307)
+      expect(res.headers.get('location'), location).toBe(expected)
+      expect(await res.text()).toBe('moved')
+    }
   })
 })
