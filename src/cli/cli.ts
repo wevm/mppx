@@ -1184,7 +1184,8 @@ const cli = Cli.create('mppx', {
           })
 
         if (credentialResponse.status === 402) {
-          const body = await credentialResponse.text()
+          // A body that fails to read must not hide the broadcast transaction reported below.
+          const body = await credentialResponse.text().catch(() => '')
           info(`${pc.bold(pc.red('Payment Rejected'))}\n`)
           try {
             const problem = JSON.parse(body) as Record<string, unknown>

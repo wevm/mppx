@@ -2028,7 +2028,7 @@ export default defineConfig({ methods: [alpha] })
     respond: (
       credential: Credential.Credential | undefined,
       index: number,
-    ) => { challenges?: Challenge.Challenge[]; paid?: string },
+    ) => { challenges?: Challenge.Challenge[]; paid?: string; truncated?: boolean },
   ) {
     const requests: RecordedRequest[] = []
     const httpServer = await Http.createServer(async (req, res) => {
@@ -2054,6 +2054,14 @@ export default defineConfig({ methods: [alpha] })
           answer.challenges.map((challenge) => Challenge.serialize(challenge)).join(', '),
         )
       res.setHeader('content-type', 'application/problem+json')
+      if (answer.truncated) {
+        // Promise more body than is sent, then drop the connection mid-body.
+        res.setHeader('content-length', '1000')
+        res.flushHeaders()
+        res.write('{"type":')
+        setTimeout(() => res.socket?.destroy(), 50)
+        return
+      }
       res.end(
         JSON.stringify({
           type: 'https://paymentauth.org/problems/credit_insufficient',
@@ -2198,15 +2206,20 @@ export default defineConfig({ methods: [alpha] })
     }
   })
 
-  test('does not pay a new challenge after a broadcast payment gets a 402', async () => {
-    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mppx-cli-rounds-push-'))
-    const configPath = path.join(configDir, 'mppx.config.mjs')
-    const mppxModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/index.ts')).href
-    const cliModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/cli/config.ts')).href
-    const hash = `0x${'ab'.repeat(32)}`
-    fs.writeFileSync(
-      configPath,
-      `
+  test.each([
+    { label: '', truncated: false },
+    { label: ' whose body is cut off', truncated: true },
+  ])(
+    'does not pay a new challenge after a broadcast payment gets a 402$label',
+    async ({ truncated }) => {
+      const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mppx-cli-rounds-push-'))
+      const configPath = path.join(configDir, 'mppx.config.mjs')
+      const mppxModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/index.ts')).href
+      const cliModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/cli/config.ts')).href
+      const hash = `0x${'ab'.repeat(32)}`
+      fs.writeFileSync(
+        configPath,
+        `
 import { Credential, Method, z } from '${mppxModuleUrl}'
 import { defineConfig } from '${cliModuleUrl}'
 
@@ -2225,28 +2238,29 @@ const push = Method.toClient(Method.from({
 
 export default defineConfig({ methods: [push] })
       `.trim(),
-    )
-    const first = alphaChallenge({ method: 'tempo' })
-    const second = alphaChallenge({ method: 'tempo' })
-    const { httpServer, requests } = await roundsServer((credential) => {
-      if (!credential) return { challenges: [first] }
-      if (credential.challenge.id === first.id) return { challenges: [second] }
-      return { paid: 'paid-second-round' }
-    })
+      )
+      const first = alphaChallenge({ method: 'tempo' })
+      const second = alphaChallenge({ method: 'tempo' })
+      const { httpServer, requests } = await roundsServer((credential) => {
+        if (!credential) return { challenges: [first] }
+        if (credential.challenge.id === first.id) return { challenges: [second], truncated }
+        return { paid: 'paid-second-round' }
+      })
 
-    try {
-      const { output, exitCode } = await serve([httpServer.url, '--config', configPath])
+      try {
+        const { output, exitCode } = await serve([httpServer.url, '--config', configPath])
 
-      expect(exitCode, output).toBe(75)
-      expect(output).not.toContain('paid-second-round')
-      expect(output).toContain(`Payment rejected after its transaction ${hash} was broadcast`)
-      expect(requests).toHaveLength(2)
-      expect(credentialIds(requests)).toEqual([first.id])
-    } finally {
-      httpServer.close()
-      fs.rmSync(configDir, { recursive: true, force: true })
-    }
-  })
+        expect(exitCode, output).toBe(75)
+        expect(output).not.toContain('paid-second-round')
+        expect(output).toContain(`Payment rejected after its transaction ${hash} was broadcast`)
+        expect(requests).toHaveLength(2)
+        expect(credentialIds(requests)).toEqual([first.id])
+      } finally {
+        httpServer.close()
+        fs.rmSync(configDir, { recursive: true, force: true })
+      }
+    },
+  )
 
   test('resends the same credential when the answered challenge is offered again', async () => {
     const config = writeAlphaConfig()
