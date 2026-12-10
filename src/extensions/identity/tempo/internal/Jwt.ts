@@ -1,5 +1,7 @@
 import { Base64 } from 'ox'
 
+import { withoutPayment } from '../../../../client/internal/Fetch.js'
+
 /** A decoded, unverified compact JWS. */
 export type Decoded = {
   readonly header: Record<string, any>
@@ -69,7 +71,10 @@ export function keys(issuer: string, fetch: typeof globalThis.fetch) {
   let attempted = 0
 
   async function load() {
-    const response = await fetch(`${issuer}/oauth2/jwks`, { signal: AbortSignal.timeout(5_000) })
+    const response = await fetch(
+      `${issuer}/oauth2/jwks`,
+      withoutPayment({ signal: AbortSignal.timeout(5_000) }),
+    )
     if (!response.ok) throw new Error(`The key set request failed with ${response.status}.`)
     const body = (await response.json()) as { keys?: JsonWebKey[] }
     const result = new Map<string, CryptoKey>()

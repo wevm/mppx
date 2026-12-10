@@ -1,4 +1,4 @@
-import { unwrapFetch } from '../../../../client/internal/Fetch.js'
+import { unwrapFetch, withoutPayment } from '../../../../client/internal/Fetch.js'
 import type * as Identity from '../../../../identity/Types.js'
 import * as Jwt from '../../tempo/internal/Jwt.js'
 import { Constants } from '../Constants.js'
@@ -46,7 +46,7 @@ export function verifier(config: verifier.Config): Identity.Verifier<Types.Sessi
 
   /** Fetches a client's metadata, without following redirects, then its keys (spec 4.1). */
   async function load(clientId: string): Promise<JsonWebKey[]> {
-    const options = { redirect: 'manual', signal: AbortSignal.timeout(5_000) } as const
+    const options = withoutPayment({ redirect: 'manual', signal: AbortSignal.timeout(5_000) })
     const response = await fetch(clientId, options)
     if (!response.ok) throw new Error(`Client metadata request failed with ${response.status}.`)
     const metadata = (await response.json()) as { client_id?: unknown; jwks_uri?: unknown }

@@ -280,3 +280,34 @@ test('verifier requires at least one acr', () => {
     World.Server.verifier({ acr: [], audience: 'https://api.example', issuer }),
   ).toThrowErrorMatchingInlineSnapshot(`[TypeError: World ID verifier requires at least one acr.]`)
 })
+
+test('sends every issuer request without payment, even through a forwarding fetch', async () => {
+  const fake = await createIssuer()
+  const skipPayment = Symbol.for('mppx.fetch.skipPayment')
+  const unpaid: boolean[] = []
+  // Identity.Client.wrapFetch returns a forwarding closure like this one, which unwrapFetch can't
+  // see through, so only the init's payment opt-out keeps a 402 from being paid.
+  const forwarding: typeof globalThis.fetch = (input, init) => {
+    unpaid.push(
+      (init as (RequestInit & { [skipPayment]?: boolean }) | undefined)?.[skipPayment] === true,
+    )
+    return fake.fetch(input, init)
+  }
+  const origin = 'https://api.example'
+  const device = await World.Client.startDevice({ audience: origin, fetch: forwarding, issuer })
+  const poll = await World.Client.pollDevice({ fetch: forwarding, id: device.id, issuer })
+  if (poll.status !== 'approved') throw new Error('not approved')
+  const verifier = World.Server.verifier({ audience: origin, fetch: forwarding, issuer })
+  const result = await verifier.verify(
+    new Request(`${origin}/report`, {
+      headers: { [Attestation.Constants.header]: poll.attestation },
+    }),
+  )
+  expect(result.status).toBe('valid')
+  expect(fake.calls).toEqual([
+    World.Constants.devicePath,
+    World.Constants.tokenPath,
+    Attestation.Constants.jwksPath,
+  ])
+  expect(unpaid).toEqual([true, true, true])
+})

@@ -558,3 +558,23 @@ test('self-hosted: the app runs the issuer and the client gets approval through 
   expect(response.status).toBe(200)
   expect(shown).toEqual(['ABCD-EFGH'])
 }, 10_000)
+
+test('sends every World IdP request without payment, even through a forwarding fetch', async () => {
+  const world = await createWorld()
+  const skipPayment = Symbol.for('mppx.fetch.skipPayment')
+  const unpaid: boolean[] = []
+  // Identity.Client.wrapFetch returns a forwarding closure like this one, which unwrapFetch can't
+  // see through, so only the init's payment opt-out keeps a 402 from being paid.
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    unpaid.push(
+      (init as (RequestInit & { [skipPayment]?: boolean }) | undefined)?.[skipPayment] === true,
+    )
+    return world.fetch(input, init)
+  }
+  const issuer = await createIssuer({ fetch })
+  const device = await start(issuer)
+  expect((await poll(issuer, device.id)).status).toBe(200)
+  // Discovery, device authorization, token and JWKS.
+  expect(unpaid.length).toBeGreaterThanOrEqual(4)
+  expect(unpaid.every(Boolean)).toBe(true)
+})

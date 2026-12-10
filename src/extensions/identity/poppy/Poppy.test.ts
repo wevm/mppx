@@ -56,7 +56,7 @@ async function setup(
   const prove = (request: Request) => prover.prove(request, { created: 0, nonce: 'n' })
   const verifier = (config: Partial<Poppy.Server.verifier.Config> = {}) =>
     Poppy.Server.verifier({ audience, clients: [clientId], fetch, ...config })
-  return { documents, fetches, operatorJwk, prove, verifier }
+  return { documents, fetch, fetches, operatorJwk, prove, verifier }
 }
 
 describe('Poppy', () => {
@@ -315,4 +315,21 @@ describe('Poppy', () => {
     const { verifier } = await setup()
     expect(verifier().headers).toEqual({ request: ['Poppy-Session'] })
   })
+})
+
+test('Poppy fetches client metadata and keys without payment, even through a forwarding fetch', async () => {
+  const { fetch: inner, prove, verifier } = await setup()
+  const skipPayment = Symbol.for('mppx.fetch.skipPayment')
+  const unpaid: boolean[] = []
+  // Identity.Client.wrapFetch returns a forwarding closure like this one, which unwrapFetch can't
+  // see through, so only the init's payment opt-out keeps a 402 from being paid.
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    unpaid.push(
+      (init as (RequestInit & { [skipPayment]?: boolean }) | undefined)?.[skipPayment] === true,
+    )
+    return inner(input, init)
+  }
+  const result = await verifier({ fetch }).verify(await prove(new Request(url, { method: 'POST' })))
+  expect(result.status).toBe('valid')
+  expect(unpaid).toEqual([true, true])
 })

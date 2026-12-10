@@ -1,6 +1,6 @@
 import { Base64 } from 'ox'
 
-import { unwrapFetch } from '../../../../client/internal/Fetch.js'
+import { unwrapFetch, withoutPayment } from '../../../../client/internal/Fetch.js'
 import { isIssuer } from '../../attestation/Token.js'
 import { Constants } from '../Constants.js'
 
@@ -78,11 +78,14 @@ export function create(config: Config) {
   }
 
   function get(url: string) {
-    return fetch(url, {
-      headers: { accept: 'application/json' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(Constants.requestTimeout),
-    })
+    return fetch(
+      url,
+      withoutPayment({
+        headers: { accept: 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(Constants.requestTimeout),
+      }),
+    )
   }
 
   function post(url: string, fields: Record<string, string>) {
@@ -98,13 +101,16 @@ export function create(config: Config) {
       headers.authorization = `Basic ${Base64.fromString(
         `${formEncode(clientId)}:${formEncode(clientSecret)}`,
       )}`
-    return fetch(url, {
-      body,
-      headers,
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(Constants.requestTimeout),
-    })
+    return fetch(
+      url,
+      withoutPayment({
+        body,
+        headers,
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(Constants.requestTimeout),
+      }),
+    )
   }
 
   return {
@@ -233,11 +239,14 @@ function jwks(fetch: typeof globalThis.fetch) {
   function load(url: string): Promise<Set> {
     const fetchedAt = Date.now()
     const keys = (async () => {
-      const response = await fetch(url, {
-        headers: { accept: 'application/json' },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(Constants.requestTimeout),
-      })
+      const response = await fetch(
+        url,
+        withoutPayment({
+          headers: { accept: 'application/json' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(Constants.requestTimeout),
+        }),
+      )
       if (!response.ok) throw new Error(`World IdP JWKS answered ${response.status}.`)
       const body = await json(response)
       if (!Array.isArray(body.keys)) throw new Error('World IdP JWKS has no keys.')
