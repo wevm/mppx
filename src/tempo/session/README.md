@@ -271,12 +271,12 @@ so spend is collected without waiting for a close.
 With a fee payer, `sponsorshipLimit` limits the transactions it sponsors to ten
 per payer per UTC day (`perDay`), counted in the session's `store` unless
 `sponsorshipLimit.store` names another. Opens, top-ups and closes that capture
-nothing share one count across all of a payer's channels, so closing a channel
-and opening another does not reset it. `sponsorshipLimit: false` turns it off.
-The payer is the verified signer of the transaction, never the credential's
-`source`. Over the limit, an open or top-up is broadcast as signed, paying its
-own fees, and a zero-capture close is rejected, so the payer closes the channel
-on chain.
+nothing beyond what is already settled share one count across all of a payer's
+channels, so closing a channel and opening another does not reset it.
+`sponsorshipLimit: false` turns it off. The payer is the verified signer of the
+transaction, never the credential's `source`. Over the limit, an open or top-up
+is broadcast as signed, paying its own fees, and such a close is rejected, so the
+payer closes the channel on chain.
 
 ## Recovery lifecycle
 

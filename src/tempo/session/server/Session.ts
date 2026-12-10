@@ -857,7 +857,7 @@ export namespace session {
     /**
      * Limits the transactions a fee payer sponsors for each payer to `perDay` per UTC day (default
      * 10), counted in `store` (default: the session's `store`). On whenever fee sponsorship is
-     * enabled; `false` turns it off. Opens, top-ups and closes that capture nothing share one count
+     * enabled; `false` turns it off. Opens, top-ups and closes that capture nothing new share one count
      * across all of a payer's channels, so closing a channel and opening another does not reset it.
      *
      * The payer is the verified signer of the transaction, never the credential's client-supplied

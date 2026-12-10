@@ -469,7 +469,7 @@ export type BroadcastCredentialPayloadParameters = {
   lastOnChainVerified: Map<Hex, number>
   /** Minimum allowed voucher delta in raw units. */
   minVoucherDelta: bigint
-  /** Daily limit a sponsored close that captures nothing counts against. See `session.Parameters.sponsorshipLimit`. */
+  /** Daily limit a sponsored close that captures nothing new counts against. See `session.Parameters.sponsorshipLimit`. */
   sponsorshipLimit?: SponsorshipLimit.Resolved | undefined
   /** Callback invoked after an on-chain settlement or close transaction is confirmed. */
   onSessionSettlement?: OnSessionSettlement | undefined
@@ -1497,38 +1497,57 @@ async function handleCloseCredential(
   let captureAmount = uint96(channel.spent > state.settled ? channel.spent : state.settled)
   if (captureAmount > state.deposit)
     throw new AmountExceedsDepositError({ reason: 'close capture amount exceeds on-chain deposit' })
-  // A sponsored close that captures nothing pays fees for no revenue, so it counts against the
-  // payer's daily sponsored transactions. Over the limit the payer closes the channel on chain.
-  if (
-    parameters.feePayer &&
-    parameters.sponsorshipLimit &&
-    captureAmount === 0n &&
-    !(await SponsorshipLimit.reserve(parameters.sponsorshipLimit.store, {
+  // A sponsored close that settles nothing beyond what is already settled on chain pays fees for no
+  // revenue, so it counts against the payer's daily sponsored transactions. Over the limit the payer
+  // closes the channel on chain. The slot is given back if the close provably does not land.
+  const sponsorshipLimit = parameters.sponsorshipLimit
+  const sponsorshipDate = new Date()
+  let sponsorshipReserved = false
+  if (parameters.feePayer && sponsorshipLimit && captureAmount <= state.settled) {
+    if (
+      !(await SponsorshipLimit.reserve(sponsorshipLimit.store, {
+        chainId,
+        payer: channel.payer,
+        perDay: sponsorshipLimit.perDay,
+        now: sponsorshipDate,
+      }))
+    )
+      throw new VerificationFailedError({
+        reason: 'daily sponsored transaction limit reached; close the channel on chain',
+      })
+    sponsorshipReserved = true
+  }
+  const releaseSponsorship = async () => {
+    if (!sponsorshipReserved || !sponsorshipLimit) return
+    sponsorshipReserved = false
+    await SponsorshipLimit.release(sponsorshipLimit.store, {
       chainId,
       payer: channel.payer,
-      perDay: parameters.sponsorshipLimit.perDay,
-    }))
-  )
-    throw new VerificationFailedError({
-      reason: 'daily sponsored transaction limit reached; close the channel on chain',
+      now: sponsorshipDate,
     })
+  }
   const now = Math.floor(Date.now() / 1000) || 1
   const pendingCloseStartedAt = BigInt(now)
   let pendingCloseMarked = false
-  await store.updateChannel(channelId, (current) => {
-    const next = ChannelStore.markPendingClose({
-      closeRequestedAt: pendingCloseStartedAt,
-      cumulativeAmount,
-      current: ChannelStore.reconcileExpiredPendingClose({ current, now, state }),
-      onChainDeposit: state.deposit,
-      onChainSettled: state.settled,
+  try {
+    await store.updateChannel(channelId, (current) => {
+      const next = ChannelStore.markPendingClose({
+        closeRequestedAt: pendingCloseStartedAt,
+        cumulativeAmount,
+        current: ChannelStore.reconcileExpiredPendingClose({ current, now, state }),
+        onChainDeposit: state.deposit,
+        onChainSettled: state.settled,
+      })
+      if (next.state) {
+        captureAmount = next.captureAmount
+        pendingCloseMarked = true
+      }
+      return next.state
     })
-    if (next.state) {
-      captureAmount = next.captureAmount
-      pendingCloseMarked = true
-    }
-    return next.state
-  })
+  } catch (error) {
+    await releaseSponsorship()
+    throw error
+  }
   const account = parameters.account ?? getClientAccount(client)
   // Pin the close transaction's expiry to the marker so an expired marker proves it can no longer land.
   const validBefore = now + ChannelStore.pendingCloseValiditySeconds
@@ -1579,6 +1598,7 @@ async function handleCloseCredential(
           : current,
       )
     }
+    if (closeFailed) await releaseSponsorship()
     throw error
   }
   const closed = readChannelClosedReceiptFields(

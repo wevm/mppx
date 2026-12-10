@@ -261,6 +261,25 @@ describe('SponsorshipLimit.reserve', () => {
     ).resolves.toBe(true)
   })
 
+  test('gives back a slot only on the day it was reserved', async () => {
+    const store = Store.memory()
+    const now = new Date('2026-10-20T12:00:00.000Z')
+    for (let i = 0; i < 10; i++)
+      await SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now })
+    await SponsorshipLimit.release(store, {
+      chainId: 4217,
+      payer: victim,
+      now: new Date('2026-10-19T12:00:00.000Z'),
+    })
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(false)
+    await SponsorshipLimit.release(store, { chainId: 4217, payer: victim, now })
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(true)
+  })
+
   test('counts chains and payers separately', async () => {
     const store = Store.memory()
     const now = new Date('2026-10-20T12:00:00.000Z')

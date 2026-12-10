@@ -6267,17 +6267,26 @@ describe('sponsorship limit', () => {
 
   async function setupClose(
     options: {
+      channel?: Partial<ChannelStore.State> | undefined
       feePayer?: boolean | undefined
       parameters?: Partial<session.Parameters> | undefined
+      settled?: bigint | undefined
       spent?: bigint | undefined
       used?: number | undefined
     } = {},
   ) {
-    const { feePayer = true, parameters = {}, spent = 0n, used = 0 } = options
+    const {
+      channel = {},
+      feePayer = true,
+      parameters = {},
+      settled = 0n,
+      spent = 0n,
+      used = 0,
+    } = options
     const rawStore = Store.memory()
     const store = channelStore(rawStore)
     const openPayload = await createOpenPayload()
-    await persistPrecompileChannel(store, openPayload, { payee: payer.address, spent })
+    await persistPrecompileChannel(store, openPayload, { payee: payer.address, spent, ...channel })
     await useSponsorship(rawStore, openPayload.descriptor.payer, used)
     const rpcCalls: RpcCall[] = []
     const method = session({
@@ -6293,7 +6302,7 @@ describe('sponsorship limit', () => {
       getClient: () =>
         createServerClient(rpcCalls, payer, openPayload.channelId, {
           receipt: transactionReceipt([closedLog(openPayload.channelId, spent, 1_000n - spent)]),
-          state: { settled: 0n, deposit: 1_000n, closeRequestedAt: 0 },
+          state: { settled, deposit: 1_000n, closeRequestedAt: 0 },
         }),
       ...parameters,
     })
@@ -6335,6 +6344,30 @@ describe('sponsorship limit', () => {
     await expect(
       SponsorshipLimit.reserve(rawStore, { chainId, payer: channelPayer }),
     ).resolves.toBe(false)
+  })
+
+  test('counts a sponsored close that settles nothing beyond what is settled on chain', async () => {
+    const { close, sent } = await setupClose({ settled: 100n, spent: 100n, used: 10 })
+    await expect(close()).rejects.toThrow(/daily sponsored transaction limit reached/)
+    expect(sent()).toBe(false)
+  })
+
+  test('gives back the slot of a zero-capture close refused before broadcast', async () => {
+    const markedAt = BigInt(Math.floor(Date.now() / 1000))
+    const {
+      close,
+      payer: channelPayer,
+      rawStore,
+      sent,
+    } = await setupClose({
+      channel: { closeRequestedAt: markedAt, pendingCloseAt: markedAt },
+      used: 9,
+    })
+    await expect(close()).rejects.toThrow(/pending close request/)
+    expect(sent()).toBe(false)
+    await expect(
+      SponsorshipLimit.reserve(rawStore, { chainId, payer: channelPayer }),
+    ).resolves.toBe(true)
   })
 
   test('does not count a close that captures funds', async () => {

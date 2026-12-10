@@ -7,17 +7,17 @@ import type { SessionCredentialPayload } from '../precompile/Protocol.js'
 
 /**
  * Sponsored transactions each verified payer may make per UTC day, across all of its channels:
- * opens, top-ups, and closes that capture nothing.
+ * opens, top-ups, and closes that capture nothing new new.
  */
 export const defaultPerDay = 10
 
-/** Limits on fee-payer-sponsored channel opens, top-ups and zero-capture closes. */
+/** Limits on fee-payer-sponsored channel opens, top-ups and closes that capture nothing new. */
 export type Parameters = {
   /** Atomic store holding one usage record per payer and chain. @default the session's `store` */
   store?: Store.AtomicStore | undefined
   /**
    * Sponsored transactions per payer per UTC day, across all of its channels: opens, top-ups, and
-   * closes that capture nothing. `0` sponsors none. @default 10
+   * closes that capture nothing new new. `0` sponsors none. @default 10
    */
   perDay?: number | undefined
 }
@@ -161,7 +161,7 @@ function lower(address: Address.Address | null): Address.Address | null {
 
 /**
  * Records one sponsored transaction for `payer` on the current UTC day. Opens, top-ups and
- * zero-capture closes share one count per payer and chain, so closing a channel and opening another
+ * closes that capture nothing new share one count per payer and chain, so closing a channel and opening another
  * does not reset it. Returns false, recording nothing, once the payer has used `perDay`.
  */
 export async function reserve(
@@ -181,6 +181,27 @@ export async function reserve(
       current?.day === day ? (current.count ?? (current.open ?? 0) + (current.topUp ?? 0)) : 0
     if (used >= perDay) return { op: 'noop', result: false }
     return { op: 'set', value: { day, count: used + 1 }, result: true }
+  })
+}
+
+/** Gives back one transaction {@link reserve} recorded on the same UTC day, when it provably did not land. */
+export async function release(
+  store: Store.AtomicStore,
+  parameters: {
+    chainId: number
+    payer: string
+    now?: Date | undefined
+  },
+): Promise<void> {
+  const { chainId, payer } = parameters
+  const day = (parameters.now ?? new Date()).toISOString().slice(0, 10)
+  const key = `mppx:session:sponsorship:${chainId}:${payer.toLowerCase()}` as const
+  await (store as Store.AtomicStore<ItemMap>).update(key, (current) => {
+    // Only the day the slot was reserved on: a newer day's record holds other requests.
+    if (current?.day !== day) return { op: 'noop', result: undefined }
+    const used = current.count ?? (current.open ?? 0) + (current.topUp ?? 0)
+    if (used <= 0) return { op: 'noop', result: undefined }
+    return { op: 'set', value: { day, count: used - 1 }, result: undefined }
   })
 }
 
