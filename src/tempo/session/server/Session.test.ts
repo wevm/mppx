@@ -23,6 +23,7 @@ import {
   RpcRequestError,
   toFunctionSelector,
   zeroAddress,
+  zeroHash,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Account as TempoAccount, Transaction } from 'viem/tempo'
@@ -1116,6 +1117,119 @@ describe('precompile server session unit guardrails', () => {
     })
 
     expect((await store.getChannel(openPayload.channelId))?.closeRequestedAt).toBe(0n)
+    expect(rpcCalls.map(({ method }) => method)).toEqual(['eth_call'])
+  })
+
+  test.each([
+    { commitment: zeroHash, accepted: true },
+    { commitment: `0x${'11'.repeat(32)}` as Hex, accepted: false },
+    { commitment: undefined, accepted: false },
+  ] as const)(
+    'accepts a distinct payer close authorization only while its root key is active (%o)',
+    async ({ commitment, accepted }) => {
+      const rawStore = Store.memory()
+      const store = channelStore(rawStore)
+      const openPayload = await createOpenPayload({ authorizedSigner: wrongPayer.address })
+      await persistPrecompileChannel(store, openPayload, { payee: payer.address })
+      const authorization = { channelId: openPayload.channelId, cumulativeAmount: 100n }
+      const signature = await Voucher.signVoucher(
+        createSigningClient(wrongPayer),
+        wrongPayer,
+        authorization,
+        tip20ChannelEscrow,
+        chainId,
+      )
+      const closeSignature = await Voucher.signCloseAuthorization(
+        createSigningClient(),
+        payer,
+        authorization,
+        tip20ChannelEscrow,
+        chainId,
+      )
+      const commitmentSelector = toFunctionSelector('getConfigCommitment(address)')
+      const commitmentReads: Hex[] = []
+      const inner = createServerClient()
+      const client = createClient({
+        account: payer,
+        chain: testChain,
+        transport: custom(
+          {
+            async request(args) {
+              const call = (args.params as [{ data?: Hex }] | undefined)?.[0]
+              if (args.method === 'eth_call' && call?.data?.startsWith(commitmentSelector)) {
+                commitmentReads.push(call.data)
+                if (!commitment) throw new Error('rpc unavailable')
+                return encodeAbiParameters([{ type: 'bytes32' }], [commitment])
+              }
+              return inner.request(args as never)
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const method = session({
+        amount: '1',
+        chainId,
+        currency: token,
+        decimals: 0,
+        recipient: payee,
+        store: rawStore,
+        unitType: 'request',
+        getClient: () => client,
+      })
+      const validation = method.validate!({
+        credential: voucherCredential(
+          {
+            action: 'close',
+            channelId: openPayload.channelId,
+            closeSignature,
+            cumulativeAmount: '100',
+            descriptor: openPayload.descriptor,
+            signature,
+          },
+          openPayload.channelId,
+        ),
+        request: verifyRequest(openPayload.channelId),
+      })
+
+      if (accepted)
+        await expect(validation).resolves.toMatchObject({ details: { action: 'close' } })
+      else if (commitment)
+        await expect(validation).rejects.toThrow(/invalid close authorization signature/)
+      // A failed read surfaces its own error instead of an invalid-signature rejection.
+      else await expect(validation).rejects.toThrow(/rpc unavailable/)
+      expect(commitmentReads).toHaveLength(1)
+    },
+  )
+
+  test('accepts a voucher signer close authorization without reading the payer config', async () => {
+    const rawStore = Store.memory()
+    const store = channelStore(rawStore)
+    const openPayload = await createOpenPayload({ authorizedSigner: wrongPayer.address })
+    await persistPrecompileChannel(store, openPayload, { payee: payer.address })
+    const payload = await ClientOps.createClosePayload(
+      createSigningClient(wrongPayer),
+      wrongPayer,
+      openPayload.descriptor,
+      Types.uint96(100n),
+      chainId,
+    )
+    const rpcCalls: RpcCall[] = []
+    const method = session({
+      amount: '1',
+      chainId,
+      currency: token,
+      decimals: 0,
+      recipient: payee,
+      store: rawStore,
+      unitType: 'request',
+      getClient: () => createServerClient(rpcCalls),
+    })
+
+    await method.validate!({
+      credential: voucherCredential(payload, openPayload.channelId),
+      request: verifyRequest(openPayload.channelId),
+    })
     expect(rpcCalls.map(({ method }) => method)).toEqual(['eth_call'])
   })
 

@@ -407,7 +407,8 @@ describe('SessionCredentialGuards', () => {
         await expect(
           broadcastCredentialPayload(managementParameters(store, closePayload, sourceAddress)),
         ).rejects.toThrow('invalid close authorization signature')
-        expect(verifyCloseAuthorization).toHaveBeenCalledOnce()
+        // Checked against the authorized signer, then the payer's root key.
+        expect(verifyCloseAuthorization).toHaveBeenCalled()
       },
     )
   })
