@@ -104,11 +104,12 @@ describe('route matching', () => {
       ['https://upstream.example', 'other?x=1#y', '/news/articles/other?x=1#y'],
       ['https://upstream.example', 'https://upstream.example/a', '/news/a'],
       ['https://upstream.example', '//upstream.example/a', '/news/a'],
-      ['https://upstream.example', 'https://elsewhere.example/a', null],
-      ['https://upstream.example', '//elsewhere.example/a', null],
-      ['https://upstream.example', 'http://upstream.example/a', null],
+      ['https://upstream.example', 'https://elsewhere.example/a', 'https://elsewhere.example/a'],
+      ['https://upstream.example', '//elsewhere.example/a', '//elsewhere.example/a'],
+      ['https://upstream.example', 'http://upstream.example/a', 'http://upstream.example/a'],
       ['https://upstream.example/v1', '/v1/next', '/api/news/next'],
-      ['https://upstream.example/v1', '/v1', '/api/news/'],
+      ['https://upstream.example/v1', '/v1', '/api/news'],
+      ['https://upstream.example/v1', '/v1/', '/api/news/'],
       ['https://upstream.example/v1', '/other/capture', null],
       ['https://upstream.example/v1', '/v10/capture', null],
       ['https://upstream.example/v1', '/v1/forms/submit/', '/api/news/forms/submit/'],
@@ -137,5 +138,51 @@ describe('route matching', () => {
       expect(res.headers.get('location'), location).toBe(expected)
       expect(await res.text()).toBe('moved')
     }
+  })
+
+  test('behavior: follows an upstream redirect to its base path with a slash from the mount root', async () => {
+    const fetch = vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) =>
+      new URL(String(input)).pathname === '/v1'
+        ? new Response(null, { headers: { Location: '/v1/' }, status: 301 })
+        : new Response('home'),
+    )
+    const proxy = Proxy.create({
+      fetch,
+      services: [
+        Service.from('news', { baseUrl: 'https://upstream.example/v1', routes: { 'GET /': true } }),
+      ],
+    })
+
+    const redirect = await proxy.fetch(new Request('https://proxy.example/news'))
+    expect(redirect.status).toBe(301)
+    expect(redirect.headers.get('location')).toBe('/news/')
+    expect(String(fetch.mock.calls[0]![0])).toBe('https://upstream.example/v1')
+
+    const home = await proxy.fetch(new Request('https://proxy.example/news/'))
+    expect(home.status).toBe(200)
+    expect(await home.text()).toBe('home')
+    expect(String(fetch.mock.calls[1]![0])).toBe('https://upstream.example/v1/')
+  })
+
+  test('behavior: matches a route key written with percent escapes', async () => {
+    const fetch = vi.fn(async () => new Response('ok'))
+    const proxy = Proxy.create({
+      fetch,
+      services: [
+        Service.from('news', {
+          baseUrl: 'https://upstream.example',
+          routes: { 'GET /items/%40private': paid, 'GET /items/:name': true },
+        }),
+      ],
+    })
+
+    for (const path of ['/news/items/%40private', '/news/items/@private']) {
+      const res = await proxy.fetch(new Request(`https://proxy.example${path}`))
+      expect(res.status, path).toBe(402)
+    }
+    expect(fetch).not.toHaveBeenCalled()
+
+    const free = await proxy.fetch(new Request('https://proxy.example/news/items/public'))
+    expect(free.status).toBe(200)
   })
 })

@@ -102,7 +102,35 @@ describe('decode', () => {
   })
 })
 
+describe('decodePattern', () => {
+  test('behavior: percent-decodes the escapes in literal text', () => {
+    expect(Route.decodePattern('/items/%40private')).toBe('/items/@private')
+    expect(Route.decodePattern('/items/%e2%82%ac/:id')).toBe('/items/€/:id')
+    expect(Route.decodePattern('/items/%2540')).toBe('/items/%40')
+    expect(Route.decodePattern('/v1/models')).toBe('/v1/models')
+  })
+
+  test('behavior: escapes decoded pattern syntax', () => {
+    expect(Route.decodePattern('/items/%3Aid')).toBe('/items/\\:id')
+    expect(Route.decodePattern('/items/%2A')).toBe('/items/\\*')
+  })
+
+  test('behavior: keeps regexp groups, escaped characters and unreadable escapes as written', () => {
+    expect(Route.decodePattern('/items/(%40.*)')).toBe('/items/(%40.*)')
+    expect(Route.decodePattern('/items/\\%40')).toBe('/items/\\%40')
+    expect(Route.decodePattern('/items/a%2Fb')).toBe('/items/a%2Fb')
+    expect(Route.decodePattern('/items/%E0%A4%A')).toBe('/items/%E0%A4%A')
+  })
+})
+
 describe('match', () => {
+  test('behavior: matches a decoded path against a key written with escapes', () => {
+    const routes = { 'GET /items/%40private': 'private', 'GET /items/%3Aid': 'literal' }
+    expect(Route.match(routes, 'GET', '/items/@private')?.value).toBe('private')
+    expect(Route.match(routes, 'GET', '/items/:id')?.value).toBe('literal')
+    expect(Route.match(routes, 'GET', '/items/1')).toBeNull()
+  })
+
   test('behavior: matches exact method and path', () => {
     const routes = { 'POST /v1/chat/completions': 'chat' }
     const result = Route.match(routes, 'POST', '/v1/chat/completions')

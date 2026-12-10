@@ -53,6 +53,42 @@ export function decode(path: string): string | null {
   return segments.join('/')
 }
 
+/**
+ * Percent-decodes the escapes in a route pattern's literal text, as `decode` reads a request
+ * path, so the key `GET /items/%40private` still matches the request path `/items/%40private`.
+ * A decoded character that `URLPattern` reads as syntax is escaped. Text in a regexp group,
+ * and an escape that is malformed or decodes to `/`, stay as written.
+ */
+export function decodePattern(pattern: string): string {
+  if (!pattern.includes('%')) return pattern
+  let decoded = ''
+  let group = 0
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!
+    if (char === '\\') {
+      decoded += pattern.slice(i, i + 2)
+      i++
+      continue
+    }
+    if (char === '%' && group === 0) {
+      const escapes = /^(?:%[0-9a-f]{2})+/i.exec(pattern.slice(i))?.[0]
+      let text: string | undefined
+      try {
+        if (escapes) text = decodeURIComponent(escapes)
+      } catch {}
+      if (escapes && text !== undefined && !text.includes('/')) {
+        decoded += text.replace(/[\\:*(){}?+]/g, '\\$&')
+        i += escapes.length - 1
+        continue
+      }
+    }
+    if (char === '(') group++
+    else if (char === ')' && group > 0) group--
+    decoded += char
+  }
+  return decoded
+}
+
 /** Finds the first route matching both the HTTP method and path (via `URLPattern`). */
 export function match(
   routes: Record<string, unknown>,
@@ -62,7 +98,7 @@ export function match(
   for (const [key, value] of Object.entries(routes)) {
     const { method: routeMethod, pattern } = parseRouteKey(key)
     if (routeMethod && routeMethod !== method.toUpperCase()) continue
-    const urlPattern = new URLPattern({ pathname: pattern })
+    const urlPattern = new URLPattern({ pathname: decodePattern(pattern) })
     if (urlPattern.test({ pathname: path })) return { key, value }
   }
   return null
@@ -78,7 +114,7 @@ export function matchPath(
   for (const [key, value] of Object.entries(routes)) {
     if (filter && !filter(value)) continue
     const { pattern } = parseRouteKey(key)
-    const urlPattern = new URLPattern({ pathname: pattern })
+    const urlPattern = new URLPattern({ pathname: decodePattern(pattern) })
     if (!urlPattern.test({ pathname: path })) continue
     if (match) return null
     match = { key, value }

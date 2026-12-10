@@ -21,7 +21,11 @@ import * as Service from './Service.js'
 export type ReplayOptions = Replay.Options
 
 /** Sends a request to one service's upstream origin. */
-type Proxy_ = (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>
+type Proxy_ = (
+  input: URL | RequestInfo,
+  init?: RequestInit,
+  options?: { mountRootSlash?: boolean | undefined },
+) => Promise<Response>
 
 /** A paid API proxy that gates upstream services behind the mppx 402 protocol. */
 export type Proxy = {
@@ -459,7 +463,13 @@ async function rewrite(options: proxyUpstreamAttempt.Options): Promise<Request> 
 
 /** Sends a rewritten request upstream and strips the response's headers. */
 async function send(options: proxyUpstreamAttempt.Options, request: Request): Promise<Response> {
-  return Headers.scrubResponse(await options.proxy(request), options.strip)
+  const { ctx } = options
+  // The service's mount root with and without its trailing slash are distinct upstream paths.
+  const mountRootSlash = ctx.upstreamPath === '/' && new URL(ctx.request.url).pathname.endsWith('/')
+  return Headers.scrubResponse(
+    await options.proxy(request, undefined, { mountRootSlash }),
+    options.strip,
+  )
 }
 
 /** Proxies one request without retaining a replay copy of its body. */
@@ -721,18 +731,21 @@ function matchesPaymentBinding(endpoint: unknown, binding: PaymentBinding | null
 function createFetchProxy(
   target: string | URL,
   options?: { fetch?: typeof globalThis.fetch; mountPath?: string | undefined },
-): (input: URL | RequestInfo, init?: RequestInit) => Promise<Response> {
+): Proxy_ {
   const localFetch = options?.fetch ?? globalThis.fetch
   const targetUrl = normalizeBaseUrl(target)
   const mountPath = options?.mountPath ?? ''
 
-  return async (input, init) => {
+  return async (input, init, forward) => {
     const request = new globalThis.Request(input, init)
     const url = new URL(request.url)
     const proxyUrl = new URL(url.search, targetUrl)
     if (url.pathname !== '/')
       proxyUrl.pathname =
         proxyUrl.pathname === '/' ? url.pathname : proxyUrl.pathname + url.pathname
+    // So an upstream redirect from its base path to the same path with a slash, mapped onto
+    // the mount root with a slash, reaches that path instead of redirecting again.
+    else if (forward?.mountRootSlash && proxyUrl.pathname !== '/') proxyUrl.pathname += '/'
 
     const proxyInit: RequestInit & { duplex?: 'half' } = {
       method: request.method,
@@ -754,9 +767,8 @@ function createFetchProxy(
 /**
  * Maps an upstream `Location` onto the proxy. A relative or same-origin
  * `Location` would otherwise resolve against the proxy's origin and send the
- * client (and, for a 307 or 308, its body) to another mounted service. Any other
- * `Location` is dropped: a client that follows it would send the identity headers
- * the proxy keeps from upstreams to an origin the service chose.
+ * client (and, for a 307 or 308, its body) to another mounted service. A `Location`
+ * on another origin, such as a CDN or presigned URL, is returned as sent.
  */
 function rewriteLocation(
   response: Response,
@@ -771,17 +783,17 @@ function rewriteLocation(
   try {
     resolved = new URL(location, requestUrl)
   } catch {}
+  if (!resolved || resolved.origin !== targetUrl.origin) return response
   const base = targetUrl.pathname === '/' ? '' : targetUrl.pathname
   const headers = new globalThis.Headers(response.headers)
+  // The base path itself maps to the mount root without a trailing slash.
   const path =
-    resolved &&
-    resolved.origin === targetUrl.origin &&
-    (resolved.pathname === base || resolved.pathname.startsWith(`${base}/`))
-      ? resolved.pathname.slice(base.length) || '/'
+    resolved.pathname === base || resolved.pathname.startsWith(`${base}/`)
+      ? resolved.pathname.slice(base.length)
       : undefined
-  // Another origin, a path outside the service's base URL, or a path with an empty segment
-  // the proxy would drop before forwarding it, has no address on the proxy.
-  if (resolved && path !== undefined && !path.includes('//'))
+  // A path outside the service's base URL, or one with an empty segment the proxy would drop
+  // before forwarding it, has no address on the proxy.
+  if (path !== undefined && !path.includes('//'))
     headers.set('location', `${mountPath}${path}${resolved.search}${resolved.hash}`)
   else headers.delete('location')
 
