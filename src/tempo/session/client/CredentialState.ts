@@ -532,7 +532,8 @@ export async function resolveReusableChannel(
 
 /**
  * Returns the deposit to plan a voucher or top-up against: the local deposit, raised to a higher
- * deposit the server reports only as far as the channel's on-chain state confirms it.
+ * deposit the server reports only as far as the channel's on-chain state confirms it. The chain is
+ * read only when the local deposit cannot fund `required`.
  */
 export async function resolveConfirmedDeposit(parameters: {
   /** Local channel entry. */
@@ -543,9 +544,17 @@ export async function resolveConfirmedDeposit(parameters: {
   readChannelState?: ReadReusableChannelState | undefined
   /** Deposit the server reports. */
   reported: bigint
+  /** Cumulative amount the next voucher needs funded. */
+  required: bigint
 }): Promise<bigint> {
-  const { channel, client, readChannelState = Chain.getChannelState, reported } = parameters
-  if (reported <= channel.deposit) return channel.deposit
+  const {
+    channel,
+    client,
+    readChannelState = Chain.getChannelState,
+    reported,
+    required,
+  } = parameters
+  if (reported <= channel.deposit || required <= channel.deposit) return channel.deposit
   const { deposit } = await readChannelState(client, channel.channelId, channel.escrow)
   return deposit > channel.deposit ? deposit : channel.deposit
 }

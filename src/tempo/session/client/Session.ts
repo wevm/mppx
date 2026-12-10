@@ -485,6 +485,7 @@ export function session(parameters: session.Parameters = {}) {
         channel,
         client: await getClient({ chainId: channel.chainId }),
         reported: deposit,
+        required: requiredCumulative,
       })
       const { maxDeposit, topUpAmount } = resolveAmounts(challenge.request, channel.chainId)
       const additionalDeposit = resolveAutomaticTopUp({
@@ -554,10 +555,10 @@ export function session(parameters: session.Parameters = {}) {
         ? resolved.snapshot
         : undefined
     // Fund only the voucher this request signs: the snapshot's `requiredCumulative` is not signed.
-    // A higher snapshot deposit is confirmed on chain before it is relied on.
+    // A higher snapshot deposit is confirmed on chain only when the local deposit cannot fund it.
     const requiredCumulative = channel.cumulativeAmount + readSessionChallengeAmount(challenge)
+    if (requiredCumulative <= channel.deposit) return
     const deposit = snapshot ? BigInt(snapshot.deposit) : channel.deposit
-    if (requiredCumulative <= channel.deposit && deposit <= channel.deposit) return
     const account = await resolveCredentialAccount(resolved, sessionContext, channel)
     if (!canSignDescriptor(account, channel.descriptor)) return
     await topUpChannelIfNeeded({

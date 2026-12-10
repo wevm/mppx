@@ -842,11 +842,13 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
       const channel =
         runtime.channel?.channelId === parameters.channelId ? runtime.channel : undefined
       if (!channel) return
-      // The reported deposit is the server's view; a higher one is confirmed on chain first.
+      // The reported deposit is the server's view; a higher one is confirmed on chain first, and
+      // only when the local deposit cannot fund the required voucher.
       const deposit = await resolveConfirmedDeposit({
         channel,
         client: await getClient({ chainId: channel.chainId }),
         reported: parameters.deposit,
+        required: parameters.requiredCumulative,
       })
       const additionalDeposit = resolveAutomaticTopUp({
         deposit,

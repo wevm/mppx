@@ -1105,6 +1105,21 @@ describe('resolveConfirmedDeposit', () => {
           throw new Error('unexpected chain read')
         },
         reported: 100n,
+        required: 200n,
+      }),
+    ).resolves.toBe(100n)
+  })
+
+  test('keeps the local deposit without a chain read when it funds the required voucher', async () => {
+    await expect(
+      resolveConfirmedDeposit({
+        channel,
+        client,
+        readChannelState: async () => {
+          throw new Error('rpc unavailable')
+        },
+        reported: 500n,
+        required: 100n,
       }),
     ).resolves.toBe(100n)
   })
@@ -1121,6 +1136,7 @@ describe('resolveConfirmedDeposit', () => {
         client,
         readChannelState: () => readChannelState(100n),
         reported: 500n,
+        required: 200n,
       }),
     ).resolves.toBe(100n)
     await expect(
@@ -1129,6 +1145,7 @@ describe('resolveConfirmedDeposit', () => {
         client,
         readChannelState: () => readChannelState(300n),
         reported: 500n,
+        required: 200n,
       }),
     ).resolves.toBe(300n)
   })

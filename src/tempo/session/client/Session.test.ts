@@ -790,6 +790,68 @@ describe('precompile client session', () => {
     expect(updatedDeposit).toBe(1_000n)
   })
 
+  test('does not read the chain for a higher snapshot deposit when the local deposit suffices', async () => {
+    const channelStore = createChannelStore()
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    await channelStore.set({
+      chainId,
+      channelId,
+      cumulativeAmount: 100n,
+      deposit: 1_000n,
+      descriptor,
+      escrow: tip20ChannelEscrow,
+      opened: true,
+      origin: 'https://example.com',
+    })
+    const failingClient = createClient({
+      account,
+      chain: { id: chainId } as never,
+      transport: custom(
+        {
+          async request() {
+            throw new Error('rpc unavailable')
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+    const method = session({
+      account,
+      channelStore,
+      decimals: 0,
+      getClient: () => failingClient,
+    })
+
+    await expect(
+      MethodChallenge.handle(method, {
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionProtocol: Constants.SessionProtocols.v2,
+            sessionSnapshot: {
+              acceptedCumulative: '100',
+              chainId,
+              channelId,
+              deposit: '2000',
+              descriptor,
+              escrow: tip20ChannelEscrow,
+              requiredCumulative: '200',
+              settled: '0',
+              spent: '100',
+              units: 1,
+            },
+          },
+        }),
+        context: {},
+        fetch: async () => {
+          throw new Error('unexpected top-up')
+        },
+        input: 'https://example.com/resource',
+      }),
+    ).resolves.toBeUndefined()
+  })
+
   test('rechecks persisted uncertainty after loading a stale low-level channel', async () => {
     const backing = createChannelStore()
     const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
