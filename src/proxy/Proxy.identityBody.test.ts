@@ -183,4 +183,41 @@ describe('request bodies without a credential', () => {
       await new Promise((resolve) => server.close(resolve))
     }
   })
+
+  test('behavior: sends the Challenge when a verifier leaves a Node body read pending', async () => {
+    const verifier: Identity.Verifier = {
+      async verify(request) {
+        const reader = request.clone().body!.getReader()
+        await reader.read()
+        // Not awaited: this read waits on a chunk the client sends after the verifier returns.
+        void reader.read().catch(() => {})
+        return { status: 'valid', value: true }
+      },
+    }
+    const { proxy, upstream } = create({ verifier })
+    const server = http.createServer(proxy.listener)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', method: 'POST', path: '/api/paid', port },
+          (res) => {
+            res.resume()
+            resolve(res.statusCode!)
+          },
+        )
+        req.setTimeout(5_000, () => req.destroy(new Error('timed out')))
+        req.on('error', reject)
+        req.write('{"a"')
+        setTimeout(() => req.write(':'), 100)
+        setTimeout(() => req.write('1'), 150)
+        setTimeout(() => req.end('}'), 200)
+      })
+      expect(status).toBe(402)
+      expect(upstream).not.toHaveBeenCalled()
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
 })
