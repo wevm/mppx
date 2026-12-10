@@ -13,6 +13,7 @@ import {
 import { readContract } from 'viem/actions'
 
 import type * as Identity from '../../../../identity/Types.js'
+import * as RequestLine from '../../../../server/internal/requestLine.js'
 import * as Store from '../../../../Store.js'
 import { Constants } from '../Constants.js'
 import * as Agent from '../internal/Agent.js'
@@ -160,14 +161,17 @@ export function create(config: create.Config = {}): Erc8004 {
   }
 
   function getAgent(request: Request) {
-    let result = agents.get(request)
-    if (!result) agents.set(request, (result = lookup(request)))
+    // Keyed by the request a copy was made from, so a proxy's copy of it shares the result.
+    const key = RequestLine.origin(request)
+    let result = agents.get(key)
+    if (!result) agents.set(key, (result = lookup(request)))
     return result
   }
 
   function getSigned(request: Request) {
-    let result = signed.get(request)
-    if (!result) signed.set(request, (result = verifySignature(request)))
+    const key = RequestLine.origin(request)
+    let result = signed.get(key)
+    if (!result) signed.set(key, (result = verifySignature(request)))
     return result
   }
 

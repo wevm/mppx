@@ -8,6 +8,9 @@
  */
 const requestLines = new WeakMap<Request, RequestLine>()
 
+/** The request each copy was made from, so a per-request cache can treat the copies as one. */
+const origins = new WeakMap<Request, Request>()
+
 /** The method and origin-form request target (path and query) as received. */
 export type RequestLine = {
   /** The request method as received. */
@@ -30,12 +33,21 @@ export function attach(request: Request, line: RequestLine): Request {
 
 /**
  * Attaches the request line received for `from` to `to`, a copy of the same request (such as one
- * rebuilt to replay its buffered body), and returns `to`.
+ * rebuilt to replay its buffered body), records `from`'s origin as `to`'s, and returns `to`.
  */
 export function copy(from: Request, to: Request): Request {
   const line = requestLines.get(from)
   if (line) requestLines.set(to, line)
+  origins.set(to, origins.get(from) ?? from)
   return to
+}
+
+/**
+ * Returns the request a copy was made from with `copy`, or the request itself, as the key for a
+ * cache of checks on the same request.
+ */
+export function origin(request: Request): Request {
+  return origins.get(request) ?? request
 }
 
 /** Returns the received method, path and query (with its `?`, or `?` when absent), if attached. */

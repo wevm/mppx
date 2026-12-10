@@ -132,45 +132,59 @@ export async function readBody(request: Request, maxRequestBodySize: number) {
  */
 export function withBodyLimit(request: Request, maxRequestBodySize: number) {
   let exceeded = false
+  if (!request.body) return { exceeded: () => exceeded, request }
   const source = request.body
-  if (!source) return { exceeded: () => exceeded, request }
+  // The copy has the source's stream type: a reader in BYOB mode reads a byte stream's copy as it
+  // could the original, and a default stream's copy is not a byte stream, whose clones copy each
+  // chunk.
+  const bytes = isByteStream(source)
+  // Taken on the first read and held from then on, so nothing else reads the source between
+  // chunks: a server finishing the request, as `Request.toNodeListener` does, leaves the rest for
+  // the copy. Until then the source stays unlocked for its owner to cancel or drain.
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let cancelled = false
   let size = 0
-  // A byte stream, so a reader in BYOB mode can read the copy as it could the original.
-  const body = new ReadableStream(
-    {
-      type: 'bytes',
-      async pull(controller) {
-        // Locks the source only while it reads a chunk, so a server can still read what a
-        // partial reader of the copy left, as `Request.toNodeListener` does before it responds.
-        const reader = source.getReader()
-        let result: ReadableStreamReadResult<Uint8Array>
-        try {
-          result = await reader.read()
-        } catch (error) {
-          return controller.error(error)
-        } finally {
-          reader.releaseLock()
-        }
-        if (result.done) {
-          controller.close()
-          // A pending BYOB read only settles once its request is answered.
-          return controller.byobRequest?.respond(0)
-        }
-        size += result.value.byteLength
-        if (size > maxRequestBodySize) {
-          exceeded = true
-          void source.cancel().catch(() => {})
-          return controller.error(new RangeError('Payload Too Large'))
-        }
-        // Enqueueing transfers the buffer, which the source may share with other chunks.
-        controller.enqueue(result.value.slice())
-      },
-      cancel(reason) {
-        return source.cancel(reason)
-      },
-    },
-    { highWaterMark: 0 },
-  )
+  async function pull(controller: ReadableStreamController<Uint8Array>) {
+    const active = (reader ??= source.getReader())
+    for (;;) {
+      let result: ReadableStreamReadResult<Uint8Array>
+      try {
+        result = await active.read()
+      } catch (error) {
+        if (!cancelled) controller.error(error)
+        return
+      }
+      if (cancelled) return
+      if (result.done) {
+        controller.close()
+        // A pending BYOB read only settles once its request is answered.
+        if ('byobRequest' in controller) controller.byobRequest?.respond(0)
+        return
+      }
+      const chunk = result.value
+      // An empty chunk carries nothing, and a byte stream rejects one.
+      if (chunk.byteLength === 0) continue
+      size += chunk.byteLength
+      if (size > maxRequestBodySize) {
+        exceeded = true
+        void active.cancel().catch(() => {})
+        controller.error(new RangeError('Payload Too Large'))
+        return
+      }
+      // Enqueueing to a byte stream transfers the buffer, which the source may share with other
+      // chunks.
+      controller.enqueue((bytes ? chunk.slice() : chunk) as Uint8Array<ArrayBuffer>)
+      return
+    }
+  }
+  function cancel(reason: unknown) {
+    cancelled = true
+    // Through the reader once taken, which also settles a read still pending on the source.
+    return reader ? reader.cancel(reason) : source.cancel(reason)
+  }
+  const body = bytes
+    ? new ReadableStream({ type: 'bytes', pull, cancel }, { highWaterMark: 0 })
+    : new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 })
   const limited = new globalThis.Request(request.url, {
     body,
     duplex: 'half',
@@ -180,6 +194,16 @@ export function withBodyLimit(request: Request, maxRequestBodySize: number) {
     signal: request.signal,
   } as RequestInit)
   return { exceeded: () => exceeded, request: RequestLine.copy(request, limited) }
+}
+
+/** Returns whether a stream is a byte stream, which a reader in BYOB mode can read. */
+function isByteStream(stream: ReadableStream<Uint8Array>) {
+  try {
+    stream.getReader({ mode: 'byob' }).releaseLock()
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Derives the replay key from the credential and the exact request (origin, path, query, method, body) it paid for. */
