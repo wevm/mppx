@@ -126,6 +126,48 @@ export async function readBody(request: Request, maxRequestBodySize: number) {
   return keep(request.body, maxRequestBodySize)
 }
 
+/**
+ * Returns a copy of the request whose body fails once more than maxRequestBodySize bytes are
+ * read from it, without reading any of it now, and whether a read went past that size.
+ */
+export function withBodyLimit(request: Request, maxRequestBodySize: number) {
+  let exceeded = false
+  const source = request.body
+  if (!source) return { exceeded: () => exceeded, request }
+  // Locks the source only once something reads the copy.
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let size = 0
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        reader ??= source.getReader()
+        const { done, value } = await reader.read()
+        if (done) return controller.close()
+        size += value.byteLength
+        if (size > maxRequestBodySize) {
+          exceeded = true
+          void reader.cancel().catch(() => {})
+          return controller.error(new RangeError('Payload Too Large'))
+        }
+        controller.enqueue(value)
+      },
+      cancel(reason) {
+        return (reader ?? source).cancel(reason)
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  const limited = new globalThis.Request(request.url, {
+    body,
+    duplex: 'half',
+    headers: request.headers,
+    method: request.method,
+    redirect: request.redirect,
+    signal: request.signal,
+  } as RequestInit)
+  return { exceeded: () => exceeded, request: RequestLine.copy(request, limited) }
+}
+
 /** Derives the replay key from the credential and the exact request (origin, path, query, method, body) it paid for. */
 export function key(parameters: {
   authority: string
