@@ -630,6 +630,39 @@ describe('tempo.charge client', () => {
     }
   })
 
+  test('refuses to push a payment whose credential would be too large to send', async () => {
+    vi.resetModules()
+    const sendCallsSync = vi.fn(async () => ({ receipts: [] }))
+    vi.doMock('viem/actions', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('viem/actions')>()),
+      sendCallsSync,
+    }))
+    try {
+      const { charge: chargeWithMockedActions } = await import('./Charge.js')
+      const chainId = 42431
+      const rpcClient = createClient({
+        account: account.address,
+        chain: { ...tempoLocalnet, id: chainId },
+        transport: http('http://127.0.0.1'),
+      })
+      const challenge = {
+        ...createChallenge({ amount: '1', chainId, supportedModes: ['push'] }),
+        description: 'x'.repeat(70 * 1024),
+      }
+
+      await expect(
+        chargeWithMockedActions({
+          account: account.address,
+          getClient: () => rpcClient,
+        }).createCredential({ challenge, context: {} }),
+      ).rejects.toThrow('would be too large to send, so it was not paid.')
+      expect(sendCallsSync).not.toHaveBeenCalled()
+    } finally {
+      vi.doUnmock('viem/actions')
+      vi.resetModules()
+    }
+  })
+
   describe('a challenge whose request sets a memo', () => {
     const memo = `0x${'11'.repeat(32)}` as const
 

@@ -3306,6 +3306,272 @@ describe('Fetch.from: 402 retry path', () => {
     expect(bodies).toEqual(['upload', 'upload'])
   })
 
+  test('does not pay again when its own broadcast credential is too large to read', async () => {
+    const oversized = Credential.serialize({
+      challenge: Challenge.from({
+        description: 'x'.repeat(70 * 1024),
+        id: 'oversized-own-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      }),
+      payload: { hash: `0x${'44'.repeat(32)}`, type: 'hash' },
+    })
+    const createCredential = vi.fn(async () => oversized)
+    const method = MethodResponse.registerBroadcastHash(
+      { ...noopMethod, createCredential },
+      (credential) => Credential.deserialize<{ hash: string }>(credential).payload.hash,
+    )
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      return make402({ id: requests === 1 ? 'first' : 'second' })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const error = await fetch('https://example.com/api').catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({ challenge: { id: 'first' }, credential: oversized })
+    expect(createCredential).toHaveBeenCalledTimes(1)
+    expect(requests).toBe(2)
+  })
+
+  test('pays a new Challenge after a 402 to a credential in another scheme', async () => {
+    let credentials = 0
+    const createCredential = vi.fn(async () =>
+      ++credentials === 1 ? 'eyJ4NDAyVmVyc2lvbiI6Mn0' : 'second-credential',
+    )
+    // Reads only Payment credentials, as a Tempo method does, and throws on anything else.
+    const method = MethodResponse.registerBroadcastHash(
+      { ...noopMethod, createCredential },
+      (credential) => Credential.deserialize<{ hash: string }>(credential).payload.hash,
+    )
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      if (requests < 3) return make402({ id: requests === 1 ? 'first' : 'second' })
+      return new Response('ok')
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const response = await fetch('https://example.com/api')
+
+    expect(response.status).toBe(200)
+    expect(createCredential).toHaveBeenCalledTimes(2)
+    expect(requests).toBe(3)
+  })
+
+  test.each([
+    { label: 'too large', value: `Payment ${'A'.repeat(70 * 1024)}` },
+    { label: 'not decodable', value: 'Payment !!!not-a-credential!!!' },
+  ])(
+    'returns the 402 when a Payment credential the caller attached cannot be read ($label)',
+    async ({ value }) => {
+      const createCredential = vi.fn(async () => 'second-credential')
+      const mockFetch = vi.fn(async () => make402({ id: 'fresh' }))
+      const fetch = Fetch.from({
+        fetch: mockFetch as typeof globalThis.fetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+
+      const response = await fetch('https://example.com/api', {
+        headers: { Authorization: value },
+      })
+
+      expect(response.status).toBe(402)
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test.each([
+    { label: 'Blob', toBody: (text: string) => new Blob([text]) },
+    { label: 'Uint8Array', toBody: (text: string) => new TextEncoder().encode(text) },
+    { label: 'ArrayBuffer', toBody: (text: string) => new TextEncoder().encode(text).buffer },
+  ])(
+    'throws PaymentOutcomeUnknownError when a 402 answers an MCP request whose $label body carries a broadcast credential',
+    async ({ toBody }) => {
+      const attached = {
+        challenge: Challenge.from({
+          id: 'binary-body-push',
+          intent: 'charge',
+          method: 'tempo',
+          realm: 'example.com',
+          request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+        }),
+        payload: { hash: `0x${'55'.repeat(32)}`, type: 'hash' },
+      }
+      const createCredential = vi.fn(async () => 'second-credential')
+      const mockFetch = vi.fn(async () => make402({ id: 'fresh' }))
+      const fetch = Fetch.from({
+        fetch: mockFetch as typeof globalThis.fetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+
+      const error = await fetch('https://example.com/mcp', {
+        method: 'POST',
+        headers: { accept: 'application/json, text/event-stream' },
+        body: toBody(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'paid-tool', _meta: { [Mcp.credentialMetaKey]: attached } },
+          }),
+        ),
+      }).catch((e) => e)
+
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'binary-body-push' },
+        transactionHash: `0x${'55'.repeat(32)}`,
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('pays for a binary FormData upload that accepts JSON and SSE', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    let requests = 0
+    const mockFetch = vi.fn(async () =>
+      ++requests === 1 ? make402({ id: 'upload' }) : new Response('OK'),
+    )
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const body = new FormData()
+    body.append('file', new Blob([new Uint8Array([0xff, 0xfe, 0x00, 0x80])]), 'file.bin')
+
+    const response = await fetch('https://example.com/upload', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream' },
+      body,
+    })
+
+    expect(response.status).toBe(200)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
+  test('returns a 402 that answers an MCP request whose stream body cannot be read', async () => {
+    const createCredential = vi.fn(async () => 'second-credential')
+    const mockFetch = vi.fn(async () => make402({ id: 'fresh' }))
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0","id":1}'))
+        controller.close()
+      },
+    })
+
+    const response = await fetch('https://example.com/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream' },
+      body,
+      duplex: 'half',
+    } as RequestInit)
+
+    expect(response.status).toBe(402)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
+
+  test('reads the MCP credential in a Request body when init sets body to null', async () => {
+    const attached = {
+      challenge: Challenge.from({
+        id: 'request-body-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      }),
+      payload: { hash: `0x${'66'.repeat(32)}`, type: 'hash' },
+    }
+    const createCredential = vi.fn(async () => 'second-credential')
+    const mockFetch = vi.fn(async () => make402({ id: 'fresh' }))
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const request = new Request('https://example.com/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'paid-tool', _meta: { [Mcp.credentialMetaKey]: attached } },
+      }),
+    })
+
+    const error = await fetch(request, { body: null }).catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'request-body-push' },
+      transactionHash: `0x${'66'.repeat(32)}`,
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    {
+      label: 'Request',
+      send: (fetch: typeof globalThis.fetch, init: RequestInit) =>
+        fetch(new Request('https://example.com/mcp', init)),
+    },
+    {
+      label: 'init',
+      send: (fetch: typeof globalThis.fetch, init: RequestInit) =>
+        fetch('https://example.com/mcp', init),
+    },
+  ])('reads the MCP credential in a $label body that is not valid UTF-8', async ({ send }) => {
+    const attached = {
+      challenge: Challenge.from({
+        id: 'invalid-utf8-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      }),
+      payload: { hash: `0x${'77'.repeat(32)}`, type: 'hash' },
+    }
+    const createCredential = vi.fn(async () => 'second-credential')
+    const mockFetch = vi.fn(async () => make402({ id: 'fresh' }))
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const [before, after] = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'paid-tool-INVALID', _meta: { [Mcp.credentialMetaKey]: attached } },
+    }).split('INVALID')
+    const encoder = new TextEncoder()
+    const body = new Uint8Array([...encoder.encode(before), 0xff, ...encoder.encode(after)])
+
+    const error = await send(fetch, {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream' },
+      body,
+    }).catch((e) => e)
+
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({
+      challenge: { id: 'invalid-utf8-push' },
+      transactionHash: `0x${'77'.repeat(32)}`,
+    })
+    expect(createCredential).not.toHaveBeenCalled()
+  })
+
   test('pays when an unrelated Authorization scheme gets a 402', async () => {
     const createCredential = vi.fn(async () => 'credential')
     let requests = 0

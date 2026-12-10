@@ -74,22 +74,30 @@ type PreparedCredential = {
 let originalFetch: typeof globalThis.fetch | undefined
 
 /**
- * Returns the hash of a payment the client broadcast itself for `credential`, read through the
- * selected method or any installed method for the offer the credential pays.
+ * Returns the payment the client broadcast itself for `credential`, read through the selected
+ * method or any installed method for the offer the credential pays. A credential a method can't
+ * read may carry one, so it counts as broadcast, with an unknown hash.
  */
-function getBroadcastHash(
+function getBroadcastPayment(
   methods: readonly Method.AnyClient[],
   selected: Method.AnyClient,
   credential: string,
   paid: Challenge.Challenge,
-): string | undefined {
-  const own = MethodResponse.getBroadcastHash(selected, credential)
-  if (own) return own
-  for (const method of methods) {
-    if (method === selected || method.name !== paid.method || method.intent !== paid.intent)
-      continue
-    const hash = MethodResponse.getBroadcastHash(method, credential)
-    if (hash) return hash
+): { transactionHash: string | undefined } | undefined {
+  try {
+    const own = MethodResponse.getBroadcastHash(selected, credential)
+    if (own) return { transactionHash: own }
+    for (const method of methods) {
+      if (method === selected || method.name !== paid.method || method.intent !== paid.intent)
+        continue
+      const hash = MethodResponse.getBroadcastHash(method, credential)
+      if (hash) return { transactionHash: hash }
+    }
+  } catch {
+    // A credential in another scheme, such as an x402 payload a handler sent for the offer,
+    // carries no broadcast these methods read. One in the Payment scheme they can't read may.
+    if (!/^\s*payment\s/i.test(credential)) return undefined
+    return { transactionHash: undefined }
   }
   return undefined
 }
@@ -395,11 +403,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     )
     const initialHeaders = new Headers(initialRequest.headers)
     // Under spending options the body is read before sending (below), so an abort must stop it.
-    const capturedBody = captureRequestBody(
+    const capturedBytes = captureRequestBody(
       input,
       init,
       initialHeaders,
       spender.prepare ? signal : undefined,
+    )
+    const capturedBody = capturedBytes?.then((bytes) =>
+      bytes === undefined ? undefined : exactText(bytes),
     )
     // `McpClient.wrap` pays the tool calls it tags itself, outside this fetch, so this fetch's
     // spending options would not bound them: refuse to send one instead.
@@ -437,10 +448,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       ...fetchInit
     } = (transportRequest ?? {}) as Record<string, unknown>
 
+    // The first request as sent, with a body this fetch doesn't send as text (such as a Blob)
+    // read as text, to find a credential the caller attached to it.
+    // A body that isn't exact UTF-8 is read as a server decoding it leniently would.
+    const capturedRaw = await capturedBytes
+    const inspectedBody =
+      (await readInitBody(init, initialHeaders)) ??
+      (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
+    const initialBody = (inspectedBody === undefined
+      ? transportRequest
+      : withCapturedBody(transportRequest, inspectedBody)) as unknown as RequestInit | undefined
     // Whether the first request already carried a Payment credential the caller attached.
     const initialCredentialSent =
-      hasPaymentCredential(initialHeaders) ||
-      Mcp_protocol.hasCredential(transportRequest as RequestInit | undefined)
+      hasPaymentCredential(initialHeaders) || Mcp_protocol.hasCredential(initialBody)
     // A HEAD response has no body for a replay's invalid-challenge problem, so an x402
     // credential the caller attached counts as sent too: a 402 answering it may be a replay.
     const headCredentialSent =
@@ -448,6 +468,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       (initialCredentialSent ||
         initialHeaders.has(x402_Types.paymentSignatureHeader) ||
         initialHeaders.has(x402_Types.legacyPaymentSignatureHeader))
+    // A credential the caller attached that can't be read, or an MCP request body that can't be
+    // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
+    const initialCredentialUnread =
+      hasUnreadableCredential(initialHeaders, initialBody) ||
+      (isMcpRequest(initialHeaders) &&
+        typeof initialBody?.body !== 'string' &&
+        hasRequestBody(initialRequest.input, init))
     let challenge: Challenge.Challenge | undefined
     let challenges: readonly Challenge.Challenge[] | undefined
     let mi: methods[number] | undefined
@@ -458,7 +485,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
       methods,
       initialHeaders,
-      transportRequest as RequestInit | undefined,
+      initialBody,
     )
 
     try {
@@ -503,6 +530,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             ),
           )
         }
+        // The server's answer to a request whose attached payment can't be read is final.
+        if (retry === 0 && initialCredentialUnread && !pushedPayment) return response
         // A push payment moved funds before the server answered: paying the new Challenge
         // would pay twice, so hand back its transaction hash to reconcile instead.
         if (pushedPayment) {
@@ -768,13 +797,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         )
         // Read through the method of the offer the credential pays, which a handler's own
         // credential can make another than the selected one.
-        const broadcastHash =
-          paymentRequired && getBroadcastHash(methods, selected.method, credential, paidChallenge)
-        if (broadcastHash)
+        const broadcast =
+          paymentRequired &&
+          getBroadcastPayment(methods, selected.method, credential, paidChallenge)
+        if (broadcast)
           pushedPayment = new PaymentOutcomeUnknownError({
             challenge: paidChallenge,
             credential,
-            transactionHash: broadcastHash,
+            transactionHash: broadcast.transactionHash,
           })
         if (!paymentRequired) {
           await settleAttempt(prepared, {
@@ -1390,14 +1420,11 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
   init: from.RequestInit<methods> | undefined,
   headers: Headers,
   signal?: AbortSignal | undefined,
-): Promise<string | undefined> | undefined {
-  if (!(input instanceof Request) || init?.body !== undefined || !input.body || input.bodyUsed)
+): Promise<ArrayBuffer | undefined> | undefined {
+  // `body: null` in `init` keeps the Request's body, as `fetch` does.
+  if (!(input instanceof Request) || init?.body != null || !input.body || input.bodyUsed)
     return undefined
-  if (!headers.has('mcp-method')) {
-    const accept = headers.get('accept')?.toLowerCase() ?? ''
-    if (!accept.includes('application/json') || !accept.includes('text/event-stream'))
-      return undefined
-  }
+  if (!isMcpRequest(headers)) return undefined
   try {
     const copy = input.clone()
     // A stream its producer leaves open never ends: with `signal`, an abort cancels the read.
@@ -1405,13 +1432,49 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
       signal && copy.body
         ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
         : copy
-    return body
-      .arrayBuffer()
-      .then(exactText)
-      .catch(() => undefined)
+    return body.arrayBuffer().catch(() => undefined)
   } catch {
     return undefined
   }
+}
+
+/** Whether request headers mark an MCP request (`Mcp-Method`, or JSON and SSE `Accept`). */
+function isMcpRequest(headers: Headers): boolean {
+  if (headers.has('mcp-method')) return true
+  const accept = headers.get('accept')?.toLowerCase() ?? ''
+  return accept.includes('application/json') && accept.includes('text/event-stream')
+}
+
+/** Whether the request sends a body, from `init` or else the input Request. */
+function hasRequestBody(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
+  if (init?.body != null) return true
+  return input instanceof Request && input.body !== null
+}
+
+/**
+ * Reads an MCP request's `init` body that isn't a string (a Blob, buffer or URLSearchParams) as
+ * text, without changing what is sent. Returns `undefined` for any other body.
+ */
+async function readInitBody(
+  init: RequestInit | undefined,
+  headers: Headers,
+): Promise<string | undefined> {
+  const body = init?.body
+  if (body == null || typeof body === 'string' || !isMcpRequest(headers)) return undefined
+  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
+    return body.toString()
+  const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
+  if (!isBlob && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)) return undefined
+  try {
+    return lenientText(await new Response(body as BodyInit).arrayBuffer())
+  } catch {
+    return undefined
+  }
+}
+
+/** Decodes bytes as UTF-8, replacing invalid sequences, to look for a credential in them. */
+function lenientText(bytes: ArrayBuffer): string {
+  return new TextDecoder().decode(bytes)
 }
 
 /** Encodes a FormData body once, with the multipart `content-type` its bytes need. */
@@ -1754,6 +1817,21 @@ function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
   // Parse quoted strings so another scheme's quoted parameter that mentions `Payment` doesn't count.
   return Credential.paymentSchemes(headers.get(Constants.Headers.authorization) ?? '').length > 0
+}
+
+/**
+ * Whether the initial request carries a Payment credential (in `Payment-Authorization`,
+ * `Authorization`, or MCP `_meta`) that can't be read, such as one over the size limit.
+ */
+function hasUnreadableCredential(headers: Headers, request: RequestInit | undefined): boolean {
+  for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization]) {
+    const value = headers.get(field)
+    if (!value) continue
+    for (const candidate of Credential.paymentSchemes(value))
+      if (!MethodResponse.isReadableCredential(candidate)) return true
+  }
+  const mcpCredential = Mcp_protocol.getCredential(request)
+  return mcpCredential !== undefined && !MethodResponse.isReadableCredential(mcpCredential)
 }
 
 /**

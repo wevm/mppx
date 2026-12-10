@@ -273,8 +273,18 @@ export function charge(parameters: charge.Parameters = {}) {
           // With nothing outstanding, an expired challenge can't be paid: its server refuses any
           // credential for it, so a payment on Tempo would be lost.
           if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
-          if (settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs))
+          if (settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs)) {
+            assertCredentialFits({
+              challenge,
+              payload: {
+                hash: placeholderHash,
+                senderTag: placeholderHash,
+                type: 'zone',
+                zoneId,
+              },
+            })
             return createZoneCredential(options).catch(redactRpcUrl)
+          }
         }
       }
       if (spend?.resume) throw notResumable()
@@ -497,6 +507,11 @@ export function charge(parameters: charge.Parameters = {}) {
 
       if (mode === 'push') {
         assertUnexpired()
+        assertCredentialFits({
+          challenge,
+          payload: { hash: placeholderHash, type: 'hash' },
+          source: Proof.proofSource({ address: account.address, chainId }),
+        })
         const { receipts } =
           account.type === 'local'
             ? {
@@ -864,6 +879,25 @@ type PendingZoneWithdrawal = {
   /** Calls waiting on this withdrawal for a credential right now. */
   waiters: number
   withdrawal: Promise<ZoneWithdrawal>
+}
+
+/** A 32-byte value standing in for a transaction hash or sender tag not known yet. */
+const placeholderHash = `0x${'00'.repeat(32)}` as const
+
+/**
+ * Throws before a payment the client sends itself when the credential naming it would be too
+ * large for a server to read. Its server could not redeem it, and a 402 for it could not be told
+ * apart from one for an unpaid request, so paying would only move funds no server accepts.
+ */
+function assertCredentialFits(credential: Parameters<typeof Credential.serialize>[0]) {
+  try {
+    Credential.deserialize(Credential.serialize(credential))
+  } catch (error) {
+    if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
+    throw new Error(
+      `Credential for challenge ${credential.challenge.id} would be too large to send, so it was not paid.`,
+    )
+  }
 }
 
 /**
