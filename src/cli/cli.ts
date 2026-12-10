@@ -11,17 +11,20 @@ import { tempo as tempoMainnet } from 'viem/tempo/chains'
 
 import * as Challenge from '../Challenge.js'
 import { normalizeHeaders } from '../client/internal/Fetch.js'
+import * as MethodResponse from '../client/internal/MethodResponse.js'
 import * as ProofRealm from '../client/internal/ProofRealm.js'
 import { mpp as mppProtocol } from '../client/internal/protocols/Mpp.js'
 import { x402 as x402Protocol } from '../client/internal/protocols/X402.js'
 import * as Mppx from '../client/Mppx.js'
 import * as Transport from '../client/Transport.js'
 import * as Constants from '../Constants.js'
+import * as Credential from '../Credential.js'
 import { validate as validateDiscovery } from '../discovery/Validate.js'
 import { LegacyUnicodeEscapedChallengeError } from '../Errors.js'
 import * as x402_ChallengeBrand from '../internal/x402/ChallengeBrand.js'
 import * as x402_Header from '../internal/x402/Header.js'
 import * as x402_Types from '../internal/x402/Types.js'
+import type * as Method from '../Method.js'
 import { stripePreviewVersion } from '../stripe/internal/constants.js'
 import { isTempoSessionChallenge } from '../tempo/session/client/Transports.js'
 import { createDefaultStore, createKeychain, resolveAccountName } from './account.js'
@@ -362,6 +365,23 @@ async function hasPayableChallenge(
     selectChallenge(filterChallengesByCurrency(offered, options.currency), options.config) !==
     undefined
   )
+}
+
+/**
+ * Returns the payment the client already broadcast for an MPP `credential` (with its transaction
+ * hash when known), or `undefined` when the credential moved no funds before being sent.
+ */
+function getBroadcastPayment(
+  methods: readonly Method.AnyClient[],
+  credential: string,
+): { transactionHash: string | undefined } | undefined {
+  try {
+    Credential.deserialize(credential)
+  } catch {
+    return { transactionHash: undefined }
+  }
+  const payment = MethodResponse.getAttachedBroadcastPayment(methods, credential)
+  return payment ? { transactionHash: payment.transactionHash } : undefined
 }
 
 /**
@@ -1101,6 +1121,17 @@ const cli = Cli.create('mppx', {
           credential === undefined
             ? undefined
             : { credential, key: answeredChallengeKey(challenge) }
+        // A credential for a payment the client already broadcast (a Tempo push or Zone transfer)
+        // moved funds whatever the server answers, so a 402 to it ends the request instead of
+        // paying a new challenge, as the client's fetch does. A credential that can't be read is
+        // treated the same way.
+        const broadcast =
+          credential !== undefined && !isX402Challenge
+            ? getBroadcastPayment(
+                pluginResult?.methods ?? (configMethod ? [configMethod] : []),
+                credential,
+              )
+            : undefined
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered
         // gets the same credential again. For example, a zero-amount proof for a wallet without credit
@@ -1110,6 +1141,7 @@ const cli = Cli.create('mppx', {
         // challenges are checked against the original request's origin and realm.
         if (
           credentialResponse.status === 402 &&
+          !broadcast &&
           !(configMethod && isTempoSessionChallenge(challenge)) &&
           round + 1 < maxPaymentRounds &&
           isSameOrigin(credentialResponse.url, challengeRequest.response.url)
@@ -1152,7 +1184,8 @@ const cli = Cli.create('mppx', {
           })
 
         if (credentialResponse.status === 402) {
-          const body = await credentialResponse.text()
+          // A body that fails to read must not hide the broadcast transaction reported below.
+          const body = await credentialResponse.text().catch(() => '')
           info(`${pc.bold(pc.red('Payment Rejected'))}\n`)
           try {
             const problem = JSON.parse(body) as Record<string, unknown>
@@ -1167,6 +1200,14 @@ const cli = Cli.create('mppx', {
           } catch {
             if (body) info(`  ${body}\n`)
           }
+          if (broadcast)
+            return c.error({
+              code: 'PAYMENT_REJECTED',
+              message: broadcast.transactionHash
+                ? `Payment rejected after its transaction ${broadcast.transactionHash} was broadcast. Not paying again.`
+                : 'Payment rejected after its transaction may have been broadcast. Not paying again.',
+              exitCode: 75,
+            })
           return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
         }
 
