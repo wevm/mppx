@@ -1,5 +1,8 @@
+import { type LookupAddress, type LookupAllOptions, lookup as dnsLookup } from 'node:dns'
 import { lookup } from 'node:dns/promises'
-import { BlockList, isIP } from 'node:net'
+import { BlockList, isIP, type LookupFunction } from 'node:net'
+
+import { Agent, fetch as undiciFetch } from 'undici'
 
 import { config } from './config.ts'
 
@@ -124,14 +127,60 @@ export async function blockedHost(hostname: string): Promise<string | null> {
   return bad ? `blocked: ${h} resolves to private address ${bad.address}` : null
 }
 
+/** Resolves every address of a hostname, as `dns.lookup` with `all: true` does. */
+export type Resolve = (
+  hostname: string,
+  options: LookupAllOptions,
+  callback: (error: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
+) => void
+
+/**
+ * A connection lookup that fails when the hostname resolves to any private address, so a
+ * connection only uses an address that was checked, even if DNS answers differently than it did
+ * for `blockedHost`.
+ */
+export function publicLookup(resolve: Resolve = dnsLookup): LookupFunction {
+  return (hostname, options, callback) => {
+    resolve(hostname, { ...options, all: true }, (error, addresses) => {
+      if (error) return callback(error, '')
+      const bad = addresses.find((a) => isPrivateIp(a.address))
+      if (bad)
+        return callback(
+          new Error(`blocked: ${hostname} resolves to private address ${bad.address}`),
+          '',
+        )
+      if (options.all) return callback(null, addresses)
+      const first = addresses[0]
+      if (!first) return callback(new Error(`no address for ${hostname}`), '')
+      callback(null, first.address, first.family)
+    })
+  }
+}
+
+/**
+ * An undici dispatcher whose connections go only to public addresses (see `publicLookup`).
+ * TLS still verifies the certificate against the hostname.
+ */
+export function publicDispatcher(resolve?: Resolve): Agent {
+  return new Agent({ connect: { lookup: publicLookup(resolve) } })
+}
+
+let dispatcher: Agent | undefined
+const publicFetch = ((input: URL, init?: RequestInit) =>
+  undiciFetch(input, {
+    ...(init as object),
+    dispatcher: (dispatcher ??= publicDispatcher()),
+  })) as unknown as typeof fetch
+
 /**
  * GET a media URL from an untrusted source (such as an agent's answer): https only, never a host
- * `blockedHost` refuses, and every redirect hop is checked the same way. Throws with the reason.
+ * `blockedHost` refuses, and every redirect hop is checked the same way. By default the
+ * connection itself is refused for a private address. Throws with the reason.
  */
 export async function fetchPublicMedia(
   url: string,
   {
-    fetch: fetchImpl = fetch,
+    fetch: fetchImpl = publicFetch,
     blocked = blockedHost,
     maxRedirects = 5,
   }: {

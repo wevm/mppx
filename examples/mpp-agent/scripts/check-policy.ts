@@ -1,4 +1,8 @@
 // Policy unit checks: `pnpm exec tsx scripts/check-policy.ts` (no network except DNS, no key needed).
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+import { fetch as undiciFetch } from 'undici'
 import { pad } from 'viem'
 
 import { config } from '../src/config.ts'
@@ -8,7 +12,10 @@ import {
   fetchPublicMedia,
   isPrivateIp,
   pollsAllowed,
+  publicDispatcher,
+  publicLookup,
   type Quote,
+  type Resolve,
 } from '../src/policy.ts'
 
 let failed = 0
@@ -206,6 +213,49 @@ for (const url of [
     !requested.slice(before).some((u) => !u.startsWith('https://cdn.example/')),
   )
 }
+
+// The connection refuses a private address even when DNS answered with a public one before.
+const resolveTo =
+  (...addresses: string[]): Resolve =>
+  (_hostname, _options, callback) =>
+    callback(
+      null,
+      addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 })),
+    )
+const lookupResult = (resolve: Resolve, all: boolean) =>
+  new Promise<string>((done) =>
+    publicLookup(resolve)('media.test', { all }, (error, address) =>
+      done(error ? `refused:${error.message}` : JSON.stringify(address)),
+    ),
+  )
+check(
+  'lookup: public address used',
+  (await lookupResult(resolveTo('8.8.8.8'), false)) === '"8.8.8.8"',
+)
+check(
+  'lookup: all public addresses used',
+  (await lookupResult(resolveTo('8.8.8.8', '2001:4860:4860::8888'), true)).includes('2001:4860'),
+)
+for (const addresses of [['127.0.0.1'], ['8.8.8.8', '10.0.0.1'], ['::1']])
+  check(
+    `lookup: refused ${addresses.join(', ')}`,
+    (await lookupResult(resolveTo(...addresses), true)).startsWith('refused:'),
+  )
+const server = createServer((_req, res) => res.end('private'))
+await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+const { port } = server.address() as AddressInfo
+const connected = await undiciFetch(`http://media.test:${port}/`, {
+  dispatcher: publicDispatcher(resolveTo('127.0.0.1')),
+}).then(
+  async (r) => `ok:${await r.text()}`,
+  (e: Error) => `refused:${(e.cause as Error | undefined)?.message ?? e.message}`,
+)
+check(
+  'connection: refused a name that resolves to loopback',
+  connected.startsWith('refused:'),
+  connected,
+)
+server.close()
 
 config.dryRun = true
 check('dry run denies', decide({}).reason.startsWith('dry run'))
