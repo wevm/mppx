@@ -1,4 +1,4 @@
-import { createClient, custom, numberToHex, padHex } from 'viem'
+import { createClient, custom, fallback, http, HttpRequestError, numberToHex, padHex } from 'viem'
 import { describe, expect, test } from 'vp/test'
 
 import * as Zone from './zone.js'
@@ -81,6 +81,69 @@ describe('Zone', () => {
           transactionHash,
         }),
       ).rejects.toThrow('more than 64')
+    })
+  })
+
+  describe('redactRpcUrl', () => {
+    test('takes the RPC URLs of a fallback transport out of an error and its causes', () => {
+      const urls = [
+        'https://a.example/path-key-a?apikey=query-key-a',
+        'https://b.example/path-key-b',
+      ]
+      const client = createClient({
+        transport: fallback(urls.map((url) => http(url))),
+      })
+      const cause = new HttpRequestError({ url: urls[1]!, details: 'fetch failed' })
+      const error = new Error(`request to ${urls[0]} failed`, { cause })
+
+      expect(Zone.redactRpcUrl(error, client)).toBe(error)
+      expect(error.message).toBe('request to the Zone RPC failed')
+      expect(error.stack).not.toContain('key')
+      expect(error.cause).toBe(cause)
+      expect(cause.url).toBe('the Zone RPC')
+      expect(cause.message).not.toContain('key')
+      expect(cause.metaMessages).toContain('URL: the Zone RPC')
+    })
+
+    test('takes the RPC URL of a nested fallback out of runtime fetch error fields', () => {
+      const url = 'https://a.example/path-key'
+      const client = createClient({ transport: fallback([fallback([http(url)])]) })
+      const cause = Object.assign(new TypeError('fetch failed'), { input: url, path: url })
+      const error = new Error('request failed', { cause })
+
+      Zone.redactRpcUrl(error, client)
+      expect(cause.input).toBe('the Zone RPC')
+      expect(cause.path).toBe('the Zone RPC')
+    })
+
+    test('keeps an error whose causes have read-only fields', () => {
+      const url = 'https://a.example/path-key'
+      const client = createClient({ transport: http(url) })
+      const cause = new DOMException('This operation was aborted', 'AbortError')
+      const error = new Error(`request to ${url} failed`, { cause })
+
+      expect(Zone.redactRpcUrl(error, client)).toBe(error)
+      expect(error.message).toBe('request to the Zone RPC failed')
+      expect(error.cause).toBe(cause)
+    })
+
+    test('ignores transport metadata that is not a list', () => {
+      const url = 'https://a.example/path-key'
+      const client = {
+        ...createClient({ transport: http(url) }),
+        transport: { transports: { length: 1 }, url },
+      } as unknown as Parameters<typeof Zone.redactRpcUrl>[1]
+      const error = new Error(`request to ${url} failed`)
+
+      expect(Zone.redactRpcUrl(error, client).message).toBe('request to the Zone RPC failed')
+    })
+
+    test('leaves errors from a client without a URL as they are', () => {
+      const client = createClient({ transport: custom({ async request() {} }) })
+      const error = new Error('request to https://a.example/key failed')
+      expect(Zone.redactRpcUrl(error, client).message).toBe(
+        'request to https://a.example/key failed',
+      )
     })
   })
 })

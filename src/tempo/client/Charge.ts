@@ -226,6 +226,11 @@ export function charge(parameters: charge.Parameters = {}) {
       // Pay from a Zone balance when the challenge accepts the configured Zone.
       // Zone payments are push payments, so they follow the challenge's and client's modes.
       if (parameters.zone && zoneId !== undefined) {
+        // Errors from the Zone RPC name its URL, which may hold an API key.
+        const zoneClient = parameters.zone.client
+        const redactRpcUrl = (error: unknown): never => {
+          throw Zone.redactRpcUrl(error, zoneClient)
+        }
         const options: ZoneCredentialOptions = {
           // The withdrawal fee is paid on top of the amount, so both must fit the caps.
           assertFee: (fee: bigint) => {
@@ -261,7 +266,7 @@ export function charge(parameters: charge.Parameters = {}) {
                 zoneId,
               }),
             )
-          return resumeZoneCredential(options, outstanding)
+          return resumeZoneCredential(options, outstanding).catch(redactRpcUrl)
         }
         if (spend?.resume) throw notResumable()
         if (isZonePayment(request, chainId, explicitMode)) {
@@ -269,7 +274,7 @@ export function charge(parameters: charge.Parameters = {}) {
           // credential for it, so a payment on Tempo would be lost.
           if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
           if (settlesBeforeExpiry(challenge.expires, parameters.zone.settlementTimeoutMs))
-            return createZoneCredential(options)
+            return createZoneCredential(options).catch(redactRpcUrl)
         }
       }
       if (spend?.resume) throw notResumable()
@@ -717,7 +722,10 @@ export function charge(parameters: charge.Parameters = {}) {
         )
           return 0n
         if (!parameters.zone.client.account) throw new Error('`zone.client` requires an account.')
-        const fee = await Actions.zone.getWithdrawalFee(parameters.zone.client)
+        const zoneClient = parameters.zone.client
+        const fee = await Actions.zone.getWithdrawalFee(zoneClient).catch((error) => {
+          throw Zone.redactRpcUrl(error, zoneClient)
+        })
         assertChallengePolicy(parameters, caps, request, chainId, fee)
         return fee
       },
