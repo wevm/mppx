@@ -26,7 +26,7 @@ export class UntrustedHostError extends Error {
 }
 
 const defaultMaxBodySize = 10 * 1024 * 1024
-const bodyCompletions = new WeakMap<Request, Promise<unknown>>()
+const bodyCompletions = new WeakMap<Request, { completion: Promise<unknown>; drain: () => void }>()
 
 /** Raised when a Node request body exceeds the configured byte limit. */
 export class RequestBodyTooLargeError extends Error {
@@ -135,18 +135,16 @@ export function fromNodeListener(
 
   const maxBodySize = options?.maxBodySize ?? defaultMaxBodySize
   validateBodySize(req, maxBodySize)
-  let bodyCompletion: Promise<unknown> | undefined
+  let monitored: ReturnType<typeof createBodyStream> | undefined
   let body: ReadableStream<Uint8Array> | undefined
   if (hasBody(headers)) {
-    const monitored = createBodyStream(req, maxBodySize)
+    monitored = createBodyStream(req, maxBodySize)
     body = monitored.body
     if (method !== 'GET' && method !== 'HEAD') {
       init.body = body
       init.duplex = 'half'
-      bodyCompletion = monitored.completion
     } else {
       void consumeBody(body).catch(() => {})
-      bodyCompletion = monitored.completion
     }
   }
 
@@ -157,7 +155,8 @@ export function fromNodeListener(
     void body?.cancel(error).catch(() => {})
     throw error
   }
-  if (bodyCompletion) bodyCompletions.set(request, bodyCompletion)
+  if (monitored)
+    bodyCompletions.set(request, { completion: monitored.completion, drain: monitored.drain })
   if (body && (method === 'GET' || method === 'HEAD'))
     RequestBody.markUnavailable(request, 'mppx does not read the body of a GET or HEAD request.')
   // Signatures over the method and target cover them as received, before Fetch normalized them.
@@ -168,10 +167,13 @@ export function fromNodeListener(
 
 /** Waits for a Node-backed request body to finish and enforces its size limit. */
 export async function waitForBody(request: Request): Promise<void> {
-  const completion = bodyCompletions.get(request)
-  if (!completion) return
-  if (request.body && !request.bodyUsed && !request.body.locked) await consumeBody(request.body)
-  const error = await completion
+  const entry = bodyCompletions.get(request)
+  if (!entry) return
+  // Lets the rest of the body arrive even while a reader holds the stream, such as one paused
+  // mid-read, and reads what is left of a body something read part of and released.
+  entry.drain()
+  if (request.body && !request.body.locked) await consumeBody(request.body)
+  const error = await entry.completion
   if (error !== undefined) throw error
 }
 
@@ -187,9 +189,12 @@ async function consumeBody(body: ReadableStream<Uint8Array>): Promise<void> {
 function createBodyStream(
   req: IncomingMessage,
   maxBodySize: number,
-): { body: ReadableStream<Uint8Array>; completion: Promise<unknown> } {
+): { body: ReadableStream<Uint8Array>; completion: Promise<unknown>; drain: () => void } {
   let received = 0
   let closed = false
+  // Once draining, the request is no longer paused for backpressure. The stream still queues
+  // every chunk for its readers, up to maxBodySize.
+  let draining = false
   let cleanup = () => {}
   let resolveCompletion!: (error?: unknown) => void
   const completion = new Promise<unknown>((resolve) => {
@@ -215,7 +220,7 @@ function createBodyStream(
           return
         }
         controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-        if ((controller.desiredSize ?? 0) <= 0) req.pause()
+        if (!draining && (controller.desiredSize ?? 0) <= 0) req.pause()
       }
       const onEnd = () => finish(() => controller.close())
       const onError = (error: Error) => finish(() => controller.error(error), error)
@@ -246,7 +251,12 @@ function createBodyStream(
       resolveCompletion(reason)
     },
   })
-  return { body, completion }
+  const drain = () => {
+    if (closed) return
+    draining = true
+    req.resume()
+  }
+  return { body, completion, drain }
 }
 
 function validateBodySize(req: IncomingMessage, maxBodySize: number): void {

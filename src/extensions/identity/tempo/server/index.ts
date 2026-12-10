@@ -2,6 +2,7 @@ import { Address } from 'ox'
 
 import { unwrapFetch } from '../../../../client/internal/Fetch.js'
 import type * as Identity from '../../../../identity/Types.js'
+import * as RequestLine from '../../../../server/internal/requestLine.js'
 import * as Store from '../../../../Store.js'
 import { Constants } from '../Constants.js'
 import * as Jwt from '../internal/Jwt.js'
@@ -216,8 +217,10 @@ export function create(config: create.Config): TempoId {
   }
 
   function verify(request: Request) {
-    let result = verified.get(request)
-    if (!result) verified.set(request, (result = check(request)))
+    // Keyed by the request a copy was made from, so a proxy's copy of it shares the verification.
+    const key = RequestLine.origin(request)
+    let result = verified.get(key)
+    if (!result) verified.set(key, (result = check(request)))
     return result
   }
 

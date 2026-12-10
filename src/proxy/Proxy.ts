@@ -182,12 +182,19 @@ export function create(config: create.Config): Proxy {
       ? Replay.credentialOf(request, credentialHeaders(handler))
       : undefined
     let boundedBody: Uint8Array | undefined
+    let bodyExceeded = () => false
     // A route that binds the body reads it before its Challenge, so it is bounded here too.
     if ((!handler || paymentCredential || bindsBody(handler)) && request.body) {
       const body = await Replay.readBody(request, maxRequestBodySize)
       if (!body) return new Response('Payload Too Large', { status: 413 })
       boundedBody = body
       request = Replay.withBody(request, body)
+    } else if (request.body) {
+      // Without a credential the Challenge is sent without reading the body, but anything
+      // that reads it first, such as an identity verifier, reads at most maxRequestBodySize.
+      const limited = Replay.withBodyLimit(request, maxRequestBodySize)
+      bodyExceeded = limited.exceeded
+      request = limited.request
     }
     const ctx: Service.Context = { request, service, upstreamPath }
 
@@ -283,7 +290,12 @@ export function create(config: create.Config): Proxy {
       })
     const result = await handler(
       getConfiguredScope(handler) ? paidRequest : Scope.attach(paidRequest, scope),
-    )
+    ).catch((error) => {
+      if (bodyExceeded()) return null
+      throw error
+    })
+    // Also when a hook caught the read error and answered on its own.
+    if (!result || bodyExceeded()) return new Response('Payload Too Large', { status: 413 })
     if (result.status === 402) return result.challenge
 
     const managementResponse = (() => {
@@ -301,7 +313,10 @@ export function create(config: create.Config): Proxy {
     if (manualGeneration) return unsupportedGeneration()
 
     if (!boundedBody && !replayBody && request.body) {
-      const body = await Replay.readBody(request, maxRequestBodySize)
+      const body = await Replay.readBody(request, maxRequestBodySize).catch((error) => {
+        if (bodyExceeded()) return null
+        throw error
+      })
       if (!body)
         return result.withReceipt(new Response('Payload Too Large', { status: 413 })) as Response
       request = Replay.withBody(request, body)
