@@ -530,3 +530,29 @@ test('stops trusting the loaded keys one hour after they loaded while refetches 
     vi.useRealTimers()
   }
 })
+
+test('fetches the key set without payment, even through a forwarding fetch', async () => {
+  const skipPayment = Symbol.for('mppx.fetch.skipPayment')
+  const unpaid: boolean[] = []
+  let inner: typeof globalThis.fetch | undefined
+  // Identity.Client.wrapFetch returns a forwarding closure like this one, which unwrapFetch can't
+  // see through, so only the init's payment opt-out keeps a 402 from being paid.
+  const forwarding: typeof globalThis.fetch = (input, init) => {
+    unpaid.push(
+      (init as (RequestInit & { [skipPayment]?: boolean }) | undefined)?.[skipPayment] === true,
+    )
+    return inner!(input, init)
+  }
+  const { fetch, tempoIssuer } = await setup({ fetch: forwarding })
+  inner = tempoIssuer.fetch
+  const dpop = await createDpop()
+  const token = await tempoIssuer.token({ dpop })
+  const client = ClientMppx.create({
+    fetch,
+    identity: [TempoId.Client.prover({ accessToken: () => token, dpop, scope: [origin] })],
+    methods: [clientMethod(`did:pkh:eip155:${chainId}:${payer}`)],
+    polyfill: false,
+  })
+  expect((await client.fetch(url)).status).toBe(200)
+  expect(unpaid).toEqual([true])
+})

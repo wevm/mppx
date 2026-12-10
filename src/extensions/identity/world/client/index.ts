@@ -1,4 +1,4 @@
-import { unwrapFetch } from '../../../../client/internal/Fetch.js'
+import { unwrapFetch, withoutPayment } from '../../../../client/internal/Fetch.js'
 import type * as Identity from '../../../../identity/Types.js'
 import type { MaybePromise } from '../../../../internal/types.js'
 import * as Attestation from '../../attestation/client/index.js'
@@ -233,14 +233,14 @@ async function post(
   // The unwrapped fetch, so an issuer's 402 is never paid automatically.
   const response = await unwrapFetch(fetch ?? globalThis.fetch)(
     `${issuer.replace(/\/+$/, '')}${path}`,
-    {
+    withoutPayment({
       body: JSON.stringify(body),
       headers: { 'content-type': 'application/json' },
       method: 'POST',
       // Workers reject 'error'; a redirect is not ok, so it fails as a refusal.
       redirect: 'manual',
       signal: AbortSignal.timeout(Constants.requestTimeout),
-    },
+    }),
   )
   // A body that fails to arrive (reset, timeout) throws, so a poll counts it as unavailable;
   // only a body that arrived but isn't a JSON object reads as empty.
