@@ -105,6 +105,39 @@ describe('Zone', () => {
       expect(cause.metaMessages).toContain('URL: the Zone RPC')
     })
 
+    test('takes the RPC URL of a nested fallback out of runtime fetch error fields', () => {
+      const url = 'https://a.example/path-key'
+      const client = createClient({ transport: fallback([fallback([http(url)])]) })
+      const cause = Object.assign(new TypeError('fetch failed'), { input: url, path: url })
+      const error = new Error('request failed', { cause })
+
+      Zone.redactRpcUrl(error, client)
+      expect(cause.input).toBe('the Zone RPC')
+      expect(cause.path).toBe('the Zone RPC')
+    })
+
+    test('keeps an error whose causes have read-only fields', () => {
+      const url = 'https://a.example/path-key'
+      const client = createClient({ transport: http(url) })
+      const cause = new DOMException('This operation was aborted', 'AbortError')
+      const error = new Error(`request to ${url} failed`, { cause })
+
+      expect(Zone.redactRpcUrl(error, client)).toBe(error)
+      expect(error.message).toBe('request to the Zone RPC failed')
+      expect(error.cause).toBe(cause)
+    })
+
+    test('ignores transport metadata that is not a list', () => {
+      const url = 'https://a.example/path-key'
+      const client = {
+        ...createClient({ transport: http(url) }),
+        transport: { transports: { length: 1 }, url },
+      } as unknown as Parameters<typeof Zone.redactRpcUrl>[1]
+      const error = new Error(`request to ${url} failed`)
+
+      expect(Zone.redactRpcUrl(error, client).message).toBe('request to the Zone RPC failed')
+    })
+
     test('leaves errors from a client without a URL as they are', () => {
       const client = createClient({ transport: custom({ async request() {} }) })
       const error = new Error('request to https://a.example/key failed')

@@ -292,42 +292,61 @@ export async function waitForSettledWithdrawal(
 export function redactRpcUrl<error>(error: error, client: Client): error {
   const urls = rpcUrls(client)
   if (urls.length === 0) return error
-  const redact = (value: unknown) =>
-    typeof value === 'string'
-      ? urls.reduce((value, url) => value.split(url).join('the Zone RPC'), value)
-      : value
+  const redact = (value: string) =>
+    urls.reduce((value, url) => value.split(url).join('the Zone RPC'), value)
+  // Fields viem and runtime fetch errors name the request URL in.
+  const keys = ['message', 'shortMessage', 'details', 'url', 'stack', 'path', 'input']
   const seen = new Set<unknown>()
   let current: unknown = error
   while (current instanceof Error && !seen.has(current)) {
     seen.add(current)
     const fields = current as unknown as Record<string, unknown>
-    for (const key of ['message', 'shortMessage', 'details', 'url', 'stack'])
-      if (typeof fields[key] === 'string') fields[key] = redact(fields[key])
-    if (Array.isArray(fields.metaMessages)) fields.metaMessages = fields.metaMessages.map(redact)
+    for (const key of keys) {
+      const value = fields[key]
+      if (typeof value !== 'string') continue
+      const redacted = redact(value)
+      // Writes only a changed field: some, such as a DOMException's message, are read-only,
+      // and redacting must not replace the error it is given.
+      if (redacted !== value)
+        try {
+          fields[key] = redacted
+        } catch {}
+    }
+    if (Array.isArray(fields.metaMessages))
+      try {
+        fields.metaMessages = fields.metaMessages.map((value) =>
+          typeof value === 'string' ? redact(value) : value,
+        )
+      } catch {}
     current = fields.cause
   }
   return error
 }
 
 /**
- * The URLs a client's transport sends requests to, longest first, each as given and as viem
- * names it in errors, without basic-auth credentials.
+ * The URLs a client's transport, and the transports of any fallback in it, send requests to,
+ * longest first, each as given and as viem names it in errors, without basic-auth credentials.
  */
 function rpcUrls(client: Client): string[] {
-  const transport = client.transport as {
-    transports?: readonly { value?: { url?: unknown } | undefined }[] | undefined
-    url?: unknown
-  }
   const urls = new Set<string>()
-  for (const url of [transport.url, ...(transport.transports ?? []).map((t) => t.value?.url)]) {
-    if (typeof url !== 'string' || url === '') continue
-    urls.add(url)
-    try {
-      const parsed = new URL(url)
-      parsed.username = ''
-      parsed.password = ''
-      urls.add(parsed.toString())
-    } catch {}
+  const seen = new Set<unknown>()
+  const visit = (transport: unknown) => {
+    if (typeof transport !== 'object' || transport === null || seen.has(transport)) return
+    seen.add(transport)
+    const { transports, url } = transport as { transports?: unknown; url?: unknown }
+    if (typeof url === 'string' && url !== '') {
+      urls.add(url)
+      try {
+        const parsed = new URL(url)
+        parsed.username = ''
+        parsed.password = ''
+        urls.add(parsed.toString())
+      } catch {}
+    }
+    if (Array.isArray(transports))
+      for (const entry of transports)
+        visit((entry as { value?: unknown } | undefined)?.value ?? entry)
   }
+  visit(client.transport)
   return [...urls].sort((a, b) => b.length - a.length)
 }
