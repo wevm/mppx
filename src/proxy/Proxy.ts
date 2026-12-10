@@ -106,6 +106,18 @@ export function create(config: create.Config): Proxy {
   })
 
   async function handle(request: globalThis.Request): Promise<Response> {
+    const requestBody: { settle?: (() => Promise<void>) | undefined } = {}
+    try {
+      return await route(request, requestBody)
+    } finally {
+      await requestBody.settle?.()
+    }
+  }
+
+  async function route(
+    request: globalThis.Request,
+    requestBody: { settle?: (() => Promise<void>) | undefined },
+  ): Promise<Response> {
     const url = new URL(request.url)
 
     const pathname = Route.pathname(url, config.basePath)
@@ -182,6 +194,7 @@ export function create(config: create.Config): Proxy {
       // that reads it first, such as an identity verifier, reads at most maxRequestBodySize.
       const limited = Replay.withBodyLimit(request, maxRequestBodySize)
       bodyExceeded = limited.exceeded
+      requestBody.settle = limited.settle
       request = limited.request
     }
     const ctx: Service.Context = { request, service, upstreamPath }
