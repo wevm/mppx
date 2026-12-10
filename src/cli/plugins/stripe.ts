@@ -12,6 +12,15 @@ export function stripe() {
       return challenge.method === 'stripe' && challenge.intent === 'charge'
     },
 
+    canPay(challenge, methodOpts) {
+      const secretKey = methodOpts.secretKey ?? process.env.MPPX_STRIPE_SECRET_KEY
+      const methodDetails = (challenge.request as { methodDetails?: { livemode?: unknown } })
+        .methodDetails
+      if (!secretKey || typeof methodDetails?.livemode !== 'boolean') return true
+      // A secret key mints tokens only for its own mode.
+      return methodDetails.livemode === !isTestKey(secretKey)
+    },
+
     async setup({ challenge, methodOpts }) {
       const challengeRequest = challenge.request as Record<string, unknown>
       const currency = challengeRequest.currency as string | undefined
