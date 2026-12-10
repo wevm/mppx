@@ -1,4 +1,16 @@
-import { createClient, custom, fallback, http, HttpRequestError, numberToHex, padHex } from 'viem'
+import {
+  createClient,
+  custom,
+  encodeAbiParameters,
+  encodeEventTopics,
+  fallback,
+  getAbiItem,
+  http,
+  HttpRequestError,
+  numberToHex,
+  padHex,
+} from 'viem'
+import { Abis } from 'viem/tempo'
 import { describe, expect, test } from 'vp/test'
 
 import * as Zone from './zone.js'
@@ -81,6 +93,110 @@ describe('Zone', () => {
           transactionHash,
         }),
       ).rejects.toThrow('more than 64')
+    })
+  })
+
+  describe('waitForSettledWithdrawal', () => {
+    const portal = Zone.portalAddress(3)
+    const to = '0x2222222222222222222222222222222222222222'
+    const senderTag = `0x${'cd'.repeat(32)}` as const
+    const event = getAbiItem({ abi: Abis.zonePortal, name: 'WithdrawalProcessed' })
+
+    /** A Tempo client at block `latest` that settles the withdrawal in block `settledIn`. */
+    function tempoWith(parameters: {
+      callbackSuccess?: boolean
+      latest: () => bigint
+      ranges: [bigint, bigint][]
+      settledIn?: bigint
+    }) {
+      return createClient({
+        transport: custom({
+          async request({ method, params }) {
+            if (method === 'eth_blockNumber') return numberToHex(parameters.latest())
+            if (method !== 'eth_getLogs') throw new Error(`unexpected ${method}`)
+            const [filter] = params as [{ fromBlock: string; toBlock: string }]
+            const range: [bigint, bigint] = [BigInt(filter.fromBlock), BigInt(filter.toBlock)]
+            parameters.ranges.push(range)
+            const { settledIn } = parameters
+            if (settledIn === undefined || settledIn < range[0] || settledIn > range[1]) return []
+            return [
+              {
+                address: portal,
+                blockHash: `0x${'11'.repeat(32)}`,
+                blockNumber: numberToHex(settledIn),
+                data: encodeAbiParameters(
+                  [{ type: 'address' }, { type: 'uint128' }, { type: 'bool' }],
+                  [to, 1n, parameters.callbackSuccess ?? true],
+                ),
+                logIndex: '0x0',
+                removed: false,
+                topics: encodeEventTopics({ abi: [event], args: { senderTag, to } }),
+                transactionHash: `0x${'22'.repeat(32)}`,
+                transactionIndex: '0x0',
+              },
+            ]
+          },
+        }),
+      })
+    }
+
+    test.each([
+      [true, false],
+      [false, true],
+    ])(
+      'reports whether the payout bounced (callbackSuccess %s)',
+      async (callbackSuccess, bounced) => {
+        const settled = await Zone.waitForSettledWithdrawal(
+          tempoWith({ callbackSuccess, latest: () => 100n, ranges: [], settledIn: 90n }),
+          { portal, senderTags: [senderTag], timeoutMs: 0, to },
+        )
+        expect(settled).toEqual({ bounced, hash: `0x${'22'.repeat(32)}`, senderTag })
+      },
+    )
+
+    test('resumes a search where an earlier one began, a lookback window at a time', async () => {
+      let latest = 10_000n
+      const ranges: [bigint, bigint][] = []
+      const search: Zone.SettlementSearch = {}
+      const client = tempoWith({ latest: () => latest, ranges })
+      // The first search looks back from the latest block and records where it began.
+      await expect(
+        Zone.waitForSettledWithdrawal(client, {
+          portal,
+          search,
+          senderTags: [senderTag],
+          timeoutMs: 0,
+        }),
+      ).rejects.toThrow('did not settle')
+      expect(ranges).toEqual([[2_800n, 10_000n]])
+      expect(search.fromBlock).toBe(10_001n)
+
+      // Much later, a search reads only the blocks added since, in lookback-sized requests.
+      latest = 25_000n
+      ranges.length = 0
+      await expect(
+        Zone.waitForSettledWithdrawal(client, {
+          portal,
+          search,
+          senderTags: [senderTag],
+          timeoutMs: 0,
+        }),
+      ).rejects.toThrow('did not settle')
+      expect(ranges).toEqual([
+        [10_001n, 17_201n],
+        [17_202n, 24_402n],
+        [24_403n, 25_000n],
+      ])
+      expect(search.fromBlock).toBe(25_001n)
+    })
+
+    test('finds a settlement from before the lookback window of a search resumed later', async () => {
+      const search: Zone.SettlementSearch = { fromBlock: 1_000n }
+      const settled = await Zone.waitForSettledWithdrawal(
+        tempoWith({ latest: () => 50_000n, ranges: [], settledIn: 1_500n }),
+        { portal, search, senderTags: [senderTag], timeoutMs: 0 },
+      )
+      expect(settled.senderTag).toBe(senderTag)
     })
   })
 

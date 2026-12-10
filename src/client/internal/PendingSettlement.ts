@@ -7,6 +7,9 @@ import * as FundsMoved from './FundsMoved.js'
  * attempt resumes waiting for that withdrawal; requesting a new challenge instead would not
  * settle it sooner.
  *
+ * A withdrawal reported `settled` is not retried: it is reported once, and creating the
+ * credential again would pay anew.
+ *
  * Once any attempt throws {@link ZoneSettlementPendingError}, funds may have moved: `onPending`
  * runs immediately so spending limits keep counting the payment even if an abort or later
  * error ends recovery, without mutating caller-supplied or shared error objects such as
@@ -28,7 +31,8 @@ export async function resume(
     } catch (error) {
       if (!(error instanceof ZoneSettlementPendingError)) throw error
       if (!FundsMoved.isNotMoved(error)) onPending?.()
-      if (attempt >= attempts) throw error
+      // A withdrawal found settled is reported once: creating the credential again would pay anew.
+      if (error.settled || attempt >= attempts) throw error
     }
   }
 }

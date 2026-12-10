@@ -237,6 +237,24 @@ export async function waitForSettlement(
   return hash
 }
 
+/** A settled Zone withdrawal: the tag it settled with and the Tempo transaction that settled it. */
+export type SettledWithdrawal = {
+  /** Whether its payout bounced back to the payer (`callbackSuccess` false), paying nothing. */
+  bounced: boolean
+  hash: Hex
+  senderTag: Hex
+}
+
+/**
+ * Tempo blocks already searched for one withdrawal's settlement, shared by every search for it,
+ * so a later search resumes where the first began instead of only looking back from the latest
+ * block.
+ */
+export type SettlementSearch = {
+  /** First block not searched yet. Set by the first search. */
+  fromBlock?: bigint | undefined
+}
+
 /**
  * Waits until a portal emits `WithdrawalProcessed` for any of several sender
  * tags, and returns the tag and the Tempo transaction hash that settled it.
@@ -245,21 +263,26 @@ export async function waitForSettledWithdrawal(
   client: Client,
   parameters: {
     portal: Address
+    /** Blocks already searched for this withdrawal: the search resumes there, and records its progress. */
+    search?: SettlementSearch | undefined
     senderTags: readonly Hex[]
     to?: Address | undefined
     timeoutMs?: number | undefined
   },
-): Promise<{ hash: Hex; senderTag: Hex }> {
-  const { senderTags, timeoutMs = defaultSettlementTimeoutMs } = parameters
+): Promise<SettledWithdrawal> {
+  const { search = {}, senderTags, timeoutMs = defaultSettlementTimeoutMs } = parameters
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0)
     throw new Error('Zone settlement timeout must be a finite, non-negative number.')
   if (senderTags.length === 0) throw new Error('Zone settlement needs at least one sender tag.')
   let latest = await getBlockNumber(client, { cacheTime: 0 })
   // Scan the lookback window once, then only blocks added since the previous poll.
-  let fromBlock = latest > lookbackBlocks ? latest - lookbackBlocks : 0n
+  search.fromBlock ??= latest > lookbackBlocks ? latest - lookbackBlocks : 0n
+  let fromBlock = search.fromBlock
   const deadline = Date.now() + timeoutMs
   while (true) {
-    if (fromBlock <= latest) {
+    while (fromBlock <= latest) {
+      // A search resumed from long ago reads at most a lookback window per request.
+      const toBlock = fromBlock + lookbackBlocks < latest ? fromBlock + lookbackBlocks : latest
       const logs = await getLogs(client, {
         address: parameters.portal,
         event: withdrawalProcessed,
@@ -268,12 +291,18 @@ export async function waitForSettledWithdrawal(
           ...(parameters.to ? { to: parameters.to } : {}),
         },
         fromBlock,
-        toBlock: latest,
+        toBlock,
       })
       const [log] = logs
       if (log?.transactionHash && log.args.senderTag)
-        return { hash: log.transactionHash, senderTag: log.args.senderTag }
-      fromBlock = latest + 1n
+        return {
+          bounced: log.args.callbackSuccess === false,
+          hash: log.transactionHash,
+          senderTag: log.args.senderTag,
+        }
+      fromBlock = toBlock + 1n
+      // Concurrent searches only move it forward: every block before it was searched.
+      if (fromBlock > (search.fromBlock ?? 0n)) search.fromBlock = fromBlock
     }
     if (Date.now() + pollingIntervalMs > deadline)
       throw new Error(

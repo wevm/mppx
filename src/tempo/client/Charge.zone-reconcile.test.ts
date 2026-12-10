@@ -1,0 +1,248 @@
+import { Challenge, Errors } from 'mppx'
+import { tempo as tempo_client } from 'mppx/client'
+import { Mppx, tempo } from 'mppx/server'
+import { createClient, custom, defineChain } from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
+import { tempoModerato } from 'viem/chains'
+import { afterEach, describe, expect, test } from 'vp/test'
+
+import * as FundsMoved from '../../client/internal/FundsMoved.js'
+import * as MethodResponse from '../../client/internal/MethodResponse.js'
+import * as PendingSettlement from '../../client/internal/PendingSettlement.js'
+
+const mocks = vi.hoisted(() => ({
+  /** What a search for a settlement finds: nothing yet, a settlement, or a bounced payout. */
+  outcome: 'none' as 'none' | 'settled' | 'bounced',
+  searches: [] as { search: object; timeoutMs: number }[],
+  sent: [] as string[],
+}))
+
+vi.mock('viem/actions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('viem/actions')>()),
+  prepareTransactionRequest: vi.fn(async () => ({})),
+  sendRawTransactionSync: vi.fn(async () => {
+    const transactionHash = `0x${(mocks.sent.length + 1).toString(16).padStart(64, '0')}`
+    mocks.sent.push(transactionHash)
+    return { blockNumber: 1n, logs: [], status: 'success', transactionHash }
+  }),
+  signTransaction: vi.fn(async () => `0x76${'00'.repeat(32)}${mocks.sent.length}`),
+}))
+
+vi.mock('viem/tempo', async (importOriginal) => {
+  const original = await importOriginal<typeof import('viem/tempo')>()
+  return {
+    ...original,
+    Actions: {
+      ...original.Actions,
+      zone: { ...original.Actions.zone, getWithdrawalFee: vi.fn(async () => 0n) },
+    },
+  }
+})
+
+vi.mock('../internal/zone.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../internal/zone.js')>()),
+  senderTagCandidates: vi.fn(
+    async (_: unknown, { transactionHash }: { transactionHash: string }) => [transactionHash],
+  ),
+  waitForSettledWithdrawal: vi.fn(
+    async (
+      _: unknown,
+      {
+        search,
+        senderTags,
+        timeoutMs,
+      }: { search: object; senderTags: string[]; timeoutMs: number },
+    ) => {
+      mocks.searches.push({ search, timeoutMs })
+      if (mocks.outcome === 'none') throw new Error('did not settle')
+      return { bounced: mocks.outcome === 'bounced', hash: senderTags[0], senderTag: senderTags[0] }
+    },
+  ),
+}))
+
+const merchant = '0x2222222222222222222222222222222222222222'
+const currency = '0x20c0000000000000000000000000000000000001'
+const origin = 'https://example.com'
+const payer = privateKeyToAccount(
+  '0x0000000000000000000000000000000000000000000000000000000000000001',
+)
+
+const l1 = createClient({
+  chain: tempoModerato,
+  transport: custom({
+    async request({ method }) {
+      if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
+      throw new Error(`l1: ${method}`)
+    },
+  }),
+})
+
+const zone = createClient({
+  account: payer,
+  chain: defineChain({ ...tempoModerato, id: 1_424_310_003, name: 'Zone' }),
+  transport: custom({
+    async request({ method }) {
+      throw new Error(`zone: ${method}`)
+    },
+  }),
+})
+
+async function challenge(request: Record<string, unknown> = {}) {
+  const server = Mppx.create({
+    realm: 'api.example.com',
+    secretKey: 'test-secret-key-test-secret-key-32',
+    methods: [
+      tempo.charge({ account: merchant, currency, getClient: () => l1, testnet: true, zones: [3] }),
+    ],
+  })
+  const result = await server.charge({ amount: '1', decimals: 6, ...request })(new Request(origin))
+  if (result.status !== 402) throw new Error('Expected challenge')
+  return Challenge.fromResponse(result.challenge)
+}
+
+function parameters(c: Challenge.Challenge, from: string | undefined = origin) {
+  const parameters = { challenge: c as never, context: {} }
+  if (from) MethodResponse.attachOrigin(parameters, from)
+  return parameters
+}
+
+/** Sends a withdrawal for a first challenge that has not settled when the client stops waiting. */
+async function unsettled() {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const method = tempo_client.charge({
+    getClient: () => l1,
+    zone: { client: zone, settlementTimeoutMs: 1_000 },
+  })
+  const first = await challenge()
+  const error = await method.createCredential(parameters(first)).catch((error: Error) => error)
+  expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+  expect(mocks.sent).toHaveLength(1)
+  return { first, method, window: new Date(first.expires!).getTime() + 5 * 60_000 }
+}
+
+afterEach(() => {
+  mocks.outcome = 'none'
+  mocks.searches.length = 0
+  mocks.sent.length = 0
+  vi.useRealTimers()
+})
+
+describe.each([
+  ['the same terms', {}],
+  ['other terms', { amount: '2' }],
+])(
+  'tempo.charge client: a new challenge with %s after an earlier withdrawal can no longer be redeemed',
+  (_, request) => {
+    test('reports the earlier withdrawal once when it settled, then pays', async () => {
+      const { first, method, window } = await unsettled()
+      vi.setSystemTime(window + 1)
+      mocks.outcome = 'settled'
+      const error = await method
+        .createCredential(parameters(await challenge(request)))
+        .catch((error: Error) => error)
+      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      const report = error as Errors.ZoneSettlementPendingError
+      expect(report.settled).toBe(true)
+      expect(report.challengeId).toBe(first.id)
+      expect(report.senderTag).toBe(mocks.sent[0])
+      expect(report.message).toContain('settled on Tempo after that challenge could no longer')
+      expect(FundsMoved.isNotMoved(error)).toBe(true)
+      expect(mocks.sent).toHaveLength(1)
+
+      // Reported once: a new challenge after that is a new payment.
+      await method.createCredential(parameters(await challenge(request))).catch(() => {})
+      expect(mocks.sent).toHaveLength(2)
+    })
+
+    test('reports no sender tag to an unknown origin', async () => {
+      const { first, method, window } = await unsettled()
+      vi.setSystemTime(window + 1)
+      mocks.outcome = 'settled'
+      const error = await method
+        .createCredential(parameters(await challenge(request), ''))
+        .catch((error: Error) => error)
+      expect((error as Errors.ZoneSettlementPendingError).settled).toBe(true)
+      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+      expect((error as Errors.ZoneSettlementPendingError).senderTags).toEqual([])
+      expect(mocks.sent).toHaveLength(1)
+    })
+
+    test('pays when the earlier withdrawal bounced', async () => {
+      const { method, window } = await unsettled()
+      vi.setSystemTime(window + 1)
+      mocks.outcome = 'bounced'
+      await method.createCredential(parameters(await challenge(request))).catch(() => {})
+      expect(mocks.sent).toHaveLength(2)
+    })
+
+    test('fails closed while the earlier withdrawal has not settled, searching on from the first search', async () => {
+      const { first, method, window } = await unsettled()
+      vi.setSystemTime(window + 1)
+      for (let i = 0; i < 2; i++) {
+        const error = await method
+          .createCredential(parameters(await challenge(request)))
+          .catch((error: Error) => error)
+        expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+        expect((error as Errors.ZoneSettlementPendingError).settled).toBe(false)
+        expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+      }
+      expect(mocks.sent).toHaveLength(1)
+      // Every search for the withdrawal resumes the one its payment started, and looks once.
+      expect(mocks.searches).toHaveLength(3)
+      expect(new Set(mocks.searches.map(({ search }) => search)).size).toBe(1)
+      expect(mocks.searches.slice(1).map(({ timeoutMs }) => timeoutMs)).toEqual([0, 0])
+    })
+
+    test('shares one search between concurrent challenges and reports a settlement once', async () => {
+      const { method, window } = await unsettled()
+      vi.setSystemTime(window + 1)
+      mocks.outcome = 'settled'
+      const results = await Promise.allSettled([
+        method.createCredential(parameters(await challenge(request))),
+        method.createCredential(parameters(await challenge(request))),
+      ])
+      const reports = results.filter(
+        (result) =>
+          result.status === 'rejected' &&
+          (result.reason as Errors.ZoneSettlementPendingError).settled,
+      )
+      expect(reports).toHaveLength(1)
+      // The settlement search for the earlier withdrawal ran once, then the other paid afresh.
+      expect(mocks.searches.filter(({ timeoutMs }) => timeoutMs === 0)).toHaveLength(1)
+      expect(mocks.sent).toHaveLength(2)
+    })
+  },
+)
+
+describe('tempo.charge client: other terms after an earlier withdrawal can no longer be redeemed', () => {
+  test('pay again after the redemption grace, while its own terms keep failing closed', async () => {
+    const { method, window } = await unsettled()
+    vi.setSystemTime(window + 1)
+    await expect(
+      method.createCredential(parameters(await challenge({ amount: '2' }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    vi.setSystemTime(window + 5 * 60_000 + 2)
+    await expect(method.createCredential(parameters(await challenge()))).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(mocks.sent).toHaveLength(1)
+    await method.createCredential(parameters(await challenge({ amount: '2' }))).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
+describe('PendingSettlement.resume after a settled withdrawal is reported', () => {
+  test('does not create the credential again, which would pay anew', async () => {
+    const { method, window } = await unsettled()
+    vi.setSystemTime(window + 1)
+    mocks.outcome = 'settled'
+    const next = await challenge()
+    const error = await PendingSettlement.resume(() => method.createCredential(parameters(next)), {
+      attempts: 3,
+    }).catch((error: Error) => error)
+    expect((error as Errors.ZoneSettlementPendingError).settled).toBe(true)
+    expect(mocks.sent).toHaveLength(1)
+  })
+})

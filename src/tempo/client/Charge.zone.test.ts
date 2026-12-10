@@ -657,17 +657,26 @@ describe('tempo.charge client zone selection', () => {
       expect(calls).toHaveLength(sent)
     })
 
-    test('withdraws again after the first challenge can no longer be redeemed', async () => {
+    test('fails closed after the first challenge can no longer be redeemed, until its hold ends', async () => {
       const { calls, first, method, sent } = await outstanding('https://example.com')
-      vi.useFakeTimers({
-        now: new Date(first.expires!).getTime() + 5 * 60_000 + 1,
-        toFake: ['Date'],
-      })
+      const window = new Date(first.expires!).getTime() + 5 * 60_000
+      vi.useFakeTimers({ now: window + 1, toFake: ['Date'] })
       try {
+        // Its transaction may have been sent and may have paid, and no lookup can tell.
         const error = await method
           .createCredential(parameters(await challenge(), 'https://example.com'))
           .catch((error: Error) => error)
-        expect(error).not.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+        expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+        expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+        expect(FundsMoved.isNotMoved(error)).toBe(true)
+        expect(calls).toHaveLength(sent)
+
+        // Held for the redemption grace from then, it stops blocking a new payment after that.
+        vi.setSystemTime(window + 5 * 60_000 + 2)
+        const next = await method
+          .createCredential(parameters(await challenge(), 'https://example.com'))
+          .catch((error: Error) => error)
+        expect(next).not.toBeInstanceOf(Errors.ZoneSettlementPendingError)
       } finally {
         vi.useRealTimers()
       }
@@ -690,10 +699,45 @@ describe('tempo.charge client zone selection', () => {
       expect(calls).toHaveLength(2)
     })
 
-    test('withdraws for a challenge with other terms', async () => {
+    test('fails closed for a challenge with another amount', async () => {
+      const { calls, first, method, sent } = await outstanding('https://example.com')
+      const error = await method
+        .createCredential(parameters(await challenge({ amount: '2' }), 'https://example.com'))
+        .catch((error: Error) => error)
+      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+      expect(FundsMoved.isNotMoved(error)).toBe(true)
+      expect(calls).toHaveLength(sent)
+    })
+
+    test('fails closed for a challenge with other terms from an unknown origin', async () => {
+      const { calls, first, method, sent } = await outstanding('https://example.com')
+      const error = await method
+        .createCredential(parameters(await challenge({ amount: '2' })))
+        .catch((error: Error) => error)
+      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+      expect(calls).toHaveLength(sent)
+    })
+
+    test.each([
+      [
+        'another recipient',
+        { amount: '2', recipient: '0x3333333333333333333333333333333333333333' },
+      ],
+      ['another route', { amount: '2', scope: 'other-route' }],
+    ])('withdraws for a challenge with other terms to %s', async (_, request) => {
       const { calls, method, sent } = await outstanding('https://example.com')
       await method
-        .createCredential(parameters(await challenge({ amount: '2' }), 'https://example.com'))
+        .createCredential(parameters(await challenge(request), 'https://example.com'))
+        .catch(() => {})
+      expect(calls.length).toBeGreaterThan(sent)
+    })
+
+    test('withdraws for a challenge with other terms from another origin', async () => {
+      const { calls, method, sent } = await outstanding('https://example.com')
+      await method
+        .createCredential(parameters(await challenge({ amount: '2' }), 'https://other.example'))
         .catch(() => {})
       expect(calls.length).toBeGreaterThan(sent)
     })
