@@ -129,16 +129,28 @@ export function registerBroadcastHash<const method extends Method.AnyClient>(
 /**
  * Returns the hash of the payment the client already broadcast for `credential`, if any: its
  * funds moved whatever the server answers, so paying a new Challenge for it would pay twice.
+ * Throws when the method can't read the credential (such as one over the size limit), which
+ * doesn't show that nothing was broadcast.
  */
 export function getBroadcastHash(
   method: Method.AnyClient,
   credential: string | Credential.Credential,
 ): string | undefined {
+  if (typeof credential !== 'string') return decodedBroadcastHashes.get(method)?.(credential)
+  return broadcastHashes.get(method)?.(credential)
+}
+
+/**
+ * Whether `value` reads as a Payment credential: a serialized one (`Payment <token>`) within the
+ * size limit, or a decoded one such as MCP `_meta["org.paymentauth/credential"]`.
+ */
+export function isReadableCredential(value: unknown): boolean {
+  if (typeof value !== 'string') return parseDecodedCredential(value) !== undefined
   try {
-    if (typeof credential !== 'string') return decodedBroadcastHashes.get(method)?.(credential)
-    return broadcastHashes.get(method)?.(credential)
+    Credential.deserialize(value)
+    return true
   } catch {
-    return undefined
+    return false
   }
 }
 
@@ -202,7 +214,11 @@ function classifyAttachedBroadcastPayment(
       }
     } else if (broadcastHashes.has(method)) {
       const candidate = getSerialized()
-      transactionHash = candidate ? getBroadcastHash(method, candidate) : undefined
+      try {
+        transactionHash = candidate ? getBroadcastHash(method, candidate) : undefined
+      } catch {
+        transactionHash = undefined
+      }
     }
     if (transactionHash)
       return { challenge: parsed.challenge, credential: getSerialized(), transactionHash }
