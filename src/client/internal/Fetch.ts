@@ -524,6 +524,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }
+        // A single-use body (a stream) went with the first request and can't be sent again: a
+        // payment for this Challenge would reach no request, so its 402 is final.
+        if (isSingleUseBody(fetchInit.body)) return response
 
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
@@ -1466,6 +1469,19 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
 /** Whether `init` sends a stream body, which can't be sent again without buffering it. */
 function isStreamBody(init: RequestInit | undefined): boolean {
   return typeof ReadableStream !== 'undefined' && init?.body instanceof ReadableStream
+}
+
+/**
+ * Whether a request `body` can be read only once, as a stream or an async iterable can, so the
+ * request that sent it can't send it again.
+ */
+function isSingleUseBody(body: unknown): boolean {
+  if (isStreamBody({ body } as RequestInit)) return true
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    typeof (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function'
+  )
 }
 
 function cloneRequestInput(input: RequestInfo | URL): RequestInfo | URL {

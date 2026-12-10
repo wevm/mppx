@@ -3235,6 +3235,77 @@ describe('Fetch.from: 402 retry path', () => {
     },
   )
 
+  test.each([
+    {
+      label: 'stream',
+      toBody: (text: string) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(text))
+            controller.close()
+          },
+        }),
+    },
+    {
+      label: 'async iterable',
+      toBody: (text: string) =>
+        (async function* () {
+          yield new TextEncoder().encode(text)
+        })(),
+    },
+  ])('returns the 402 for a $label body instead of paying', async ({ toBody }) => {
+    const createCredential = vi.fn(async () => 'credential')
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      // The first request reads the body, as a real fetch does.
+      await new Request(input, init).text()
+      return make402()
+    })
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+
+    const response = await fetch('https://example.com/upload', {
+      body: toBody('upload'),
+      duplex: 'half',
+      method: 'POST',
+    } as RequestInit)
+
+    expect(response.status).toBe(402)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(mockFetch).toHaveBeenCalledOnce()
+  })
+
+  test('pays a 402 for a Request input with a stream body, sending the body again', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    const bodies: string[] = []
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      bodies.push(await request.text())
+      return request.headers.has('Authorization') ? new Response('OK') : make402()
+    })
+    const fetch = Fetch.from({
+      fetch: mockFetch as typeof globalThis.fetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const request = new Request('https://example.com/upload', {
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('upload'))
+          controller.close()
+        },
+      }),
+      duplex: 'half',
+      method: 'POST',
+    } as RequestInit)
+
+    const response = await fetch(request)
+
+    expect(response.status).toBe(200)
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(bodies).toEqual(['upload', 'upload'])
+  })
+
   test('pays when an unrelated Authorization scheme gets a 402', async () => {
     const createCredential = vi.fn(async () => 'credential')
     let requests = 0
