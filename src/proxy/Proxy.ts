@@ -754,7 +754,9 @@ function createFetchProxy(
 /**
  * Maps an upstream `Location` onto the proxy. A relative or same-origin
  * `Location` would otherwise resolve against the proxy's origin and send the
- * client (and, for a 307 or 308, its body) to another mounted service.
+ * client (and, for a 307 or 308, its body) to another mounted service. Any other
+ * `Location` is dropped: a client that follows it would send the identity headers
+ * the proxy keeps from upstreams to an origin the service chose.
  */
 function rewriteLocation(
   response: Response,
@@ -769,17 +771,16 @@ function rewriteLocation(
   try {
     resolved = new URL(location, requestUrl)
   } catch {}
-  // A `Location` on another origin already points away from the proxy.
-  if (resolved && resolved.origin !== targetUrl.origin) return response
-
   const base = targetUrl.pathname === '/' ? '' : targetUrl.pathname
   const headers = new globalThis.Headers(response.headers)
   const path =
-    resolved && (resolved.pathname === base || resolved.pathname.startsWith(`${base}/`))
+    resolved &&
+    resolved.origin === targetUrl.origin &&
+    (resolved.pathname === base || resolved.pathname.startsWith(`${base}/`))
       ? resolved.pathname.slice(base.length) || '/'
       : undefined
-  // A path outside the service's base URL, or with an empty segment the proxy would drop
-  // before forwarding it, has no address on the proxy.
+  // Another origin, a path outside the service's base URL, or a path with an empty segment
+  // the proxy would drop before forwarding it, has no address on the proxy.
   if (resolved && path !== undefined && !path.includes('//'))
     headers.set('location', `${mountPath}${path}${resolved.search}${resolved.hash}`)
   else headers.delete('location')
