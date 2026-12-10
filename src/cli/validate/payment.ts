@@ -622,6 +622,13 @@ async function attemptStripePayment(
   const tokenDisplay = currency?.length === 3 ? currency.toUpperCase() : ''
   const paymentDesc = `${amountDisplay}${tokenDisplay ? ` ${tokenDisplay}` : ''} via Stripe${isStripeTestKey ? ' (testmode)' : ''}`
 
+  // A test key cannot pay a live mode challenge: report the server's mode instead of a failed payment.
+  const methodDetails = request.methodDetails as { livemode?: unknown } | undefined
+  if (isStripeTestKey && methodDetails?.livemode === true) {
+    results.push(skipLivemode(tag))
+    return
+  }
+
   if (isStripeTestKey) {
     if (!options.silent) console.log(pc.dim(`    Attempting: ${paymentDesc}`))
   } else if (!options.yes && !ctx.isInteractive) {
@@ -690,13 +697,7 @@ async function attemptStripePayment(
     if (resp.status >= 200 && resp.status < 300) {
       results.push(check(`${tag}: successful`, `HTTP ${resp.status}`))
     } else {
-      results.push(
-        skip(
-          `${tag}: server is in livemode`,
-          undefined,
-          'Run your server with a Stripe test key to automatically validate Stripe payments in testmode.',
-        ),
-      )
+      results.push(skipLivemode(tag))
     }
     return
   }
@@ -711,6 +712,14 @@ async function attemptStripePayment(
     verbose,
     undefined,
     Challenge.credentialHeader(challenge),
+  )
+}
+
+function skipLivemode(tag: string): CheckResult {
+  return skip(
+    `${tag}: server is in livemode`,
+    undefined,
+    'Run your server with a Stripe test key to automatically validate Stripe payments in testmode.',
   )
 }
 

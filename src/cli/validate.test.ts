@@ -1238,6 +1238,37 @@ describe('validate: JSON mode', () => {
   })
 })
 
+test('Stripe test key skips a live mode challenge', async () => {
+  const challenge = makeChallenge({
+    method: 'stripe',
+    request: {
+      amount: '100',
+      currency: 'usd',
+      methodDetails: { networkId: 'profile_test123', paymentMethodTypes: ['card'], livemode: true },
+    },
+  })
+  let paid = false
+  const server = await mppServer(challenge)
+  const previousKey = process.env.MPPX_STRIPE_SECRET_KEY
+  process.env.MPPX_STRIPE_SECRET_KEY = 'sk_test_example'
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes('api.stripe.com')) paid = true
+    return previousFetch(input, init)
+  }) as typeof fetch
+  try {
+    const { output, exitCode } = await serve(['validate', server.url, '--outputJson'])
+    expect(output).toContain('server is in livemode')
+    expect(output).not.toContain('Payment [stripe]: submitted')
+    expect(exitCode ?? 0).toBe(0)
+    expect(paid).toBe(false)
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousKey === undefined) delete process.env.MPPX_STRIPE_SECRET_KEY
+    else process.env.MPPX_STRIPE_SECRET_KEY = previousKey
+  }
+})
+
 test.each([
   { kind: 'method', yes: true, status: 200 },
   { kind: 'method', yes: true, status: 500 },
