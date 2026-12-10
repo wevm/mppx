@@ -44,7 +44,7 @@ import {
   reportSessionSettlementFailure,
   trackSendAttempts,
 } from './Settlement.js'
-import { verifiedPayer } from './SponsorshipLimit.js'
+import * as SponsorshipLimit from './SponsorshipLimit.js'
 
 /** Returns the effective voucher signer for a TIP-1034 descriptor. */
 export function authorizedSigner(descriptor: Channel.ChannelDescriptor): Address {
@@ -201,7 +201,10 @@ export async function assertCredentialSourceIsPayer(
     const { signature, keyAuthorization } = TxEnvelopeTempo.deserialize(
       serializedTransaction as TxEnvelopeTempo.Serialized,
     )
-    const signer = signature?.type === 'configurable' ? null : verifiedPayer(serializedTransaction)
+    const signer =
+      signature?.type === 'configurable'
+        ? null
+        : SponsorshipLimit.verifiedPayer(serializedTransaction)
     if (signature?.type === 'configurable')
       valid = await verifyConfigurableTransactionPayer(serializedTransaction, payer, client)
     else if (signer && signature?.type !== 'keychain') valid = isAddressEqual(signer, payer)
@@ -466,6 +469,8 @@ export type BroadcastCredentialPayloadParameters = {
   lastOnChainVerified: Map<Hex, number>
   /** Minimum allowed voucher delta in raw units. */
   minVoucherDelta: bigint
+  /** Daily limit a sponsored close that captures nothing counts against. See `session.Parameters.sponsorshipLimit`. */
+  sponsorshipLimit?: SponsorshipLimit.Resolved | undefined
   /** Callback invoked after an on-chain settlement or close transaction is confirmed. */
   onSessionSettlement?: OnSessionSettlement | undefined
   /** Callback invoked when a scheduled settlement or close transaction fails. */
@@ -1492,6 +1497,21 @@ async function handleCloseCredential(
   let captureAmount = uint96(channel.spent > state.settled ? channel.spent : state.settled)
   if (captureAmount > state.deposit)
     throw new AmountExceedsDepositError({ reason: 'close capture amount exceeds on-chain deposit' })
+  // A sponsored close that captures nothing pays fees for no revenue, so it counts against the
+  // payer's daily sponsored transactions. Over the limit the payer closes the channel on chain.
+  if (
+    parameters.feePayer &&
+    parameters.sponsorshipLimit &&
+    captureAmount === 0n &&
+    !(await SponsorshipLimit.reserve(parameters.sponsorshipLimit.store, {
+      chainId,
+      payer: channel.payer,
+      perDay: parameters.sponsorshipLimit.perDay,
+    }))
+  )
+    throw new VerificationFailedError({
+      reason: 'daily sponsored transaction limit reached; close the channel on chain',
+    })
   const now = Math.floor(Date.now() / 1000) || 1
   const pendingCloseStartedAt = BigInt(now)
   let pendingCloseMarked = false

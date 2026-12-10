@@ -225,19 +225,35 @@ describe('SponsorshipLimit.verifiedPayer', () => {
   })
 })
 
+describe('SponsorshipLimit.resolve', () => {
+  test('is on by default and counts in the session store', () => {
+    const store = Store.memory()
+    expect(SponsorshipLimit.resolve(undefined, store)).toEqual({ perDay: 10, store })
+    expect(SponsorshipLimit.resolve({ perDay: 3 }, store)).toEqual({ perDay: 3, store })
+    const own = Store.memory()
+    expect(SponsorshipLimit.resolve({ store: own }, store)).toEqual({ perDay: 10, store: own })
+    expect(SponsorshipLimit.resolve(false, store)).toBeUndefined()
+  })
+
+  test('rejects an invalid allowance', () => {
+    expect(() => SponsorshipLimit.assertParameters({ perDay: -1 })).toThrow(/non-negative/)
+    expect(() => SponsorshipLimit.assertParameters({ perDay: 1.5 })).toThrow(/non-negative/)
+    expect(() => SponsorshipLimit.assertParameters(false)).not.toThrow()
+  })
+})
+
 describe('SponsorshipLimit.reserve', () => {
-  test('allows the default five sponsored opens per payer per UTC day', async () => {
+  test('allows the default ten sponsored transactions per payer per UTC day', async () => {
     const store = Store.memory()
     const now = new Date('2026-10-20T12:00:00.000Z')
     const reservations = await Promise.all(
-      Array.from({ length: 6 }, () =>
-        SponsorshipLimit.reserve(store, { action: 'open', chainId: 4217, payer: victim, now }),
+      Array.from({ length: 11 }, () =>
+        SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
       ),
     )
-    expect(reservations.filter(Boolean)).toHaveLength(5)
+    expect(reservations.filter(Boolean)).toHaveLength(10)
     await expect(
       SponsorshipLimit.reserve(store, {
-        action: 'open',
         chainId: 4217,
         payer: victim,
         now: new Date('2026-10-21T00:00:00.000Z'),
@@ -245,18 +261,31 @@ describe('SponsorshipLimit.reserve', () => {
     ).resolves.toBe(true)
   })
 
-  test('counts top-ups, chains, and payers separately', async () => {
+  test('counts chains and payers separately', async () => {
     const store = Store.memory()
     const now = new Date('2026-10-20T12:00:00.000Z')
-    const reserve = (parameters: { action: 'open' | 'topUp'; chainId: number; payer: string }) =>
+    const reserve = (parameters: { chainId: number; payer: string }) =>
       SponsorshipLimit.reserve(store, { ...parameters, now, perDay: 1 })
-    await expect(reserve({ action: 'open', chainId: 4217, payer: victim })).resolves.toBe(true)
-    await expect(reserve({ action: 'open', chainId: 4217, payer: victim })).resolves.toBe(false)
-    await expect(reserve({ action: 'topUp', chainId: 4217, payer: victim })).resolves.toBe(true)
-    await expect(reserve({ action: 'open', chainId: 42431, payer: victim })).resolves.toBe(true)
-    await expect(reserve({ action: 'open', chainId: 4217, payer: payer.address })).resolves.toBe(
-      true,
-    )
+    await expect(reserve({ chainId: 4217, payer: victim })).resolves.toBe(true)
+    await expect(reserve({ chainId: 4217, payer: victim })).resolves.toBe(false)
+    await expect(reserve({ chainId: 42431, payer: victim })).resolves.toBe(true)
+    await expect(reserve({ chainId: 4217, payer: payer.address })).resolves.toBe(true)
+  })
+
+  test("keeps counting a day's usage recorded as separate opens and top-ups", async () => {
+    const store = Store.memory()
+    await store.put(`mppx:session:sponsorship:4217:${victim}`, {
+      day: '2026-10-20',
+      open: 5,
+      topUp: 4,
+    })
+    const now = new Date('2026-10-20T12:00:00.000Z')
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(true)
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(false)
   })
 })
 
@@ -284,7 +313,7 @@ describe('SponsorshipLimit.limitFeePayer', () => {
       payload: openPayload(),
     })
     await expect(
-      SponsorshipLimit.reserve(store, { action: 'open', chainId: 4217, payer: victim, perDay: 1 }),
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, perDay: 1 }),
     ).resolves.toBe(true)
   })
 
@@ -293,7 +322,7 @@ describe('SponsorshipLimit.limitFeePayer', () => {
       SponsorshipLimit.limitFeePayer({
         chainId: 4217,
         feePayer: true,
-        limit: { store: Store.memory() },
+        limit: { perDay: 10, store: Store.memory() },
         payload: openPayload('0x76deadbeef'),
       }),
     ).resolves.toBeUndefined()
