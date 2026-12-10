@@ -2240,7 +2240,8 @@ export default defineConfig({ methods: [push] })
       `.trim(),
       )
       const first = alphaChallenge({ method: 'tempo' })
-      const second = alphaChallenge({ method: 'tempo' })
+      const second = alphaChallenge({ amount: '2', method: 'tempo' })
+      expect(second.id).not.toBe(first.id)
       const { httpServer, requests } = await roundsServer((credential) => {
         if (!credential) return { challenges: [first] }
         if (credential.challenge.id === first.id) return { challenges: [second], truncated }
