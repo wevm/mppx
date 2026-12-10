@@ -781,6 +781,29 @@ describe('superviseCloses', () => {
     })
   })
 
+  test('reports an underpaid close as unrecovered when the channel row is gone', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockImplementation(async () => {
+      // The row is removed while the close confirms, so the finalization write has nothing to update.
+      await store.updateChannel(channelId, () => null)
+      return { logs: [closedLog(channelId, 300n, 700n)] } as never
+    })
+
+    const supervision = await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      store,
+    })
+
+    expect(supervision).toMatchObject({
+      closed: 0,
+      unrecovered: 1,
+      channels: [{ channelId, outcome: 'unrecovered', txHash }],
+    })
+  })
+
   test('answers a close request with a payee close capturing spent', async () => {
     const store = await seed()
     mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })

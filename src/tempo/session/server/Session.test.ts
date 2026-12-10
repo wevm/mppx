@@ -5393,6 +5393,20 @@ describe('onSessionSettlement', () => {
     )
   })
 
+  test('rejects a store without atomic updates at construction', () => {
+    const memory = Store.memory()
+    const rawStore: Store.Store = {
+      get: memory.get.bind(memory),
+      put: memory.put.bind(memory),
+      delete: memory.delete.bind(memory),
+    }
+
+    // Callers without type checking can still pass a store that lacks `update`.
+    expect(() => createServer({ store: rawStore as never })).toThrow(
+      'tempo.session() requires a store with an atomic `update` method',
+    )
+  })
+
   test('refuses charges and credits on a store without atomic updates', async () => {
     const memory = Store.memory()
     const rawStore: Store.Store = {

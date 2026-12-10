@@ -543,7 +543,7 @@ async function closeAtSpend(
     if (checkpointError)
       throw new SettlementCheckpointError({ cause: checkpointError.cause, txHash })
     return {
-      outcome: finalized && settledToPayee < finalized.spent ? 'unrecovered' : 'closed',
+      outcome: settledToPayee < (finalized?.spent ?? channel.spent) ? 'unrecovered' : 'closed',
       txHash,
     }
   } catch (error) {

@@ -377,6 +377,12 @@ export function session<const parameters extends session.Parameters>(
   const onSessionSettlementFailure = parameters.onSessionSettlementFailure
 
   const store = ChannelStore.fromStore(rawStore)
+  // Charges and credits need writes serialized across processes. Rejecting other stores here,
+  // instead of on the first charge, keeps a paid open from being funded and then refused.
+  if (store.atomic === false)
+    throw new Error(
+      'tempo.session() requires a store with an atomic `update` method, such as `Store.memory()`, `Store.redis()` or `Store.cloudflare()` with `update`.',
+    )
   const lastOnChainVerified = new Map<Hex, number>()
   const { account, feePayer, remoteFeePayer, recipient } = Account.resolve(parameters)
   const configuredFeePayer =
