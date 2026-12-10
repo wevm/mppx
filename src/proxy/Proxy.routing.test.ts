@@ -47,6 +47,21 @@ describe('route matching', () => {
     expect(String(fetch.mock.calls[0]![0])).toBe('https://upstream.example/articles/a%20b')
   })
 
+  test('behavior: forwards a trailing slash and prices the path as the route without it', async () => {
+    const fetch = vi.fn(
+      async (_input: URL | RequestInfo, _init?: RequestInit) => new Response('ok'),
+    )
+    const proxy = createProxy(fetch)
+
+    const paid = await proxy.fetch(new Request('https://proxy.example/news/articles/search/'))
+    expect(paid.status).toBe(402)
+    expect(fetch).not.toHaveBeenCalled()
+
+    const free = await proxy.fetch(new Request('https://proxy.example/news/articles/1/'))
+    expect(free.status).toBe(200)
+    expect(String(fetch.mock.calls[0]![0])).toBe('https://upstream.example/articles/1/')
+  })
+
   test('error: returns 404 for a path segment an upstream may split or rewrite', async () => {
     const fetch = vi.fn(async () => new Response('ok'))
     const proxy = createProxy(fetch)
@@ -94,6 +109,8 @@ describe('route matching', () => {
       ['https://upstream.example/v1', '/v1', '/api/news/'],
       ['https://upstream.example/v1', '/other/capture', null],
       ['https://upstream.example/v1', '/v10/capture', null],
+      ['https://upstream.example/v1', '/v1/forms/submit/', '/api/news/forms/submit/'],
+      ['https://upstream.example/v1', '/v1/forms//submit', null],
     ]
     for (const [baseUrl, location, expected] of cases) {
       const fetch = vi.fn(

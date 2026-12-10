@@ -141,7 +141,8 @@ export function create(config: create.Config): Proxy {
     const { service, proxy } = entry
 
     // Routes, and so prices, match the path as the upstream decodes it.
-    const routePath = Route.decode(upstreamPath)
+    // Routes match a path with or without its trailing slash, as before it was forwarded.
+    const routePath = Route.decode(upstreamPath.replace(/(.)\/$/, '$1'))
     if (routePath === null) return new Response('Not Found', { status: 404 })
 
     const exactMatch = Route.match(service.routes, request.method, routePath)
@@ -773,12 +774,14 @@ function rewriteLocation(
 
   const base = targetUrl.pathname === '/' ? '' : targetUrl.pathname
   const headers = new globalThis.Headers(response.headers)
-  if (resolved && (resolved.pathname === base || resolved.pathname.startsWith(`${base}/`)))
-    headers.set(
-      'location',
-      `${mountPath}${resolved.pathname.slice(base.length) || '/'}${resolved.search}${resolved.hash}`,
-    )
-  // A path outside the service's base URL has no address on the proxy.
+  const path =
+    resolved && (resolved.pathname === base || resolved.pathname.startsWith(`${base}/`))
+      ? resolved.pathname.slice(base.length) || '/'
+      : undefined
+  // A path outside the service's base URL, or with an empty segment the proxy would drop
+  // before forwarding it, has no address on the proxy.
+  if (resolved && path !== undefined && !path.includes('//'))
+    headers.set('location', `${mountPath}${path}${resolved.search}${resolved.hash}`)
   else headers.delete('location')
 
   return new Response(response.body, {

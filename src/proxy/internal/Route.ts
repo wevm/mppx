@@ -11,13 +11,19 @@ export function pathname(url: URL, basePath?: string): string | null {
   return pathname
 }
 
-/** Splits a `/{serviceId}/rest/of/path` pathname into its service ID and upstream path. */
+/**
+ * Splits a `/{serviceId}/rest/of/path` pathname into its service ID and upstream path. The
+ * upstream path keeps a trailing slash, which an upstream may redirect to, and collapses
+ * repeated slashes.
+ */
 export function parse(pathname: string): { serviceId: string; upstreamPath: string } | null {
   const segments = pathname.split('/').filter(Boolean)
   const serviceId = segments[0]
   if (!serviceId) return null
 
-  const upstreamPath = `/${segments.slice(1).join('/')}`
+  const rest = segments.slice(1)
+  const trailingSlash = rest.length > 0 && pathname.endsWith('/')
+  const upstreamPath = `/${rest.join('/')}${trailingSlash ? '/' : ''}`
   return { serviceId, upstreamPath }
 }
 
@@ -29,6 +35,8 @@ export function parse(pathname: string): { serviceId: string; upstreamPath: stri
  * once its `%2e` escapes are read as `.`: route matching would read those as a different path.
  */
 export function decode(path: string): string | null {
+  // A parsed URL path without escapes holds none of the characters checked below.
+  if (!path.includes('%')) return path
   const segments = path.split('/')
   for (let i = 0; i < segments.length; i++) {
     let segment: string

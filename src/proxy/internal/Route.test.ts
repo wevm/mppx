@@ -63,6 +63,9 @@ describe('parse', () => {
   })
 
   test('error: returns null for root path', () => {
+    expect(Route.parse('/news/forms/submit/')?.upstreamPath).toBe('/forms/submit/')
+    expect(Route.parse('/news//forms//submit')?.upstreamPath).toBe('/forms/submit')
+    expect(Route.parse('/news/')?.upstreamPath).toBe('/')
     expect(Route.parse('/')).toBeNull()
   })
 
