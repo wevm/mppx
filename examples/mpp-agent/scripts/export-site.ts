@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { extname, join } from 'node:path'
 
+import { fetchPublicMedia } from '../src/policy.ts'
 import {
   answerMedia,
   indexDoc,
@@ -55,8 +56,14 @@ async function localize(
 ): Promise<{ path: string | null; poster?: string; note?: string; bytes?: number }> {
   const kind = mediaKind(url),
     tmp = join('/tmp', `export-${base}${extname(new URL(url).pathname)}`)
-  const r = await fetch(url).catch(() => null)
-  if (!r?.ok) return { path: null, note: `download failed (${r?.status ?? 'network'})` }
+  // The answer is untrusted: only public https media is downloaded into the published site.
+  let r: Response
+  try {
+    r = await fetchPublicMedia(url)
+  } catch (e) {
+    return { path: null, note: `download refused (${(e as Error).message})` }
+  }
+  if (!r.ok) return { path: null, note: `download failed (${r.status})` }
   writeFileSync(tmp, Buffer.from(await r.arrayBuffer()))
   if (kind === 'image') {
     const out = join(OUT, 'media', `${base}.jpg`)
