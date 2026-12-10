@@ -294,7 +294,7 @@ export function redactRpcUrl<error>(error: error, client: Client): error {
   if (urls.length === 0) return error
   const redact = (value: unknown) =>
     typeof value === 'string'
-      ? urls.reduce((value, url) => value.replaceAll(url, 'the Zone RPC'), value)
+      ? urls.reduce((value, url) => value.split(url).join('the Zone RPC'), value)
       : value
   const seen = new Set<unknown>()
   let current: unknown = error
