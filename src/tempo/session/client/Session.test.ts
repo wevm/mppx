@@ -1446,6 +1446,41 @@ describe('precompile client session', () => {
     expect(payload.cumulativeAmount).toBe('200')
   })
 
+  test('recovered authorization can advance by the server minimum voucher delta', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          amount: '1',
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            minVoucherDelta: '5',
+            sessionSnapshot: {
+              acceptedCumulative: '250',
+              chainId,
+              channelId,
+              deposit: '1000',
+              descriptor,
+              escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 250n),
+              requiredCumulative: '255',
+              settled: '0',
+              spent: '250',
+              units: 250,
+            },
+          },
+        }),
+        context: {},
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.cumulativeAmount).toBe('255')
+  })
+
   test('does not decrease recovered authorization below accepted snapshot headroom', async () => {
     const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
     const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })

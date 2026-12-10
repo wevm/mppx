@@ -533,6 +533,37 @@ describe('CredentialPlan', () => {
       ).toBe(105n)
     })
 
+    test('recovery cumulative can advance by the server minimum voucher delta', () => {
+      expect(
+        resolveRecoveredCumulative({
+          context: { descriptor, channelId },
+          decimals: 6,
+          minVoucherDelta: 5n,
+          requestAmount: 1n,
+          settled: 0n,
+          snapshot: snapshot({
+            acceptedCumulative: '250',
+            requiredCumulative: '255',
+            spent: '250',
+          }),
+        }),
+      ).toBe(255n)
+      expect(
+        resolveRecoveredCumulative({
+          context: { descriptor, channelId },
+          decimals: 6,
+          minVoucherDelta: 5n,
+          requestAmount: 1n,
+          settled: 0n,
+          snapshot: snapshot({
+            acceptedCumulative: '250',
+            requiredCumulative: '900',
+            spent: '250',
+          }),
+        }),
+      ).toBe(255n)
+    })
+
     test('plans manual credentials only when an explicit action includes descriptor', () => {
       const plan = planCredential({
         account,

@@ -331,6 +331,8 @@ export type ResolveRecoveredCumulativeParameters = {
   decimals: number
   /** Current request amount from the active challenge. */
   requestAmount: bigint
+  /** Minimum voucher advance the server requires (`minVoucherDelta`), in raw units. */
+  minVoucherDelta?: bigint | undefined
   /** Server snapshot for the recovered channel whose signed voucher was verified, when present. */
   snapshot?: SessionSnapshot | undefined
   /** On-chain settled amount used when no local/server accounting is available. */
@@ -444,6 +446,12 @@ function readAmount(value: unknown): bigint {
 
 function readSuggestedDeposit(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+function readMinVoucherDelta(challenge: Challenge.Challenge): bigint {
+  const methodDetails = challenge.request.methodDetails
+  const value = isObject(methodDetails) ? methodDetails.minVoucherDelta : undefined
+  return typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : 0n
 }
 
 /** Resolves raw challenge fields into the typed data required by client credential planning. */
@@ -583,17 +591,19 @@ export function resolveRecoverContext(
  * Resolves a voucher boundary that can satisfy the resumed request.
  *
  * The snapshot must already carry a verified signed voucher for `acceptedCumulative`. The result
- * never exceeds the higher of that voucher and the settled amount plus the request amount, since
- * `requiredCumulative` and `spent` are not signed.
+ * never exceeds the higher of that voucher and the settled amount, plus the larger of the request
+ * amount and the server's minimum voucher advance, since `requiredCumulative` and `spent` are
+ * not signed.
  */
 export function resolveRecoveredCumulative(
   parameters: ResolveRecoveredCumulativeParameters,
 ): bigint {
-  const { context, decimals, requestAmount, snapshot, settled } = parameters
+  const { context, decimals, minVoucherDelta = 0n, requestAmount, snapshot, settled } = parameters
 
   if (snapshot) {
     const accepted = BigInt(snapshot.acceptedCumulative)
-    const ceiling = (accepted > settled ? accepted : settled) + requestAmount
+    const advance = minVoucherDelta > requestAmount ? minVoucherDelta : requestAmount
+    const ceiling = (accepted > settled ? accepted : settled) + advance
     const proposed = [
       accepted,
       BigInt(snapshot.requiredCumulative),
@@ -900,6 +910,7 @@ async function recover(
   const cumulativeAmount = resolveRecoveredCumulative({
     context,
     decimals,
+    minVoucherDelta: readMinVoucherDelta(resolved.challenge),
     requestAmount: resolved.amount,
     settled: reusable.state.settled,
     snapshot,
