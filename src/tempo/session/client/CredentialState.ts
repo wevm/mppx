@@ -893,7 +893,9 @@ async function recover(
       token: resolved.token,
     },
   })
-  // A snapshot without a valid signed voucher for this channel cannot raise authorization.
+  // A snapshot without a valid signed voucher for this channel cannot raise authorization. The
+  // voucher is checked against the channel's own descriptor, escrow and chain rather than the
+  // ones the snapshot names, so only this channel's authorized signer can vouch for it.
   const snapshot =
     resolved.snapshot &&
     typeof resolved.snapshot.channelId === 'string' &&
@@ -901,7 +903,12 @@ async function recover(
     (await verifySessionSnapshotVoucher({
       account,
       client: resolved.client,
-      snapshot: resolved.snapshot,
+      snapshot: {
+        ...resolved.snapshot,
+        chainId: resolved.chainId,
+        descriptor,
+        escrow: resolved.escrow,
+      },
     }).then(
       () => true,
       () => false,

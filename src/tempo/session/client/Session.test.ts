@@ -6,7 +6,7 @@ import {
   decodeFunctionData,
   encodeFunctionResult,
 } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Account as TempoAccount, Secp256k1, Transaction } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vp/test'
@@ -1388,6 +1388,49 @@ describe('precompile client session', () => {
           },
         }),
         context: {},
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.channelId).toBe(channelId)
+    expect(payload.descriptor).toEqual(descriptor)
+    expect(payload.cumulativeAmount).toBe('100')
+  })
+
+  test('ignores a snapshot voucher signed by a signer the channel does not authorize', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const other = privateKeyToAccount(generatePrivateKey())
+    const signature = await Voucher.signVoucher(
+      client,
+      other,
+      { channelId, cumulativeAmount: 900n },
+      tip20ChannelEscrow,
+      chainId,
+    )
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionSnapshot: {
+              acceptedCumulative: '900',
+              chainId,
+              channelId,
+              deposit: '1000',
+              descriptor: { ...descriptor, authorizedSigner: other.address },
+              escrow: tip20ChannelEscrow,
+              highestVoucher: { channelId, cumulativeAmount: '900', signature },
+              requiredCumulative: '900',
+              settled: '0',
+              spent: '900',
+              units: 9,
+            },
+          },
+        }),
+        context: { channelId, descriptor },
       }),
     )
 
