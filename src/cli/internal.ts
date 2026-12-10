@@ -59,6 +59,7 @@ export function resolvePlugin(
 export function selectChallenge(
   challenges: readonly Challenge.Challenge[],
   config?: Config | undefined,
+  methodOpts: Record<string, string> = {},
 ):
   | ({ challenge: Challenge.Challenge } & {
       plugin?: Plugin | undefined
@@ -87,12 +88,20 @@ export function selectChallenge(
     return undefined
   }
 
+  let fallback: ReturnType<typeof selectChallenge>
   for (const challenge of challenges) {
     const resolved = resolvePlugin(challenge, config)
-    if (resolved.plugin || resolved.method) return { challenge, ...resolved }
+    if (!resolved.plugin && !resolved.method) continue
+    // Skip a challenge the plugin cannot pay with these options (such as a Stripe challenge for
+    // the other mode) when a later one can be paid; otherwise pay the first so its error is shown.
+    if (resolved.plugin?.canPay?.(challenge, methodOpts) === false) {
+      fallback ??= { challenge, ...resolved }
+      continue
+    }
+    return { challenge, ...resolved }
   }
 
-  return undefined
+  return fallback
 }
 
 export function resolveAcceptPayment(config?: Config | undefined): string | undefined {

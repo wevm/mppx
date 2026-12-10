@@ -65,6 +65,49 @@ test('preserves the configured method selected by challenge filtering', () => {
   expect(selectChallenge([challenge], { methods: [first] })).toBeUndefined()
 })
 
+describe('Stripe challenge mode', () => {
+  function stripeChallenge(id: string, livemode: boolean) {
+    return Challenge.from({
+      id,
+      realm: 'example.com',
+      method: 'stripe',
+      intent: 'charge',
+      request: {
+        amount: '100',
+        currency: 'usd',
+        decimals: 2,
+        methodDetails: { networkId: 'internal', paymentMethodTypes: ['card'], livemode },
+      },
+    })
+  }
+  const live = stripeChallenge('live', true)
+  const testMode = stripeChallenge('test', false)
+
+  test('selects the challenge for the secret key mode over an earlier one for the other mode', () => {
+    expect(
+      selectChallenge([live, testMode], undefined, { secretKey: 'sk_test_example' })?.challenge,
+    ).toBe(testMode)
+    expect(
+      selectChallenge([testMode, live], undefined, { secretKey: 'sk_live_example' })?.challenge,
+    ).toBe(live)
+  })
+
+  test('reads the secret key from MPPX_STRIPE_SECRET_KEY', () => {
+    vi.stubEnv('MPPX_STRIPE_SECRET_KEY', 'rk_test_example')
+    try {
+      expect(selectChallenge([live, testMode])?.challenge).toBe(testMode)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  test('keeps the first challenge when none matches the secret key mode', () => {
+    expect(selectChallenge([live], undefined, { secretKey: 'sk_test_example' })?.challenge).toBe(
+      live,
+    )
+  })
+})
+
 describe('retry approval', () => {
   test('allows a refreshed ID and expiry for the same payment', () => {
     expect(() =>

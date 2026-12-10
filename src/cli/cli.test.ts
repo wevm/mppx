@@ -3149,6 +3149,68 @@ describe('stripe charge', () => {
       }
     },
   )
+
+  for (const [key, livemode] of [
+    ['sk_test_fake', true],
+    ['sk_live_fake', false],
+  ] as const) {
+    test(
+      `behavior: ${key.slice(0, 7)} key does not pay a ${livemode ? 'live' : 'test'} mode challenge`,
+      { timeout: 60_000 },
+      async () => {
+        let paymentIntents = 0
+        const mockStripeClient = {
+          paymentIntents: {
+            create: async () => {
+              paymentIntents++
+              return { id: 'pi_mock_cli_mode_123', status: 'succeeded' }
+            },
+          },
+        }
+
+        const server = Mppx_server.create({
+          methods: [
+            stripe_server.charge({
+              client: mockStripeClient,
+              livemode,
+              networkId: 'internal',
+              paymentMethodTypes: ['card'],
+            }),
+          ],
+          realm: 'cli-test-stripe-mode',
+          secretKey: 'cli-test-secret-cli-test-secret-32',
+        })
+
+        const appServer = await Http.createServer(async (req, res) => {
+          const result = await Mppx_server.toNodeListener(
+            server.charge({ amount: '1', currency: 'usd', decimals: 2 }),
+          )(req, res)
+          if (result.status === 402) return
+          res.end('paid')
+        })
+
+        const sptUrl = 'https://spt.mppx.test/v1/tokens'
+        const { restore, stripeRequests } = mockSptFetch(sptUrl)
+
+        try {
+          const { output, exitCode } = await serve(
+            [appServer.url, '-s', '-M', 'paymentMethod=pm_card_visa'],
+            { env: { MPPX_STRIPE_SECRET_KEY: key, MPPX_STRIPE_SPT_URL: sptUrl } },
+          )
+          expect(exitCode).not.toBe(0)
+          expect(output).toContain(
+            `This client pays in ${livemode ? 'test' : 'live'} mode, but the challenge is for ${livemode ? 'live' : 'test'} mode.`,
+          )
+          expect(output).not.toContain('paid')
+          expect(stripeRequests).toHaveLength(0)
+          expect(paymentIntents).toBe(0)
+        } finally {
+          restore()
+          appServer.close()
+        }
+      },
+    )
+  }
 })
 
 /**

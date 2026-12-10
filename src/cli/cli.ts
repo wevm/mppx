@@ -813,7 +813,7 @@ const cli = Cli.create('mppx', {
           : -1
         if (previousIndex > 0) challenges.unshift(...challenges.splice(previousIndex, 1))
 
-        const selected = selectChallenge(challenges, loaded?.config)
+        const selected = selectChallenge(challenges, loaded?.config, methodOpts)
         if (!selected) {
           const offers = challenges
             .map((challenge) => `${challenge.method}/${challenge.intent}`)
@@ -1808,7 +1808,8 @@ const sign = Cli.create('sign', {
       })
 
     const loaded = await loadConfig(c.options.config)
-    const selected = selectChallenge(usable, loaded?.config)
+    const methodOpts = parseMethodOpts(c.options.methodOpt)
+    const selected = selectChallenge(usable, loaded?.config, methodOpts)
     if (!selected) {
       const offers = challenges
         .map((challenge) => `${challenge.method}/${challenge.intent}`)
@@ -1821,7 +1822,6 @@ const sign = Cli.create('sign', {
     }
 
     const { challenge, plugin, method: configMethod } = selected
-    const methodOpts = parseMethodOpts(c.options.methodOpt)
 
     const wwwAuth = Challenge.serialize(challenge)
     const fakeResponse = new Response(null, {

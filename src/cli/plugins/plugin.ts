@@ -14,6 +14,13 @@ export interface Plugin {
   supports?(challenge: Challenge.Challenge): boolean
 
   /**
+   * Optional check that the plugin can pay a supported challenge with the given method options.
+   * Challenge selection prefers challenges this returns `true` for, and falls back to the first
+   * supported challenge when none qualify so that payment reports why it cannot pay it.
+   */
+  canPay?(challenge: Challenge.Challenge, methodOpts: Record<string, string>): boolean
+
+  /**
    * Resolve account, client, and display info for a challenge.
    * Returns methods for credential creation.
    */
