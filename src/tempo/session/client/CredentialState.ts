@@ -896,6 +896,7 @@ async function recover(
   // A snapshot without a valid signed voucher for this channel cannot raise authorization.
   const snapshot =
     resolved.snapshot &&
+    typeof resolved.snapshot.channelId === 'string' &&
     resolved.snapshot.channelId.toLowerCase() === reusable.channelId.toLowerCase() &&
     (await verifySessionSnapshotVoucher({
       account,

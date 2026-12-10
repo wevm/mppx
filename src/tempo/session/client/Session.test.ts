@@ -1261,6 +1261,28 @@ describe('precompile client session', () => {
     expect(updates).toEqual([100n, 200n])
   })
 
+  test('recovers from caller context when the server snapshot has no channel ID', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionSnapshot: { acceptedCumulative: '400' } as never,
+          },
+        }),
+        context: { channelId, descriptor },
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.channelId).toBe(channelId)
+    expect(payload.cumulativeAmount).toBe('100')
+  })
+
   test('increments stored cumulative when recovering without a server snapshot', async () => {
     const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
     const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
