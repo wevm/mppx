@@ -75,7 +75,7 @@ function channelStore(store: Store.Store | Store.AtomicStore): ChannelStore.Chan
   return ChannelStore.fromStore(store)
 }
 
-function createSigningClient(account = payer) {
+function createSigningClient(account = payer, chainState?: () => ChainState) {
   return createClient({
     account,
     chain: testChain,
@@ -87,6 +87,12 @@ function createSigningClient(account = payer) {
           if (args.method === 'eth_estimateGas') return '0x5208'
           if (args.method === 'eth_maxPriorityFeePerGas') return '0x1'
           if (args.method === 'eth_getBlockByNumber') return { baseFeePerGas: '0x1' }
+          if (args.method === 'eth_call' && chainState)
+            return encodeFunctionResult({
+              abi: escrowAbi,
+              functionName: 'getChannelState',
+              result: chainState(),
+            })
           throw new Error(`unexpected signing rpc request: ${args.method}`)
         },
       },
@@ -3577,6 +3583,7 @@ describe('precompile server session unit guardrails', () => {
         handle(new Request(input, init))
 
       return {
+        chainState: (): ChainState => ({ settled, deposit, closeRequestedAt: 0 }),
         fetch,
         handle,
         rawStore,
@@ -3758,7 +3765,7 @@ describe('precompile server session unit guardrails', () => {
         }
         const manager = precompileSessionManager({
           account: payer,
-          client: createSigningClient(),
+          client: createSigningClient(payer, harness.chainState),
           decimals: 0,
           fetch,
           maxDeposit: '3',

@@ -1,5 +1,12 @@
-import { type Address, createClient, custom, decodeFunctionData, encodeFunctionResult } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
+import {
+  type Address,
+  type Hex,
+  createClient,
+  custom,
+  decodeFunctionData,
+  encodeFunctionResult,
+} from 'viem'
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Account as TempoAccount, Secp256k1, Transaction } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vp/test'
@@ -60,6 +67,17 @@ const descriptor = {
   authorizedSigner: account.address,
   expiringNonceHash: `0x${'22'.repeat(32)}` as `0x${string}`,
 } satisfies Channel.ChannelDescriptor
+
+async function signedHighestVoucher(channelId: Hex, cumulativeAmount: bigint) {
+  const signature = await Voucher.signVoucher(
+    client,
+    account,
+    { channelId, cumulativeAmount },
+    tip20ChannelEscrow,
+    chainId,
+  )
+  return { channelId, cumulativeAmount: cumulativeAmount.toString(), signature }
+}
 
 type SessionChallenge = Challenge<
   z.output<typeof Methods.session.schema.request>,
@@ -715,7 +733,7 @@ describe('precompile client session', () => {
     })
   })
 
-  test('uses a matching server snapshot deposit when checking headroom', async () => {
+  test('confirms a higher server snapshot deposit on chain when checking headroom', async () => {
     const channelStore = createChannelStore()
     const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
     await channelStore.set({
@@ -768,7 +786,70 @@ describe('precompile client session', () => {
         input: 'https://example.com/resource',
       }),
     ).resolves.toBeUndefined()
-    expect(updatedDeposit).toBe(200n)
+    // The server reports 200; the escrow holds 1_000.
+    expect(updatedDeposit).toBe(1_000n)
+  })
+
+  test('does not read the chain for a higher snapshot deposit when the local deposit suffices', async () => {
+    const channelStore = createChannelStore()
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    await channelStore.set({
+      chainId,
+      channelId,
+      cumulativeAmount: 100n,
+      deposit: 1_000n,
+      descriptor,
+      escrow: tip20ChannelEscrow,
+      opened: true,
+      origin: 'https://example.com',
+    })
+    const failingClient = createClient({
+      account,
+      chain: { id: chainId } as never,
+      transport: custom(
+        {
+          async request() {
+            throw new Error('rpc unavailable')
+          },
+        },
+        { retryCount: 0 },
+      ),
+    })
+    const method = session({
+      account,
+      channelStore,
+      decimals: 0,
+      getClient: () => failingClient,
+    })
+
+    await expect(
+      MethodChallenge.handle(method, {
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionProtocol: Constants.SessionProtocols.v2,
+            sessionSnapshot: {
+              acceptedCumulative: '100',
+              chainId,
+              channelId,
+              deposit: '2000',
+              descriptor,
+              escrow: tip20ChannelEscrow,
+              requiredCumulative: '200',
+              settled: '0',
+              spent: '100',
+              units: 1,
+            },
+          },
+        }),
+        context: {},
+        fetch: async () => {
+          throw new Error('unexpected top-up')
+        },
+        input: 'https://example.com/resource',
+      }),
+    ).resolves.toBeUndefined()
   })
 
   test('rechecks persisted uncertainty after loading a stale low-level channel', async () => {
@@ -1242,6 +1323,28 @@ describe('precompile client session', () => {
     expect(updates).toEqual([100n, 200n])
   })
 
+  test('recovers from caller context when the server snapshot has no channel ID', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionSnapshot: { acceptedCumulative: '400' } as never,
+          },
+        }),
+        context: { channelId, descriptor },
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.channelId).toBe(channelId)
+    expect(payload.cumulativeAmount).toBe('100')
+  })
+
   test('increments stored cumulative when recovering without a server snapshot', async () => {
     const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
     const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
@@ -1323,7 +1426,7 @@ describe('precompile client session', () => {
     },
   )
 
-  test('uses required server snapshot cumulative when recovering a channel', async () => {
+  test('ignores unsigned server snapshot amounts when recovering a channel', async () => {
     const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
     const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
     const payload = deserialize(
@@ -1354,7 +1457,155 @@ describe('precompile client session', () => {
     if (payload.action !== 'voucher') throw new Error('expected voucher')
     expect(payload.channelId).toBe(channelId)
     expect(payload.descriptor).toEqual(descriptor)
+    expect(payload.cumulativeAmount).toBe('100')
+  })
+
+  test('ignores a snapshot voucher signed by a signer the channel does not authorize', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const other = privateKeyToAccount(generatePrivateKey())
+    const signature = await Voucher.signVoucher(
+      client,
+      other,
+      { channelId, cumulativeAmount: 900n },
+      tip20ChannelEscrow,
+      chainId,
+    )
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionSnapshot: {
+              acceptedCumulative: '900',
+              chainId,
+              channelId,
+              deposit: '1000',
+              descriptor: { ...descriptor, authorizedSigner: other.address },
+              escrow: tip20ChannelEscrow,
+              highestVoucher: { channelId, cumulativeAmount: '900', signature },
+              requiredCumulative: '900',
+              settled: '0',
+              spent: '900',
+              units: 9,
+            },
+          },
+        }),
+        context: { channelId, descriptor },
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.channelId).toBe(channelId)
+    expect(payload.descriptor).toEqual(descriptor)
+    expect(payload.cumulativeAmount).toBe('100')
+  })
+
+  test('uses signed server snapshot cumulative when recovering a channel', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionSnapshot: {
+              acceptedCumulative: '400',
+              chainId,
+              channelId,
+              deposit: '1000',
+              descriptor,
+              escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 400n),
+              requiredCumulative: '400',
+              settled: '0',
+              spent: '300',
+              units: 3,
+            },
+          },
+        }),
+        context: {},
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.channelId).toBe(channelId)
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('400')
+  })
+
+  test('caps recovered authorization above a signed snapshot voucher by the request amount', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            sessionSnapshot: {
+              acceptedCumulative: '100',
+              chainId,
+              channelId,
+              deposit: '1000',
+              descriptor,
+              escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 100n),
+              requiredCumulative: '900',
+              settled: '0',
+              spent: '100',
+              units: 1,
+            },
+          },
+        }),
+        context: {},
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.channelId).toBe(channelId)
+    expect(payload.descriptor).toEqual(descriptor)
+    expect(payload.cumulativeAmount).toBe('200')
+  })
+
+  test('recovered authorization can advance by the server minimum voucher delta', async () => {
+    const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })
+    const channelId = Channel.computeId({ ...descriptor, chainId, escrow: tip20ChannelEscrow })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          amount: '1',
+          methodDetails: {
+            chainId,
+            escrowContract: tip20ChannelEscrow,
+            minVoucherDelta: '5',
+            sessionSnapshot: {
+              acceptedCumulative: '250',
+              chainId,
+              channelId,
+              deposit: '1000',
+              descriptor,
+              escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 250n),
+              requiredCumulative: '255',
+              settled: '0',
+              spent: '250',
+              units: 250,
+            },
+          },
+        }),
+        context: {},
+      }),
+    )
+
+    expect(payload.action).toBe('voucher')
+    if (payload.action !== 'voucher') throw new Error('expected voucher')
+    expect(payload.cumulativeAmount).toBe('255')
   })
 
   test('does not decrease recovered authorization below accepted snapshot headroom', async () => {
@@ -1373,6 +1624,7 @@ describe('precompile client session', () => {
               deposit: '1000',
               descriptor,
               escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 500n),
               requiredCumulative: '400',
               settled: '0',
               spent: '300',
@@ -1406,6 +1658,7 @@ describe('precompile client session', () => {
               deposit: '1000',
               descriptor,
               escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 300n),
               requiredCumulative: '300',
               settled: '0',
               spent: '200',
@@ -1436,6 +1689,7 @@ describe('precompile client session', () => {
               deposit: '1000',
               descriptor,
               escrow: tip20ChannelEscrow,
+              highestVoucher: await signedHighestVoucher(channelId, 1000n),
               requiredCumulative: '1000',
               settled: '0',
               spent: '300',
