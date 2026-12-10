@@ -1,5 +1,5 @@
 import { Challenge, Credential, Errors, Mcp, Method, Receipt, z } from 'mppx'
-import { evm, tempo } from 'mppx/client'
+import { evm, tempo, Transport } from 'mppx/client'
 import {
   Mppx as Mppx_server,
   tempo as tempo_server,
@@ -2717,6 +2717,192 @@ describe('Fetch.from: 402 retry path', () => {
     expect(response.status).toBe(status)
     expect(createCredential).toHaveBeenCalledTimes(payments)
   })
+
+  test('does not pay a new Challenge after a bodiless 402 to a paid HEAD retry', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      const response = make402({ id: `head-${requests}` })
+      // A HEAD response has no body, so a replay cannot say invalid-challenge.
+      return new Response(null, { headers: response.headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({
+      fetch: mockFetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+    expect(response.status).toBe(402)
+    expect(requests).toBe(2)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['Custom realm="a, Payment b"', 'Custom realm="a", Payment = "b"'])(
+    'pays a HEAD whose Authorization names Payment inside another scheme (%s)',
+    async (authorization) => {
+      const createCredential = vi.fn(async () => 'credential')
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async () => {
+        requests++
+        if (requests === 2) return new Response(null, { status: 200 })
+        const response = make402({ id: 'head' })
+        return new Response(null, { headers: response.headers, status: 402 })
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { Authorization: authorization },
+        method: 'HEAD',
+      })
+
+      expect(response.status).toBe(200)
+      expect(requests).toBe(2)
+      expect(createCredential).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('returns a bodiless 402 to a paid HEAD retry offered the same Challenge without a prepared Credential', async () => {
+    const createCredential = vi.fn(async () => 'credential')
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      const response = make402({ id: 'head' })
+      return new Response(null, { headers: response.headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({
+      fetch: mockFetch,
+      methods: [{ ...noopMethod, createCredential }],
+    })
+    const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+    expect(response.status).toBe(402)
+    expect(requests).toBe(2)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test('resends the same Credential when a paid HEAD retry is offered the same Challenge', async () => {
+    const settlements: MethodResponse.AttemptOutcome['status'][] = []
+    const method = trackedMethod(settlements)
+    const createCredential = vi.spyOn(method, 'createCredential')
+    const authorizations: (string | null)[] = []
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+      requests++
+      authorizations.push(new Headers(init?.headers).get('Authorization'))
+      if (requests === 3) return new Response(null, { status: 200 })
+      const response = make402({ id: 'head' })
+      return new Response(null, { headers: response.headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+    expect(response.status).toBe(200)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+    expect(authorizations[1]).toBeTruthy()
+    expect(authorizations[2]).toBe(authorizations[1])
+  })
+
+  test('signs no second Credential when a paid HEAD retry is offered a Challenge whose attempt settled', async () => {
+    const settlements: MethodResponse.AttemptOutcome['status'][] = []
+    const createCredential = vi.fn(async (parameters: object) => {
+      const attempt = MethodResponse.getAttempt(parameters)
+      if (attempt)
+        attempt.settle = (outcome) => {
+          settlements.push(outcome.status)
+          // A session's open settles on its receipt, even while the request is pending.
+          return true
+        }
+      return 'credential'
+    })
+    const method = { ...noopMethod, createCredential }
+    MethodChallenge.register(method, () => undefined)
+    MethodResponse.register(method, ({ response }) => response)
+    let requests = 0
+    const mockFetch: typeof globalThis.fetch = async () => {
+      requests++
+      const response = make402({ id: 'head' })
+      return new Response(null, { headers: response.headers, status: 402 })
+    }
+
+    const fetch = Fetch.from({ fetch: mockFetch, methods: [method] })
+    const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+    expect(response.status).toBe(402)
+    expect(requests).toBe(2)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([x402_Types.paymentSignatureHeader, x402_Types.legacyPaymentSignatureHeader])(
+    'does not pay a 402 answering a HEAD sent with a %s header',
+    async (header) => {
+      const createCredential = vi.fn(async () => 'credential')
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async () => {
+        requests++
+        const response = makeCombined402({ id: `head-${requests}` })
+        return new Response(null, { headers: response.headers, status: 402 })
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { [header]: 'caller-signature' },
+        method: 'HEAD',
+      })
+
+      expect(response.status).toBe(402)
+      expect(requests).toBe(1)
+      expect(createCredential).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    { name: 'a HEAD to a paid GET', initial: 'HEAD', paid: 'GET', payments: 2, requests: 3 },
+    { name: 'a GET to a paid HEAD', initial: 'GET', paid: 'HEAD', payments: 1, requests: 2 },
+  ])(
+    'checks the method of the paid request when a transport rewrites $name',
+    async ({ initial, paid, payments, requests: expected }) => {
+      const createCredential = vi.fn(async () => 'credential')
+      const base = Transport.http()
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests++
+        if (requests === 3) return new Response(null, { status: 200 })
+        const response = make402({ id: `retry-${requests}` })
+        // A HEAD response has no body; a GET's 402 here carries no invalid-challenge problem.
+        return new Response(init?.method === 'HEAD' ? null : '{}', {
+          headers: response.headers,
+          status: 402,
+        })
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+        transport: {
+          ...base,
+          setCredential: (request: RequestInit, credential, options) => ({
+            ...base.setCredential(request, credential, options),
+            method: paid,
+          }),
+        },
+      })
+      const response = await fetch('https://example.com/api', { method: initial })
+
+      expect(requests).toBe(expected)
+      expect(response.status).toBe(expected === 3 ? 200 : 402)
+      expect(createCredential).toHaveBeenCalledTimes(payments)
+    },
+  )
 
   test('does not pay again after a 402 answers a push payment', async () => {
     const createCredential = vi.fn(async () => 'credential')

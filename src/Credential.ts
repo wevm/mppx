@@ -260,7 +260,8 @@ export function paymentSchemes(value: string): string[] {
     if (char === '"') quoted = true
     else if (char === ',' || i === value.length) {
       const member = value.slice(start, i).trim()
-      if (/^Payment\s+\S/i.test(member)) schemes.push(member)
+      // `Payment = value` is another scheme's auth-param, not a Payment credential.
+      if (/^Payment\s+[^\s=]/i.test(member)) schemes.push(member)
       start = i + 1
     }
   }

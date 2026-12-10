@@ -10,6 +10,7 @@ import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import { exactText } from '../../internal/exactText.js'
 import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
+import * as x402_Types from '../../internal/x402/Types.js'
 import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
 import * as Spend from '../Spend.js'
@@ -411,6 +412,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           'This fetch has spending options (maxPayment, authorize or funders), but McpClient.wrap pays MCP tool calls itself. Set them on McpClient.wrap and give its transport a fetch without them.',
         )
     }
+    // Whether the request a 402 answers is a HEAD, read before each send: the caller may change
+    // its init while a request is pending, and a transport may send the paid retry with another
+    // method than the first request.
+    let sentHead =
+      requestMethod(initialRequest.input, initialRequest.init as RequestInit) === 'HEAD'
     const first = await send(cloneRequestInput(initialRequest.input), initialRequest.init)
     let response = first.response
     // Retry headers from the unpaid attempt (such as an attestation) go on the paid attempt too,
@@ -435,6 +441,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     const initialCredentialSent =
       hasPaymentCredential(initialHeaders) ||
       Mcp_protocol.hasCredential(transportRequest as RequestInit | undefined)
+    // A HEAD response has no body for a replay's invalid-challenge problem, so an x402
+    // credential the caller attached counts as sent too: a 402 answering it may be a replay.
+    const headCredentialSent =
+      sentHead &&
+      (initialCredentialSent ||
+        initialHeaders.has(x402_Types.paymentSignatureHeader) ||
+        initialHeaders.has(x402_Types.legacyPaymentSignatureHeader))
     let challenge: Challenge.Challenge | undefined
     let challenges: readonly Challenge.Challenge[] | undefined
     let mi: methods[number] | undefined
@@ -497,6 +510,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           outcomeUnknown = pushedPayment
           throw pushedPayment
         }
+        // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
+        // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
+        // the Challenge of a Credential this client can send again.
+        const paidHeadRetry = sentHead && (retry > 0 || headCredentialSent)
+        if (
+          paidHeadRetry &&
+          !(
+            preparedCredential?.method === selected.method &&
+            preparedCredential?.key === retryKey(selected.challenge)
+          )
+        ) {
+          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          return response
+        }
 
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
@@ -540,6 +567,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           })
           canReusePrevious = sameAttempt && !settled
         }
+        // A paid HEAD retry resends its Credential or stops: once the previous attempt settled
+        // (a session open its receipt acknowledged), a new Credential would pay again.
+        if (paidHeadRetry && !canReusePrevious) return response
         preparedCredential = canReusePrevious ? previousCredential : undefined
         // This round's payment, and the credential its spending checks already cover.
         const spend = SpendGate.payment(
@@ -706,24 +736,25 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             transactionHash: MethodResponse.getTransactionHash(selected.method, credential),
           })
-        try {
-          ;({ response, headers: identityHeaders } = await send(
-            paymentInput,
+        const paidInit: RequestInit = {
+          ...transport.setCredential(
             {
-              ...transport.setCredential(
-                {
-                  ...fetchInit,
-                  headers: initialRequest.headers,
-                },
-                credential,
-                // Attached in the protocol of the offer it pays, such as an x402 payload.
-                { challenge: paidOffer ?? selectedChallenge },
-              ),
-              // Runtimes do not strip custom payment headers on cross-origin redirects.
-              redirect: 'manual',
+              ...fetchInit,
+              headers: initialRequest.headers,
             },
-            { challenge: paidChallenge, headers: identityHeaders },
-          ))
+            credential,
+            // Attached in the protocol of the offer it pays, such as an x402 payload.
+            { challenge: paidOffer ?? selectedChallenge },
+          ),
+          // Runtimes do not strip custom payment headers on cross-origin redirects.
+          redirect: 'manual',
+        }
+        sentHead = requestMethod(paymentInput, paidInit) === 'HEAD'
+        try {
+          ;({ response, headers: identityHeaders } = await send(paymentInput, paidInit, {
+            challenge: paidChallenge,
+            headers: identityHeaders,
+          }))
         } catch (cause) {
           outcomeUnknown = unknownOutcome(cause)
           throw cause
@@ -1613,9 +1644,7 @@ async function resolvePaymentRetryInput(
     )
   }
 
-  const method = (
-    init.method ?? (fallback instanceof Request ? fallback.method : 'GET')
-  ).toUpperCase()
+  const method = requestMethod(fallback, init)
   // Fetch does not expose the redirect chain, so a non-GET/HEAD request may
   // have become a GET before reaching the challenge (301/302/303).
   if (response.redirected && method !== 'GET' && method !== 'HEAD')
@@ -1680,6 +1709,11 @@ export function retryKey(challenge: Challenge.Challenge): string {
   return Json.canonicalize(rest)
 }
 
+/** The uppercase HTTP method of a request given as fetch input and init. */
+function requestMethod(input: RequestInfo | URL, init: RequestInit | undefined): string {
+  return (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+}
+
 /**
  * Whether a payment-required response carries an `invalid-challenge` problem, as an HTTP
  * problem document or in an MCP payment-required error, read without consuming it.
@@ -1702,7 +1736,8 @@ async function isInvalidChallengeResponse(
 /** Whether request headers carry a Payment credential (`Authorization: Payment` or `Payment-Authorization`). */
 function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
-  return /(^|,)\s*Payment\s+\S/i.test(headers.get(Constants.Headers.authorization) ?? '')
+  // Parse quoted strings so another scheme's quoted parameter that mentions `Payment` doesn't count.
+  return Credential.paymentSchemes(headers.get(Constants.Headers.authorization) ?? '').length > 0
 }
 
 /**
