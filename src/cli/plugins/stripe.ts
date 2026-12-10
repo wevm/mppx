@@ -38,6 +38,8 @@ export function stripe() {
         tokenDecimals: (challengeRequest.decimals as number | undefined) ?? 2,
         methods: [
           stripeMethods.charge({
+            // Pay only challenges for the mode the secret key mints tokens in.
+            livemode: !isTestKey(stripeSecretKey),
             paymentMethod: stripeOpts.paymentMethod,
             createToken: async ({
               paymentMethod,
