@@ -2198,6 +2198,56 @@ export default defineConfig({ methods: [alpha] })
     }
   })
 
+  test('does not pay a new challenge after a broadcast payment gets a 402', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mppx-cli-rounds-push-'))
+    const configPath = path.join(configDir, 'mppx.config.mjs')
+    const mppxModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/index.ts')).href
+    const cliModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/cli/config.ts')).href
+    const hash = `0x${'ab'.repeat(32)}`
+    fs.writeFileSync(
+      configPath,
+      `
+import { Credential, Method, z } from '${mppxModuleUrl}'
+import { defineConfig } from '${cliModuleUrl}'
+
+const push = Method.toClient(Method.from({
+  name: 'tempo',
+  intent: 'charge',
+  schema: {
+    credential: { payload: z.object({ hash: z.string(), type: z.literal('hash') }) },
+    request: z.object({ amount: z.string(), currency: z.string(), decimals: z.number(), recipient: z.string() }),
+  },
+}), {
+  async createCredential({ challenge }) {
+    return Credential.serialize({ challenge, payload: { hash: '${hash}', type: 'hash' } })
+  },
+})
+
+export default defineConfig({ methods: [push] })
+      `.trim(),
+    )
+    const first = alphaChallenge({ method: 'tempo' })
+    const second = alphaChallenge({ method: 'tempo' })
+    const { httpServer, requests } = await roundsServer((credential) => {
+      if (!credential) return { challenges: [first] }
+      if (credential.challenge.id === first.id) return { challenges: [second] }
+      return { paid: 'paid-second-round' }
+    })
+
+    try {
+      const { output, exitCode } = await serve([httpServer.url, '--config', configPath])
+
+      expect(exitCode, output).toBe(75)
+      expect(output).not.toContain('paid-second-round')
+      expect(output).toContain(`Payment rejected after its transaction ${hash} was broadcast`)
+      expect(requests).toHaveLength(2)
+      expect(credentialIds(requests)).toEqual([first.id])
+    } finally {
+      httpServer.close()
+      fs.rmSync(configDir, { recursive: true, force: true })
+    }
+  })
+
   test('resends the same credential when the answered challenge is offered again', async () => {
     const config = writeAlphaConfig()
     const challenge = alphaChallenge()
