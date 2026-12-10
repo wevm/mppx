@@ -1736,7 +1736,8 @@ async function isInvalidChallengeResponse(
 /** Whether request headers carry a Payment credential (`Authorization: Payment` or `Payment-Authorization`). */
 function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
-  return /(^|,)\s*Payment\s+\S/i.test(headers.get(Constants.Headers.authorization) ?? '')
+  // Parse quoted strings so another scheme's quoted parameter that mentions `Payment` doesn't count.
+  return Credential.paymentSchemes(headers.get(Constants.Headers.authorization) ?? '').length > 0
 }
 
 /**
