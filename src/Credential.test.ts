@@ -452,6 +452,8 @@ describe('paymentSchemes', () => {
     { header: 'Payment a, Digest realm="x, Payment b', schemes: ['Payment a'] },
     { header: 'Payment, Payment a', schemes: ['Payment a'] },
     { header: 'Payment a, Payment b', schemes: ['Payment a', 'Payment b'] },
+    { header: 'Custom realm="a", Payment = "b"', schemes: [] },
+    { header: 'Custom realm="a", Payment =b, Payment c', schemes: ['Payment c'] },
   ])('splits only on commas outside quoted strings: $header', ({ header, schemes }) => {
     expect(Credential.paymentSchemes(header)).toEqual(schemes)
     expect(Credential.extractPaymentScheme(header)).toBe(schemes[0] ?? null)

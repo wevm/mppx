@@ -2739,29 +2739,32 @@ describe('Fetch.from: 402 retry path', () => {
     expect(createCredential).toHaveBeenCalledTimes(1)
   })
 
-  test('pays a HEAD whose Authorization quotes Payment inside another scheme', async () => {
-    const createCredential = vi.fn(async () => 'credential')
-    let requests = 0
-    const mockFetch: typeof globalThis.fetch = async () => {
-      requests++
-      if (requests === 2) return new Response(null, { status: 200 })
-      const response = make402({ id: 'head' })
-      return new Response(null, { headers: response.headers, status: 402 })
-    }
+  test.each(['Custom realm="a, Payment b"', 'Custom realm="a", Payment = "b"'])(
+    'pays a HEAD whose Authorization names Payment inside another scheme (%s)',
+    async (authorization) => {
+      const createCredential = vi.fn(async () => 'credential')
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async () => {
+        requests++
+        if (requests === 2) return new Response(null, { status: 200 })
+        const response = make402({ id: 'head' })
+        return new Response(null, { headers: response.headers, status: 402 })
+      }
 
-    const fetch = Fetch.from({
-      fetch: mockFetch,
-      methods: [{ ...noopMethod, createCredential }],
-    })
-    const response = await fetch('https://example.com/api', {
-      headers: { Authorization: 'Custom realm="a, Payment b"' },
-      method: 'HEAD',
-    })
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { Authorization: authorization },
+        method: 'HEAD',
+      })
 
-    expect(response.status).toBe(200)
-    expect(requests).toBe(2)
-    expect(createCredential).toHaveBeenCalledTimes(1)
-  })
+      expect(response.status).toBe(200)
+      expect(requests).toBe(2)
+      expect(createCredential).toHaveBeenCalledTimes(1)
+    },
+  )
 
   test('returns a bodiless 402 to a paid HEAD retry offered the same Challenge without a prepared Credential', async () => {
     const createCredential = vi.fn(async () => 'credential')
