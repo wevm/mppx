@@ -85,6 +85,13 @@ describe('decode', () => {
       '/articles/123%2Ffull',
       '/articles/x%5cadmin',
       '/articles/%2e%2e',
+      '/articles/search%23extra',
+      '/articles/search%3Fextra',
+      '/articles/a%09b',
+      '/articles/a%0Ab',
+      '/articles/%252e%252e',
+      '/articles/%252E',
+      '/articles/.%252e',
       '/articles/%zz',
       '/articles/%E0%A4%A',
     ])

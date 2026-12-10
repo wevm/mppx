@@ -25,6 +25,8 @@ export function parse(pathname: string): { serviceId: string; upstreamPath: stri
  * Percent-decodes each segment of an upstream path, as upstream routers read it, so routes match
  * `/articles/%73earch` as `/articles/search`. Returns `null` when a segment has a malformed
  * escape or decodes to `/`, `\\`, `.` or `..`: an upstream may read those as a different path.
+ * Also `null` when a decoded segment holds `?`, `#` or a control character, or is a dot segment
+ * once its `%2e` escapes are read as `.`: route matching would read those as a different path.
  */
 export function decode(path: string): string | null {
   const segments = path.split('/')
@@ -35,8 +37,9 @@ export function decode(path: string): string | null {
     } catch {
       return null
     }
-    if (segment.includes('/') || segment.includes('\\') || segment === '.' || segment === '..')
-      return null
+    if (/[/\\?#\x00-\x1f\x7f]/.test(segment)) return null
+    const dots = segment.replace(/%2e/gi, '.')
+    if (dots === '.' || dots === '..') return null
     segments[i] = segment
   }
   return segments.join('/')

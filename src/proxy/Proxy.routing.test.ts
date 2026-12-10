@@ -57,6 +57,11 @@ describe('route matching', () => {
       '/news/articles/x%2f..%2f..%2fadmin',
       '/news/articles/x%5cadmin',
       '/news/articles/%E0%A4%A',
+      '/news/articles/search%23extra',
+      '/news/articles/search%3Fextra',
+      '/news/articles/search%09',
+      '/news/articles/search/x/%252e%252e',
+      '/news/articles/search/full/%252e%252e',
     ]) {
       const res = await proxy.fetch(new Request(`https://proxy.example${path}`))
       expect(res.status, path).toBe(404)
