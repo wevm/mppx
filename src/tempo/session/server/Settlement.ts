@@ -426,6 +426,9 @@ export async function chargeSessionChannel(
   parameters: ChargeParameters,
 ): Promise<ChannelStore.State> {
   const { store, channelId, amount, idempotencyKey, retention, prepaidRefundKey } = parameters
+  // A store that only serializes writes within this process lets concurrent charges in other
+  // processes overwrite each other's spend.
+  if (store.atomic === false) throw new Error('session charges require an atomic store')
   ChannelStore.assertIdempotencyOptions({ idempotencyKey, retention })
   let result: Awaited<ReturnType<typeof ChannelStore.deductFromChannel>>
   try {
@@ -585,6 +588,21 @@ export async function maybeSettleScheduled(
     .finally(() => clearInterval(renewal))
   // Bookkeeping after a confirmed settlement must not fail the charged request.
   await markSettlementComplete({ channelId: channel.channelId, leaseOwner, store }).catch(release)
+  // A close request stops new charges, so none would trigger another settlement: settle the
+  // charges this one could not include (a close found them due while its lease was held) now.
+  const latest = await store.getChannel(channel.channelId).catch(() => null)
+  if (
+    latest &&
+    !latest.finalized &&
+    latest.closeRequestedAt !== 0n &&
+    latest.settledOnChain > channel.settledOnChain &&
+    isSettlementDue(latest, schedule)
+  ) {
+    const followUp = await maybeSettleScheduled({ ...parameters, channel: latest }).catch(
+      () => undefined,
+    )
+    return followUp ?? txHash
+  }
   return txHash
 }
 

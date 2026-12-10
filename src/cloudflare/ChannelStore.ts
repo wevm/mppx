@@ -53,7 +53,7 @@ export class ChannelStore extends Store.DurableObjectStore {
   /** Schedules settlement of a written channel state, and drops it for a closed or deleted one. */
   protected override async onWrite(
     key: string,
-    _previous: unknown,
+    previous: unknown,
     next: unknown,
     transaction?: Store.DurableObjectStore.Storage | undefined,
   ): Promise<void> {
@@ -78,11 +78,19 @@ export class ChannelStore extends Store.DurableObjectStore {
         (pending.capturedAtSend !== undefined &&
           settleableAmount(next) - pending.capturedAtSend >= threshold(next, settlement)))
     const sending = progressed || renewed ? undefined : pending?.sends ? pending : undefined
+    // Only a write with more to collect restarts the idle timer, so writes that add nothing (a
+    // verification refresh, a repeated voucher) cannot keep postponing a stale settlement.
+    const idleSince =
+      pending?.key === key &&
+      isChannelState(previous) &&
+      settleableAmount(next) <= settleableAmount(previous)
+        ? pending.updatedAt
+        : Date.now()
     const updated: Pending = {
       channelId: next.channelId,
       key,
       sends: sending?.sends ?? 0,
-      updatedAt: Date.now(),
+      updatedAt: idleSince,
       ...(sending
         ? {
             capturedAtSend: sending.capturedAtSend,

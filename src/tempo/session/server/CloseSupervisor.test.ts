@@ -18,7 +18,11 @@ import { escrowAbi } from '../precompile/escrow.abi.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
 import * as ChannelStore from './ChannelStore.js'
 import { superviseCloses } from './CloseSupervisor.js'
-import { claimScheduledSettlement, settle as settleChannel } from './Settlement.js'
+import {
+  claimScheduledSettlement,
+  maybeSettleScheduled,
+  settle as settleChannel,
+} from './Settlement.js'
 import * as Sse from './Sse.js'
 
 const account = privateKeyToAccount(
@@ -687,8 +691,117 @@ describe('superviseCloses', () => {
       closeUnsettled: true,
     })
     expect(result.closed).toBe(1)
-    expect(closeOnChain.mock.calls[0]?.[6]).not.toHaveProperty('validBefore')
+    // A fresh expiry, not the expired one of the earlier server close.
+    expect(
+      (closeOnChain.mock.calls[0]?.[6] as { validBefore?: number } | undefined)?.validBefore,
+    ).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000))
     expect(closeOnChain.mock.calls[0]?.slice(1, 4)).toEqual([descriptor, 500n, 350n])
+  })
+
+  test('keeps refusing charges after a payer withdraws a close request its payee close answered', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    const close = vi.spyOn(Chain, 'closeOnChain').mockImplementation(async (client) => {
+      await client.request({ method: 'eth_sendRawTransaction', params: ['0x1234'] })
+      throw new Error('RPC disconnected')
+    })
+    const now = Math.floor(Date.now() / 1000)
+    expect(
+      (await superviseCloses({ channelIds: [channelId], client: createSupervisorClient(), store }))
+        .failed,
+    ).toBe(1)
+    const marked = (await store.getChannel(channelId))!
+    expect(marked.pendingCloseAt).toBeGreaterThanOrEqual(BigInt(now))
+    expect(marked.closeRequestedAt).toBe(marked.pendingCloseAt)
+    expect(close.mock.calls[0]?.[6]).toMatchObject({
+      validBefore: Number(marked.pendingCloseAt) + ChannelStore.pendingCloseValiditySeconds,
+    })
+
+    // The payer withdraws the request while the payee close may still land.
+    mockStates({ closeRequestedAt: 0, deposit: 1_000n, settled: 100n })
+    const pending = await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient({ block: { number: 1_001n, timestamp: BigInt(now) } }),
+      store,
+    })
+    expect(pending.channels).toEqual([{ channelId, outcome: 'open' }])
+    expect((await ChannelStore.deductFromChannel(store, channelId, 10n)).ok).toBe(false)
+
+    // Once that close can no longer land, charges reopen.
+    const cancelled = await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient({ block: { number: 1_002n, timestamp: BigInt(now + 120) } }),
+      store,
+    })
+    expect(cancelled.channels).toEqual([{ channelId, outcome: 'cancelled' }])
+    expect((await ChannelStore.deductFromChannel(store, channelId, 10n)).ok).toBe(true)
+  })
+
+  test('does not replace a payee close that may still land with a second attempt', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    const close = vi.spyOn(Chain, 'closeOnChain').mockImplementation(async (client) => {
+      await client.request({ method: 'eth_sendRawTransaction', params: ['0x1234'] })
+      throw new Error('RPC disconnected')
+    })
+    const parameters = { channelIds: [channelId], client: createSupervisorClient(), store }
+    expect((await superviseCloses(parameters)).failed).toBe(1)
+    const marked = (await store.getChannel(channelId))!
+
+    // A retry while the first close may still land sends nothing and keeps its marker.
+    close.mockRejectedValue(new Error('not sent'))
+    const retry = await superviseCloses(parameters)
+    expect(retry.channels).toEqual([{ channelId, outcome: 'closing' }])
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(await store.getChannel(channelId)).toMatchObject({
+      closeRequestedAt: marked.pendingCloseAt,
+      pendingCloseAt: marked.pendingCloseAt,
+    })
+    expect((await ChannelStore.deductFromChannel(store, channelId, 10n)).ok).toBe(false)
+  })
+
+  test('reports a payee close that paid less than the spend as unrecovered', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockResolvedValue({
+      logs: [closedLog(channelId, 300n, 700n)],
+    } as never)
+
+    const supervision = await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      store,
+    })
+
+    expect(supervision).toMatchObject({
+      closed: 0,
+      unrecovered: 1,
+      channels: [{ channelId, outcome: 'unrecovered', txHash }],
+    })
+  })
+
+  test('reports an underpaid close as unrecovered when the channel row is gone', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockImplementation(async () => {
+      // The row is removed while the close confirms, so the finalization write has nothing to update.
+      await store.updateChannel(channelId, () => null)
+      return { logs: [closedLog(channelId, 300n, 700n)] } as never
+    })
+
+    const supervision = await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      store,
+    })
+
+    expect(supervision).toMatchObject({
+      closed: 0,
+      unrecovered: 1,
+      channels: [{ channelId, outcome: 'unrecovered', txHash }],
+    })
   })
 
   test('answers a close request with a payee close capturing spent', async () => {
@@ -964,5 +1077,58 @@ describe('superviseCloses', () => {
       'missing',
       'failed',
     ])
+  })
+})
+
+describe('maybeSettleScheduled', () => {
+  test('settles charges a close made due while the previous settlement was in flight', async () => {
+    const store = await seed({
+      highestVoucher: { channelId, cumulativeAmount: 300n, signature: '0x1234' },
+      highestVoucherAmount: 300n,
+      spent: 300n,
+    })
+    const settleOnChain = vi
+      .spyOn(Chain, 'settleOnChain')
+      .mockImplementationOnce(async () => {
+        // A newer charge lands, then the payer requests a close, which blocks further charges.
+        await store.updateChannel(channelId, (current) =>
+          current
+            ? {
+                ...current,
+                closeRequestedAt: 1_700n,
+                highestVoucher: { channelId, cumulativeAmount: 450n, signature: '0x5678' },
+                highestVoucherAmount: 450n,
+                spent: 450n,
+                units: 4,
+              }
+            : current,
+        )
+        return txHash
+      })
+      .mockResolvedValueOnce(`0x${'bb'.repeat(32)}`)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt')
+      .mockResolvedValueOnce({
+        blockNumber: 1_001n,
+        logs: [settledLog(channelId, 300n, 200n)],
+      } as never)
+      .mockResolvedValueOnce({
+        blockNumber: 1_002n,
+        logs: [settledLog(channelId, 450n, 150n)],
+      } as never)
+    vi.spyOn(Chain, 'getChannelState')
+      .mockResolvedValueOnce({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 300n })
+      .mockResolvedValueOnce({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 450n })
+
+    const result = await maybeSettleScheduled({
+      channel: (await store.getChannel(channelId))!,
+      client: createSupervisorClient(),
+      schedule: { units: 1 },
+      store,
+    })
+
+    expect(settleOnChain).toHaveBeenCalledTimes(2)
+    expect(settleOnChain.mock.calls[1]?.slice(1, 4)).toEqual([descriptor, 450n, '0x5678'])
+    expect(result).toBe(`0x${'bb'.repeat(32)}`)
+    expect(await store.getChannel(channelId)).toMatchObject({ settledOnChain: 450n })
   })
 })
