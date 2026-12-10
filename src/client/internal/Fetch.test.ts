@@ -1,5 +1,5 @@
 import { Challenge, Credential, Errors, Mcp, Method, Receipt, z } from 'mppx'
-import { evm, tempo } from 'mppx/client'
+import { evm, tempo, Transport } from 'mppx/client'
 import {
   Mppx as Mppx_server,
   tempo as tempo_server,
@@ -2835,6 +2835,45 @@ describe('Fetch.from: 402 retry path', () => {
       expect(response.status).toBe(402)
       expect(requests).toBe(1)
       expect(createCredential).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    { name: 'a HEAD to a paid GET', initial: 'HEAD', paid: 'GET', payments: 2, requests: 3 },
+    { name: 'a GET to a paid HEAD', initial: 'GET', paid: 'HEAD', payments: 1, requests: 2 },
+  ])(
+    'checks the method of the paid request when a transport rewrites $name',
+    async ({ initial, paid, payments, requests: expected }) => {
+      const createCredential = vi.fn(async () => 'credential')
+      const base = Transport.http()
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests++
+        if (requests === 3) return new Response(null, { status: 200 })
+        const response = make402({ id: `retry-${requests}` })
+        // A HEAD response has no body; a GET's 402 here carries no invalid-challenge problem.
+        return new Response(init?.method === 'HEAD' ? null : '{}', {
+          headers: response.headers,
+          status: 402,
+        })
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+        transport: {
+          ...base,
+          setCredential: (request: RequestInit, credential, options) => ({
+            ...base.setCredential(request, credential, options),
+            method: paid,
+          }),
+        },
+      })
+      const response = await fetch('https://example.com/api', { method: initial })
+
+      expect(requests).toBe(expected)
+      expect(response.status).toBe(expected === 3 ? 200 : 402)
+      expect(createCredential).toHaveBeenCalledTimes(payments)
     },
   )
 
