@@ -106,18 +106,6 @@ export function create(config: create.Config): Proxy {
   })
 
   async function handle(request: globalThis.Request): Promise<Response> {
-    const requestBody: { settle?: (() => Promise<void>) | undefined } = {}
-    try {
-      return await route(request, requestBody)
-    } finally {
-      await requestBody.settle?.()
-    }
-  }
-
-  async function route(
-    request: globalThis.Request,
-    requestBody: { settle?: (() => Promise<void>) | undefined },
-  ): Promise<Response> {
     const url = new URL(request.url)
 
     const pathname = Route.pathname(url, config.basePath)
@@ -194,7 +182,6 @@ export function create(config: create.Config): Proxy {
       // that reads it first, such as an identity verifier, reads at most maxRequestBodySize.
       const limited = Replay.withBodyLimit(request, maxRequestBodySize)
       bodyExceeded = limited.exceeded
-      requestBody.settle = limited.settle
       request = limited.request
     }
     const ctx: Service.Context = { request, service, upstreamPath }
@@ -295,8 +282,8 @@ export function create(config: create.Config): Proxy {
       if (bodyExceeded()) return null
       throw error
     })
-    if (!result || (result.status === 402 && bodyExceeded()))
-      return new Response('Payload Too Large', { status: 413 })
+    // Also when a hook caught the read error and answered on its own.
+    if (!result || bodyExceeded()) return new Response('Payload Too Large', { status: 413 })
     if (result.status === 402) return result.challenge
 
     const managementResponse = (() => {

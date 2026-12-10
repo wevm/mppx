@@ -128,70 +128,49 @@ export async function readBody(request: Request, maxRequestBodySize: number) {
 
 /**
  * Returns a copy of the request whose body fails once more than maxRequestBodySize bytes are
- * read from it, without reading any of it now, whether a read went past that size, and a
- * `settle` function that reads the rest of a partly read body.
+ * read from it, without reading any of it now, and whether a read went past that size.
  */
 export function withBodyLimit(request: Request, maxRequestBodySize: number) {
   let exceeded = false
   const source = request.body
-  if (!source) return { exceeded: () => exceeded, request, settle: async () => {} }
-  // Locks the source only once something reads the copy.
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-  let finished = false
+  if (!source) return { exceeded: () => exceeded, request }
   let size = 0
-  /** Reads one chunk from the source, or cancels it once it passes maxRequestBodySize. */
-  async function next(): Promise<Uint8Array | undefined> {
-    reader ??= source!.getReader()
-    const { done, value } = await reader.read()
-    if (done) {
-      finished = true
-      return undefined
-    }
-    size += value.byteLength
-    if (size > maxRequestBodySize) {
-      exceeded = true
-      finished = true
-      void reader.cancel().catch(() => {})
-      throw new RangeError('Payload Too Large')
-    }
-    return value
-  }
   // A byte stream, so a reader in BYOB mode can read the copy as it could the original.
   const body = new ReadableStream(
     {
       type: 'bytes',
       async pull(controller) {
+        // Locks the source only while it reads a chunk, so a server can still read what a
+        // partial reader of the copy left, as `Request.toNodeListener` does before it responds.
+        const reader = source.getReader()
+        let result: ReadableStreamReadResult<Uint8Array>
         try {
-          const value = await next()
-          if (!value) {
-            controller.close()
-            // A pending BYOB read only settles once its request is answered.
-            return controller.byobRequest?.respond(0)
-          }
-          // Enqueueing transfers the buffer, which the source may share with other chunks.
-          controller.enqueue(value.slice())
+          result = await reader.read()
         } catch (error) {
-          controller.error(error)
+          return controller.error(error)
+        } finally {
+          reader.releaseLock()
         }
+        if (result.done) {
+          controller.close()
+          // A pending BYOB read only settles once its request is answered.
+          return controller.byobRequest?.respond(0)
+        }
+        size += result.value.byteLength
+        if (size > maxRequestBodySize) {
+          exceeded = true
+          void source.cancel().catch(() => {})
+          return controller.error(new RangeError('Payload Too Large'))
+        }
+        // Enqueueing transfers the buffer, which the source may share with other chunks.
+        controller.enqueue(result.value.slice())
       },
       cancel(reason) {
-        finished = true
-        return (reader ?? source).cancel(reason)
+        return source.cancel(reason)
       },
     },
     { highWaterMark: 0 },
   )
-  /**
-   * Reads, and drops, what is left of a body something read only part of. The reader that
-   * read it keeps the source locked, so a server that drains an unread body before it
-   * responds (as `Request.toNodeListener` does) would otherwise wait on it forever.
-   */
-  async function settle() {
-    if (!reader) return
-    try {
-      while (!finished && (await next())) {}
-    } catch {}
-  }
   const limited = new globalThis.Request(request.url, {
     body,
     duplex: 'half',
@@ -200,7 +179,7 @@ export function withBodyLimit(request: Request, maxRequestBodySize: number) {
     redirect: request.redirect,
     signal: request.signal,
   } as RequestInit)
-  return { exceeded: () => exceeded, request: RequestLine.copy(request, limited), settle }
+  return { exceeded: () => exceeded, request: RequestLine.copy(request, limited) }
 }
 
 /** Derives the replay key from the credential and the exact request (origin, path, query, method, body) it paid for. */

@@ -170,7 +170,8 @@ export function fromNodeListener(
 export async function waitForBody(request: Request): Promise<void> {
   const completion = bodyCompletions.get(request)
   if (!completion) return
-  if (request.body && !request.bodyUsed && !request.body.locked) await consumeBody(request.body)
+  // Also reads what is left of a body something read part of and released.
+  if (request.body && !request.body.locked) await consumeBody(request.body)
   const error = await completion
   if (error !== undefined) throw error
 }
