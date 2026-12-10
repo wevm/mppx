@@ -63,6 +63,9 @@ describe('parse', () => {
   })
 
   test('error: returns null for root path', () => {
+    expect(Route.parse('/news/forms/submit/')?.upstreamPath).toBe('/forms/submit/')
+    expect(Route.parse('/news//forms//submit')?.upstreamPath).toBe('/forms/submit')
+    expect(Route.parse('/news/')?.upstreamPath).toBe('/')
     expect(Route.parse('/')).toBeNull()
   })
 
@@ -71,7 +74,63 @@ describe('parse', () => {
   })
 })
 
+describe('decode', () => {
+  test('behavior: percent-decodes each path segment', () => {
+    expect(Route.decode('/articles/%73earch')).toBe('/articles/search')
+    expect(Route.decode('/articles/a%20b')).toBe('/articles/a b')
+    expect(Route.decode('/articles/%2573')).toBe('/articles/%73')
+    expect(Route.decode('/v1/models')).toBe('/v1/models')
+  })
+
+  test('error: returns null for segments an upstream may split or rewrite', () => {
+    for (const path of [
+      '/articles/123%2ffull',
+      '/articles/123%2Ffull',
+      '/articles/x%5cadmin',
+      '/articles/%2e%2e',
+      '/articles/search%23extra',
+      '/articles/search%3Fextra',
+      '/articles/a%09b',
+      '/articles/a%0Ab',
+      '/articles/%252e%252e',
+      '/articles/%252E',
+      '/articles/.%252e',
+      '/articles/%zz',
+      '/articles/%E0%A4%A',
+    ])
+      expect(Route.decode(path), path).toBeNull()
+  })
+})
+
+describe('decodePattern', () => {
+  test('behavior: percent-decodes the escapes in literal text', () => {
+    expect(Route.decodePattern('/items/%40private')).toBe('/items/@private')
+    expect(Route.decodePattern('/items/%e2%82%ac/:id')).toBe('/items/€/:id')
+    expect(Route.decodePattern('/items/%2540')).toBe('/items/%40')
+    expect(Route.decodePattern('/v1/models')).toBe('/v1/models')
+  })
+
+  test('behavior: escapes decoded pattern syntax', () => {
+    expect(Route.decodePattern('/items/%3Aid')).toBe('/items/\\:id')
+    expect(Route.decodePattern('/items/%2A')).toBe('/items/\\*')
+  })
+
+  test('behavior: keeps regexp groups, escaped characters and unreadable escapes as written', () => {
+    expect(Route.decodePattern('/items/(%40.*)')).toBe('/items/(%40.*)')
+    expect(Route.decodePattern('/items/\\%40')).toBe('/items/\\%40')
+    expect(Route.decodePattern('/items/a%2Fb')).toBe('/items/a%2Fb')
+    expect(Route.decodePattern('/items/%E0%A4%A')).toBe('/items/%E0%A4%A')
+  })
+})
+
 describe('match', () => {
+  test('behavior: matches a decoded path against a key written with escapes', () => {
+    const routes = { 'GET /items/%40private': 'private', 'GET /items/%3Aid': 'literal' }
+    expect(Route.match(routes, 'GET', '/items/@private')?.value).toBe('private')
+    expect(Route.match(routes, 'GET', '/items/:id')?.value).toBe('literal')
+    expect(Route.match(routes, 'GET', '/items/1')).toBeNull()
+  })
+
   test('behavior: matches exact method and path', () => {
     const routes = { 'POST /v1/chat/completions': 'chat' }
     const result = Route.match(routes, 'POST', '/v1/chat/completions')

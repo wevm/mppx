@@ -21,7 +21,11 @@ import * as Service from './Service.js'
 export type ReplayOptions = Replay.Options
 
 /** Sends a request to one service's upstream origin. */
-type Proxy_ = (input: URL | RequestInfo, init?: RequestInit) => Promise<Response>
+type Proxy_ = (
+  input: URL | RequestInfo,
+  init?: RequestInit,
+  options?: { mountRootSlash?: boolean | undefined },
+) => Promise<Response>
 
 /** A paid API proxy that gates upstream services behind the mppx 402 protocol. */
 export type Proxy = {
@@ -82,7 +86,10 @@ export function create(config: create.Config): Proxy {
 
   const services = new Map(
     config.services.map((s) => {
-      const proxy = createFetchProxy(s.baseUrl, { fetch: fetchImpl })
+      const proxy = createFetchProxy(s.baseUrl, {
+        fetch: fetchImpl,
+        mountPath: withBasePath(config.basePath, `/${s.id}`),
+      })
       return [s.id, { service: s, proxy }] as const
     }),
   )
@@ -137,7 +144,12 @@ export function create(config: create.Config): Proxy {
 
     const { service, proxy } = entry
 
-    const exactMatch = Route.match(service.routes, request.method, upstreamPath)
+    // Routes, and so prices, match the path as the upstream decodes it.
+    // Routes match a path with or without its trailing slash, as before it was forwarded.
+    const routePath = Route.decode(upstreamPath.replace(/(.)\/$/, '$1'))
+    if (routePath === null) return new Response('Not Found', { status: 404 })
+
+    const exactMatch = Route.match(service.routes, request.method, routePath)
     const fallbackBinding =
       !exactMatch && request.method === 'POST' && request.headers.has('authorization')
         ? getPaymentBinding(request)
@@ -151,7 +163,7 @@ export function create(config: create.Config): Proxy {
           // so same-path paid routes can coexist without sharing credentials.
           Route.matchPath(
             service.routes,
-            upstreamPath,
+            routePath,
             // skip free routes (e.g. `'GET /foo/bar': true`)
             (endpoint) =>
               Service.getHandler(endpoint as Service.Endpoint) !== undefined &&
@@ -451,7 +463,13 @@ async function rewrite(options: proxyUpstreamAttempt.Options): Promise<Request> 
 
 /** Sends a rewritten request upstream and strips the response's headers. */
 async function send(options: proxyUpstreamAttempt.Options, request: Request): Promise<Response> {
-  return Headers.scrubResponse(await options.proxy(request), options.strip)
+  const { ctx } = options
+  // The service's mount root with and without its trailing slash are distinct upstream paths.
+  const mountRootSlash = ctx.upstreamPath === '/' && new URL(ctx.request.url).pathname.endsWith('/')
+  return Headers.scrubResponse(
+    await options.proxy(request, undefined, { mountRootSlash }),
+    options.strip,
+  )
 }
 
 /** Proxies one request without retaining a replay copy of its body. */
@@ -712,32 +730,78 @@ function matchesPaymentBinding(endpoint: unknown, binding: PaymentBinding | null
 
 function createFetchProxy(
   target: string | URL,
-  options?: { fetch?: typeof globalThis.fetch },
-): (input: URL | RequestInfo, init?: RequestInit) => Promise<Response> {
+  options?: { fetch?: typeof globalThis.fetch; mountPath?: string | undefined },
+): Proxy_ {
   const localFetch = options?.fetch ?? globalThis.fetch
   const targetUrl = normalizeBaseUrl(target)
+  const mountPath = options?.mountPath ?? ''
 
-  return async (input, init) => {
+  return async (input, init, forward) => {
     const request = new globalThis.Request(input, init)
     const url = new URL(request.url)
     const proxyUrl = new URL(url.search, targetUrl)
     if (url.pathname !== '/')
       proxyUrl.pathname =
         proxyUrl.pathname === '/' ? url.pathname : proxyUrl.pathname + url.pathname
+    // So an upstream redirect from its base path to the same path with a slash, mapped onto
+    // the mount root with a slash, reaches that path instead of redirecting again.
+    else if (forward?.mountRootSlash && proxyUrl.pathname !== '/') proxyUrl.pathname += '/'
 
     const proxyInit: RequestInit & { duplex?: 'half' } = {
       method: request.method,
       headers: new globalThis.Headers(request.headers),
       signal: request.signal,
-      redirect: request.redirect,
       ...init,
+      // The client gets the upstream's redirect: following it would send the service's
+      // credentials to a path, or an origin, its routes never priced.
+      redirect: 'manual',
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       proxyInit.body = request.body
       proxyInit.duplex = 'half'
     }
-    return localFetch(proxyUrl, proxyInit)
+    return rewriteLocation(await localFetch(proxyUrl, proxyInit), proxyUrl, targetUrl, mountPath)
   }
+}
+
+/**
+ * Maps an upstream `Location` onto the proxy. A relative or same-origin
+ * `Location` would otherwise resolve against the proxy's origin and send the
+ * client (and, for a 307 or 308, its body) to another mounted service. A `Location`
+ * on another origin, such as a CDN or presigned URL, is returned as sent.
+ */
+function rewriteLocation(
+  response: Response,
+  requestUrl: URL,
+  targetUrl: URL,
+  mountPath: string,
+): Response {
+  const location = response.headers.get('location')
+  if (location === null) return response
+
+  let resolved: URL | undefined
+  try {
+    resolved = new URL(location, requestUrl)
+  } catch {}
+  if (!resolved || resolved.origin !== targetUrl.origin) return response
+  const base = targetUrl.pathname === '/' ? '' : targetUrl.pathname
+  const headers = new globalThis.Headers(response.headers)
+  // The base path itself maps to the mount root without a trailing slash.
+  const path =
+    resolved.pathname === base || resolved.pathname.startsWith(`${base}/`)
+      ? resolved.pathname.slice(base.length)
+      : undefined
+  // A path outside the service's base URL, or one with an empty segment the proxy would drop
+  // before forwarding it, has no address on the proxy.
+  if (path !== undefined && !path.includes('//'))
+    headers.set('location', `${mountPath}${path}${resolved.search}${resolved.hash}`)
+  else headers.delete('location')
+
+  return new Response(response.body, {
+    headers,
+    status: response.status,
+    statusText: response.statusText,
+  })
 }
 
 /** Uses the same canonical upstream base for delivery and replay scope. */
