@@ -650,7 +650,7 @@ async function validateTopUpCredential(
   parameters: ValidateCredentialPayloadParameters,
   payload: Extract<SessionCredentialPayload, { action: 'topUp' }>,
 ) {
-  const { challenge, chainId, client, escrow, store } = parameters
+  const { challenge, chainId, client, credentialSource, escrow, store } = parameters
   const request = getChallengePaymentFields(challenge)
   const expectedOperator = parameters.expectedOperator ?? zeroAddress
   const additionalDeposit = uint96(BigInt(payload.additionalDeposit))
@@ -673,6 +673,8 @@ async function validateTopUpCredential(
     store,
     validateDescriptor: true,
   })
+  if (credentialSource !== undefined)
+    assertCredentialSourceCanSpend({ chainId, channel, source: credentialSource })
   const transaction = Chain.validateTopUpCredentialTransaction({
     additionalDeposit,
     allowedFeeTokens: allowedSponsoredFeeTokens(request.currency, parameters.feeToken),
@@ -823,7 +825,7 @@ async function validateCloseCredential(
   parameters: ValidateCredentialPayloadParameters,
   payload: Extract<SessionCredentialPayload, { action: 'close' }>,
 ) {
-  const { challenge, chainId, client, escrow, store } = parameters
+  const { challenge, chainId, client, credentialSource, escrow, store } = parameters
   const request = getChallengePaymentFields(challenge)
   const expectedOperator = parameters.expectedOperator ?? zeroAddress
   const cumulativeAmount = uint96(BigInt(payload.cumulativeAmount))
@@ -845,6 +847,8 @@ async function validateCloseCredential(
     escrow,
     store,
   })
+  if (credentialSource !== undefined)
+    assertCredentialSourceCanSpend({ chainId, channel, source: credentialSource })
   const closeAuthorized = Voucher.verifyCloseAuthorization(
     escrow,
     chainId,
@@ -1058,7 +1062,7 @@ async function handleOpenCredential(
 async function handleTopUpCredential(
   parameters: TopUpCredentialActionParameters,
 ): Promise<SessionReceipt> {
-  const { store, client, challenge, payload, chainId, escrow } = parameters
+  const { store, client, challenge, credentialSource, payload, chainId, escrow } = parameters
   const request = getChallengePaymentFields(challenge)
   const expectedOperator = parameters.expectedOperator ?? zeroAddress
   const additionalDeposit = uint96(BigInt(payload.additionalDeposit))
@@ -1081,6 +1085,8 @@ async function handleTopUpCredential(
     store,
     validateDescriptor: true,
   })
+  if (credentialSource !== undefined)
+    assertCredentialSourceCanSpend({ chainId, channel, source: credentialSource })
   const result = await Chain.broadcastTopUpTransaction({
     additionalDeposit,
     allowedFeeTokens: allowedSponsoredFeeTokens(request.currency, parameters.feeToken),
@@ -1425,7 +1431,7 @@ function recordOnChainReadInBackground(
 async function handleCloseCredential(
   parameters: CloseCredentialActionParameters,
 ): Promise<SessionReceipt> {
-  const { store, client, challenge, payload, chainId, escrow } = parameters
+  const { store, client, challenge, credentialSource, payload, chainId, escrow } = parameters
   const request = getChallengePaymentFields(challenge)
   const expectedOperator = parameters.expectedOperator ?? zeroAddress
   const cumulativeAmount = uint96(BigInt(payload.cumulativeAmount))
@@ -1447,6 +1453,8 @@ async function handleCloseCredential(
     escrow,
     store,
   })
+  if (credentialSource !== undefined)
+    assertCredentialSourceCanSpend({ chainId, channel, source: credentialSource })
   const closeAuthorized = Voucher.verifyCloseAuthorization(
     escrow,
     chainId,

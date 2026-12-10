@@ -17,6 +17,7 @@ import {
   assertCredentialSourceIsPayer,
   assertOpenCredentialCoversRequest,
   broadcastCredentialPayload,
+  validateCredentialPayload,
   requireSessionCredentialAction,
   requireSessionCredentialPayload,
   requireSessionCredentialPayloadHeader,
@@ -36,6 +37,7 @@ describe('SessionCredentialGuards', () => {
   } as const
   const signature = `0x${'ab'.repeat(65)}` as Hex
   const transaction = `0x${'cd'.repeat(32)}` as Hex
+  const unrelatedAddress = '0x0000000000000000000000000000000000000099'
 
   afterEach(() => {
     vi.restoreAllMocks()
@@ -309,6 +311,103 @@ describe('SessionCredentialGuards', () => {
           }),
         ).rejects.toThrow('credential source does not match channel payer')
         expect(verifyVoucher).not.toHaveBeenCalled()
+      },
+    )
+
+    const topUpPayload = {
+      action: 'topUp',
+      type: 'transaction',
+      additionalDeposit: '10',
+      channelId: computedChannelId,
+      descriptor,
+      transaction,
+    } as const
+    const closePayload = {
+      action: 'close',
+      channelId: computedChannelId,
+      closeSignature: signature,
+      cumulativeAmount: '60',
+      descriptor,
+      signature,
+    } as const
+
+    function managementParameters(
+      store: ChannelStore.ChannelStore,
+      payload: typeof topUpPayload | typeof closePayload,
+      sourceAddress?: Address,
+    ) {
+      return {
+        challenge,
+        channelStateTtl: 60_000,
+        chainId: testChainId,
+        client: {} as never,
+        credentialSource: sourceAddress && `did:pkh:eip155:${testChainId}:${sourceAddress}`,
+        escrow,
+        lastOnChainVerified: new Map<Hex, number>(),
+        minVoucherDelta: 1n,
+        payload,
+        store,
+      }
+    }
+
+    test.each([
+      { action: 'topUp', payload: topUpPayload, sourceAddress: descriptor.authorizedSigner },
+      { action: 'topUp', payload: topUpPayload, sourceAddress: unrelatedAddress },
+      { action: 'close', payload: closePayload, sourceAddress: descriptor.authorizedSigner },
+      { action: 'close', payload: closePayload, sourceAddress: unrelatedAddress },
+    ] as const)(
+      'rejects $action credentials naming non-payer $sourceAddress',
+      async ({ payload, sourceAddress }) => {
+        const store = channelStore()
+        await seedChannel(store)
+        const broadcastTopUp = vi.spyOn(Chain, 'broadcastTopUpTransaction')
+        const validateTopUp = vi.spyOn(Chain, 'validateTopUpCredentialTransaction')
+        const verifyCloseAuthorization = vi.spyOn(Voucher, 'verifyCloseAuthorization')
+        const parameters = managementParameters(store, payload, sourceAddress)
+
+        await expect(validateCredentialPayload(parameters)).rejects.toThrow(
+          'credential source does not match channel payer',
+        )
+        await expect(broadcastCredentialPayload(parameters)).rejects.toThrow(
+          'credential source does not match channel payer',
+        )
+        expect(validateTopUp).not.toHaveBeenCalled()
+        expect(broadcastTopUp).not.toHaveBeenCalled()
+        expect(verifyCloseAuthorization).not.toHaveBeenCalled()
+      },
+    )
+
+    test.each([descriptor.payer, undefined])(
+      'accepts topUp credentials naming the payer or no source (%s)',
+      async (sourceAddress) => {
+        const store = channelStore()
+        await seedChannel(store)
+        vi.spyOn(Chain, 'broadcastTopUpTransaction').mockResolvedValue({
+          newDeposit: 110n,
+          state: { closeRequestedAt: 0, deposit: 110n, settled: 0n },
+          txHash: `0x${'ef'.repeat(32)}`,
+        })
+
+        await expect(
+          broadcastCredentialPayload(managementParameters(store, topUpPayload, sourceAddress)),
+        ).resolves.toMatchObject({ channelId: computedChannelId })
+        expect((await store.getChannel(computedChannelId))?.deposit).toBe(110n)
+      },
+    )
+
+    test.each([descriptor.payer, undefined])(
+      'checks close authorization for close credentials naming the payer or no source (%s)',
+      async (sourceAddress) => {
+        const store = channelStore()
+        await seedChannel(store)
+        const verifyCloseAuthorization = vi
+          .spyOn(Voucher, 'verifyCloseAuthorization')
+          .mockReturnValue(false)
+
+        await expect(
+          broadcastCredentialPayload(managementParameters(store, closePayload, sourceAddress)),
+        ).rejects.toThrow('invalid close authorization signature')
+        expect(verifyCloseAuthorization).toHaveBeenCalledOnce()
       },
     )
   })
