@@ -1,3 +1,4 @@
+import { Json } from 'ox'
 import type { Address, Hex } from 'viem'
 
 import type * as Challenge from '../../../Challenge.js'
@@ -1128,9 +1129,12 @@ export function fromStore(store: Store.Store | Store.AtomicStore): ChannelStore 
     fn: (current: State | null) => State | null,
   ): Promise<State | null> {
     return updateResult(channelId, (current) => {
+      const before = current && Json.stringify(current)
       const next = fn(current)
-      // An update that returns the record it was given changed nothing, so it writes nothing.
-      if (next === current) return { op: 'noop', result: next }
+      // An update that returns the record it was given, unchanged, writes nothing. One that changed
+      // that record in place still writes it.
+      if (next === current && (!next || Json.stringify(next) === before))
+        return { op: 'noop', result: next }
       if (next) return { op: 'set', value: next, result: next }
       return { op: 'delete', result: null }
     })

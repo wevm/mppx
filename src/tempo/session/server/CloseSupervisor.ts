@@ -382,16 +382,22 @@ async function superviseChannel(
   // A pending close stops charges and credits, so the spend this close captures stays fixed. The
   // close transaction gets its own marker and expiry, as a server-initiated one does, so the record
   // keeps refusing charges until it can no longer land, even if the payer withdraws their request.
+  // An earlier close that may still land keeps its marker: this one waits for it to land or expire.
   const now = BigInt(Math.floor(Date.now() / 1000) || 1)
+  let claimed = false
   const closing = await store.updateChannel(channelId, (current) => {
+    claimed = false
     if (!current || current.finalized) return current
     const onChain = ChannelStore.mergeActiveOnChainState(current, state)
     if (!ChannelStore.isPrecompileState(current)) return { ...current, ...onChain }
+    if (ChannelStore.hasPendingClose(current)) return current
     const marker = onChain.closeRequestedAt > now ? onChain.closeRequestedAt : now
+    claimed = true
     return { ...current, ...onChain, closeRequestedAt: marker, pendingCloseAt: marker }
   })
   if (!closing || closing.finalized || !ChannelStore.isPrecompileState(closing))
     return { outcome: 'finalized' }
+  if (!claimed) return { outcome: 'closing' }
   return closeAtSpend(parameters, store, closing, state)
 }
 

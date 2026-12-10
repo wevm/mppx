@@ -737,6 +737,29 @@ describe('superviseCloses', () => {
     expect((await ChannelStore.deductFromChannel(store, channelId, 10n)).ok).toBe(true)
   })
 
+  test('does not replace a payee close that may still land with a second attempt', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    const close = vi.spyOn(Chain, 'closeOnChain').mockImplementation(async (client) => {
+      await client.request({ method: 'eth_sendRawTransaction', params: ['0x1234'] })
+      throw new Error('RPC disconnected')
+    })
+    const parameters = { channelIds: [channelId], client: createSupervisorClient(), store }
+    expect((await superviseCloses(parameters)).failed).toBe(1)
+    const marked = (await store.getChannel(channelId))!
+
+    // A retry while the first close may still land sends nothing and keeps its marker.
+    close.mockRejectedValue(new Error('not sent'))
+    const retry = await superviseCloses(parameters)
+    expect(retry.channels).toEqual([{ channelId, outcome: 'closing' }])
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(await store.getChannel(channelId)).toMatchObject({
+      closeRequestedAt: marked.pendingCloseAt,
+      pendingCloseAt: marked.pendingCloseAt,
+    })
+    expect((await ChannelStore.deductFromChannel(store, channelId, 10n)).ok).toBe(false)
+  })
+
   test('reports a payee close that paid less than the spend as unrecovered', async () => {
     const store = await seed()
     mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })

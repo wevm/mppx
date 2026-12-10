@@ -866,6 +866,21 @@ describe('channelStore', () => {
       expect(put).not.toHaveBeenCalled()
     })
 
+    test.each([
+      ['mutex fallback', () => stripUpdateMethod(Store.memory())],
+      ['atomic backend', () => Store.memory()],
+    ] as const)('writes a channel changed in place (%s)', async (_, create) => {
+      const cs = ChannelStore.fromStore(create())
+      await seedChannel(cs)
+
+      await cs.updateChannel(channelId, (current) => {
+        current!.spent = 7n
+        return current
+      })
+
+      expect((await cs.getChannel(channelId))?.spent).toBe(7n)
+    })
+
     test('writes nothing when the update returns the stored channel (atomic backend)', async () => {
       const raw = Store.memory()
       const ops: string[] = []
