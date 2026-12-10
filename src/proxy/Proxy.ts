@@ -137,7 +137,11 @@ export function create(config: create.Config): Proxy {
 
     const { service, proxy } = entry
 
-    const exactMatch = Route.match(service.routes, request.method, upstreamPath)
+    // Routes, and so prices, match the path as the upstream decodes it.
+    const routePath = Route.decode(upstreamPath)
+    if (routePath === null) return new Response('Not Found', { status: 404 })
+
+    const exactMatch = Route.match(service.routes, request.method, routePath)
     const fallbackBinding =
       !exactMatch && request.method === 'POST' && request.headers.has('authorization')
         ? getPaymentBinding(request)
@@ -151,7 +155,7 @@ export function create(config: create.Config): Proxy {
           // so same-path paid routes can coexist without sharing credentials.
           Route.matchPath(
             service.routes,
-            upstreamPath,
+            routePath,
             // skip free routes (e.g. `'GET /foo/bar': true`)
             (endpoint) =>
               Service.getHandler(endpoint as Service.Endpoint) !== undefined &&
@@ -729,8 +733,10 @@ function createFetchProxy(
       method: request.method,
       headers: new globalThis.Headers(request.headers),
       signal: request.signal,
-      redirect: request.redirect,
       ...init,
+      // The client gets the upstream's redirect: following it would send the service's
+      // credentials to a path, or an origin, its routes never priced.
+      redirect: 'manual',
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       proxyInit.body = request.body

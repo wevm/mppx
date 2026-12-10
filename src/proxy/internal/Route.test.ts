@@ -71,6 +71,27 @@ describe('parse', () => {
   })
 })
 
+describe('decode', () => {
+  test('behavior: percent-decodes each path segment', () => {
+    expect(Route.decode('/articles/%73earch')).toBe('/articles/search')
+    expect(Route.decode('/articles/a%20b')).toBe('/articles/a b')
+    expect(Route.decode('/articles/%2573')).toBe('/articles/%73')
+    expect(Route.decode('/v1/models')).toBe('/v1/models')
+  })
+
+  test('error: returns null for segments an upstream may split or rewrite', () => {
+    for (const path of [
+      '/articles/123%2ffull',
+      '/articles/123%2Ffull',
+      '/articles/x%5cadmin',
+      '/articles/%2e%2e',
+      '/articles/%zz',
+      '/articles/%E0%A4%A',
+    ])
+      expect(Route.decode(path), path).toBeNull()
+  })
+})
+
 describe('match', () => {
   test('behavior: matches exact method and path', () => {
     const routes = { 'POST /v1/chat/completions': 'chat' }

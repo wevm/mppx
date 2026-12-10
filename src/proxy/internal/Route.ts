@@ -21,6 +21,27 @@ export function parse(pathname: string): { serviceId: string; upstreamPath: stri
   return { serviceId, upstreamPath }
 }
 
+/**
+ * Percent-decodes each segment of an upstream path, as upstream routers read it, so routes match
+ * `/articles/%73earch` as `/articles/search`. Returns `null` when a segment has a malformed
+ * escape or decodes to `/`, `\\`, `.` or `..`: an upstream may read those as a different path.
+ */
+export function decode(path: string): string | null {
+  const segments = path.split('/')
+  for (let i = 0; i < segments.length; i++) {
+    let segment: string
+    try {
+      segment = decodeURIComponent(segments[i]!)
+    } catch {
+      return null
+    }
+    if (segment.includes('/') || segment.includes('\\') || segment === '.' || segment === '..')
+      return null
+    segments[i] = segment
+  }
+  return segments.join('/')
+}
+
 /** Finds the first route matching both the HTTP method and path (via `URLPattern`). */
 export function match(
   routes: Record<string, unknown>,
