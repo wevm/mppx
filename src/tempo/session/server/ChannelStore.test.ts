@@ -353,6 +353,16 @@ describe('ChannelStore state updates', () => {
     expect(reconciled?.closeRequestedAt).toBe(expected)
   })
 
+  test('reconcileExpiredPendingClose keeps a marker until its latest close expires', () => {
+    const state = { closeRequestedAt: 0, deposit: 100n, settled: 10n }
+    const current = stateUpdateChannel({ closeRequestedAt: 1_000n, pendingCloseAt: 1_040n })
+
+    expect(ChannelStore.reconcileExpiredPendingClose({ current, now: 1_056, state })).toBe(current)
+    expect(
+      ChannelStore.reconcileExpiredPendingClose({ current, now: 1_096, state })?.closeRequestedAt,
+    ).toBe(0n)
+  })
+
   test('reconcileExpiredPendingClose leaves finalized and open channels unchanged', () => {
     const state = { closeRequestedAt: 0, deposit: 100n, settled: 10n }
     const finalized = stateUpdateChannel({ closeRequestedAt: 1_000n, finalized: true })
@@ -842,6 +852,38 @@ describe('channelStore', () => {
       })
       expect(result!.spent).toBe(1_000_000n)
       expect(result!.units).toBe(1)
+    })
+
+    test('writes nothing when the update returns the stored channel (mutex fallback)', async () => {
+      const raw = stripUpdateMethod(Store.memory())
+      const cs = ChannelStore.fromStore(raw)
+      await seedChannel(cs)
+      const put = vi.spyOn(raw, 'put')
+
+      const result = await cs.updateChannel(channelId, (current) => current)
+
+      expect(result).toMatchObject({ channelId, spent: 0n })
+      expect(put).not.toHaveBeenCalled()
+    })
+
+    test('writes nothing when the update returns the stored channel (atomic backend)', async () => {
+      const raw = Store.memory()
+      const ops: string[] = []
+      const cs = ChannelStore.fromStore({
+        ...stripUpdateMethod(raw),
+        update: (key, fn) =>
+          raw.update(key, (current) => {
+            const change = fn(current)
+            ops.push(change.op)
+            return change
+          }),
+      } as Store.AtomicStore)
+      await seedChannel(cs)
+
+      const result = await cs.updateChannel(channelId, (current) => current)
+
+      expect(result).toMatchObject({ channelId, spent: 0n })
+      expect(ops).toEqual(['set', 'noop'])
     })
 
     test('returning null deletes channel', async () => {

@@ -723,7 +723,9 @@ export function reconcileExpiredPendingClose(parameters: {
   if (!current || current.finalized || current.closeRequestedAt === 0n) return current
   // An open channel with no on-chain close request proves the expired close never executed.
   if (BigInt(state.closeRequestedAt) !== 0n || state.deposit === 0n) return current
-  const expiresAt = current.closeRequestedAt + BigInt(pendingCloseValiditySeconds)
+  // The latest server close marker bounds when its transaction can still land.
+  const markedAt = keepGreater(current.closeRequestedAt, current.pendingCloseAt ?? 0n)
+  const expiresAt = markedAt + BigInt(pendingCloseValiditySeconds)
   if (BigInt(now) <= expiresAt + BigInt(pendingCloseClockSkewSeconds)) return current
   return {
     ...current,
@@ -1127,6 +1129,8 @@ export function fromStore(store: Store.Store | Store.AtomicStore): ChannelStore 
   ): Promise<State | null> {
     return updateResult(channelId, (current) => {
       const next = fn(current)
+      // An update that returns the record it was given changed nothing, so it writes nothing.
+      if (next === current) return { op: 'noop', result: next }
       if (next) return { op: 'set', value: next, result: next }
       return { op: 'delete', result: null }
     })

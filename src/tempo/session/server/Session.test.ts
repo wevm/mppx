@@ -5393,6 +5393,31 @@ describe('onSessionSettlement', () => {
     )
   })
 
+  test('refuses charges and credits on a store without atomic updates', async () => {
+    const memory = Store.memory()
+    const rawStore: Store.Store = {
+      get: memory.get.bind(memory),
+      put: memory.put.bind(memory),
+      delete: memory.delete.bind(memory),
+    }
+    const openPayload = await createOpenPayload()
+    await persistPrecompileChannel(channelStore(memory), openPayload, {
+      highestVoucherAmount: 100n,
+      spent: 50n,
+    })
+    const { credit } = await import('./Session.js')
+
+    await expect(charge(rawStore, openPayload.channelId, 10n)).rejects.toThrow(
+      'session charges require an atomic store',
+    )
+    await expect(
+      credit(rawStore, openPayload.channelId, 10n, { idempotencyKey: 'refund-1' }),
+    ).rejects.toThrow('session credits require an atomic store')
+    expect(await channelStore(memory).getChannel(openPayload.channelId)).toMatchObject({
+      spent: 50n,
+    })
+  })
+
   test('retries a settle whose preparation reverts on a replica behind the open', async () => {
     const store = Store.memory()
     const openPayload = await createOpenPayload()

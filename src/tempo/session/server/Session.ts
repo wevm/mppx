@@ -923,5 +923,8 @@ export async function credit(
   amount: bigint,
   options: ChannelStore.CreditOptions,
 ): Promise<ChannelStore.CreditResult> {
-  return ChannelStore.creditChannel(resolveChannelStore(store), channelId, amount, options)
+  const channelStore = resolveChannelStore(store)
+  // Recording each key's outcome once needs the store to serialize writes across processes.
+  if (channelStore.atomic === false) throw new Error('session credits require an atomic store')
+  return ChannelStore.creditChannel(channelStore, channelId, amount, options)
 }

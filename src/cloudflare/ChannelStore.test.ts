@@ -392,6 +392,29 @@ describe('ChannelStore', () => {
     expect(channels.sent).toEqual([{ channelId }])
     vi.useRealTimers()
   })
+  test('settles a stale channel on time despite writes that add nothing to collect', async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] })
+    const channels = object()
+    const state = channel({ voucher: 50n })
+    await channels.write(state)
+    expect(channels.alarmIn()).toBe(300_000)
+    vi.setSystemTime(Date.now() + 200_000)
+    await channels.write({ ...state, onChainVerifiedAt: Date.now() })
+    await channels.fire()
+    expect(channels.sent).toEqual([{ channelId }])
+  })
+
+  test('waits for a stale channel to go idle again after a write with more to collect', async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] })
+    const channels = object()
+    await channels.write(channel({ voucher: 50n }))
+    vi.setSystemTime(Date.now() + 200_000)
+    await channels.write(channel({ voucher: 60n }))
+    await channels.fire()
+    expect(channels.sent).toEqual([])
+    expect(channels.alarmIn()).toBe(200_000)
+  })
+
   test('retains scheduling and watchdog recovery for an oversized opening voucher', async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000 })
     const channels = object()

@@ -379,12 +379,17 @@ async function superviseChannel(
           : 'open',
     }
   }
-  // A pending close stops charges and credits, so the spend this close captures stays fixed.
-  const closing = await store.updateChannel(channelId, (current) =>
-    current && !current.finalized
-      ? { ...current, ...ChannelStore.mergeActiveOnChainState(current, state) }
-      : current,
-  )
+  // A pending close stops charges and credits, so the spend this close captures stays fixed. The
+  // close transaction gets its own marker and expiry, as a server-initiated one does, so the record
+  // keeps refusing charges until it can no longer land, even if the payer withdraws their request.
+  const now = BigInt(Math.floor(Date.now() / 1000) || 1)
+  const closing = await store.updateChannel(channelId, (current) => {
+    if (!current || current.finalized) return current
+    const onChain = ChannelStore.mergeActiveOnChainState(current, state)
+    if (!ChannelStore.isPrecompileState(current)) return { ...current, ...onChain }
+    const marker = onChain.closeRequestedAt > now ? onChain.closeRequestedAt : now
+    return { ...current, ...onChain, closeRequestedAt: marker, pendingCloseAt: marker }
+  })
   if (!closing || closing.finalized || !ChannelStore.isPrecompileState(closing))
     return { outcome: 'finalized' }
   return closeAtSpend(parameters, store, closing, state)
@@ -424,6 +429,20 @@ async function closeAtSpend(
   const { channelId } = channel
   const send = trackSendAttempts(client)
   let reverted = false
+  // Drops this close's marker once its transaction provably cannot land.
+  const releaseMarker = () =>
+    store.updateChannel(channelId, (current) =>
+      current &&
+      channel.pendingCloseAt !== undefined &&
+      current.pendingCloseAt === channel.pendingCloseAt &&
+      current.closeRequestedAt === channel.pendingCloseAt
+        ? {
+            ...current,
+            closeRequestedAt: current.onChainCloseRequestedAt ?? 0n,
+            pendingCloseAt: undefined,
+          }
+        : current,
+    )
   try {
     const voucher = channel.highestVoucher
     if (!voucher) throw new VerificationFailedError({ reason: 'no voucher to close with' })
@@ -433,7 +452,10 @@ async function closeAtSpend(
       onChainSettled: state.settled,
       spent: channel.spent,
     })
-    if (capture <= state.settled) return { outcome: 'closing' }
+    if (capture <= state.settled) {
+      await releaseMarker()
+      return { outcome: 'closing' }
+    }
     const account = parameters.account ?? getClientAccount(client)
     assertSettlementSender({
       operation: 'close',
@@ -443,7 +465,7 @@ async function closeAtSpend(
       sender: account?.address,
     })
     const validity =
-      state.closeRequestedAt !== 0 || channel.pendingCloseAt === undefined
+      channel.pendingCloseAt === undefined
         ? {}
         : { validBefore: Number(channel.pendingCloseAt) + ChannelStore.pendingCloseValiditySeconds }
     const txHash = await Chain.closeOnChain(
@@ -480,6 +502,7 @@ async function closeAtSpend(
     )
       throw new VerificationFailedError({ reason: 'ChannelClosed amounts do not match state' })
     let checkpointError: { cause: unknown } | undefined
+    let finalized: ChannelStore.State | null | undefined
     await store
       .updateChannel(channelId, (current) =>
         ChannelStore.finalizeClosedChannelState({
@@ -490,6 +513,9 @@ async function closeAtSpend(
           signature: voucher.signature,
         }),
       )
+      .then((updated) => {
+        finalized = updated
+      })
       .catch((cause) => {
         checkpointError = { cause }
       })
@@ -510,25 +536,12 @@ async function closeAtSpend(
     }
     if (checkpointError)
       throw new SettlementCheckpointError({ cause: checkpointError.cause, txHash })
-    return { outcome: 'closed', txHash }
-  } catch (error) {
-    if (
-      state.closeRequestedAt === 0 &&
-      channel.pendingCloseAt !== undefined &&
-      (!send.tracked.attempted || reverted)
-    ) {
-      await store.updateChannel(channelId, (current) =>
-        current &&
-        current.pendingCloseAt === channel.pendingCloseAt &&
-        current.closeRequestedAt === channel.pendingCloseAt
-          ? {
-              ...current,
-              closeRequestedAt: current.onChainCloseRequestedAt ?? 0n,
-              pendingCloseAt: undefined,
-            }
-          : current,
-      )
+    return {
+      outcome: finalized && settledToPayee < finalized.spent ? 'unrecovered' : 'closed',
+      txHash,
     }
+  } catch (error) {
+    if (!send.tracked.attempted || reverted) await releaseMarker()
     await reportSessionSettlementFailure(parameters.onSessionSettlementFailure, {
       chainId: channel.chainId,
       channelId,
