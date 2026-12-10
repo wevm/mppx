@@ -10,7 +10,9 @@ import {
   isAddressEqual,
   parseAbi,
   zeroAddress,
+  zeroHash,
   type Address,
+  type Hex,
 } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { expect, test } from 'vp/test'
@@ -25,10 +27,18 @@ const contractWallet = '0x3333333333333333333333333333333333333333'
 const abi = parseAbi([
   'function getAgentWallet(uint256 agentId) view returns (address)',
   'function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)',
+  'function getConfigCommitment(address account) view returns (bytes32)',
 ])
 
-/** A stand-in for the Identity Registry: agent 1's wallet is `agentKey`, agent 2 has none, agent 3 is a contract wallet. */
-function createRegistry(options: { down?: boolean; erc1271?: boolean } = {}) {
+/**
+ * A stand-in for the Identity Registry: agent 1's wallet is `agentKey`, agent 2 has none, agent 3 is
+ * a contract wallet. `commitment` is every account's config commitment: `'none'` answers no data,
+ * as a chain without the configurable account precompile does, and `'down'` fails the read.
+ */
+function createRegistry(
+  options: { commitment?: Hex | 'none' | 'down'; down?: boolean; erc1271?: boolean } = {},
+) {
+  const commitment = options.commitment ?? zeroHash
   const wallets: Record<string, Address> = {
     '1': agentKey.address,
     '2': zeroAddress,
@@ -42,6 +52,15 @@ function createRegistry(options: { down?: boolean; erc1271?: boolean } = {}) {
         if (options.down) throw new Error('down')
         const [{ data, to }] = params as [{ data: `0x${string}`; to: Address }]
         const call = decodeFunctionData({ abi, data })
+        if (call.functionName === 'getConfigCommitment') {
+          if (commitment === 'down') throw new Error('down')
+          if (commitment === 'none') return '0x'
+          return encodeFunctionResult({
+            abi,
+            functionName: 'getConfigCommitment',
+            result: commitment,
+          })
+        }
         if (call.functionName === 'getAgentWallet' && isAddressEqual(to, registry))
           return encodeFunctionResult({
             abi,
@@ -160,6 +179,25 @@ test("rejects a signature from a key other than the agent's wallet", async () =>
   const response = await client(handler, { signer: otherKey }).fetch(url)
   expect(response.status).toBe(401)
   expect(await response.text()).toContain("The agent's wallet did not sign the request.")
+})
+
+test('rejects a signature from a root key the wallet retired by registering a config', async () => {
+  const { handler } = setup({ client: createRegistry({ commitment: `0x${'11'.repeat(32)}` }) })
+  const response = await client(handler).fetch(url)
+  expect(response.status).toBe(401)
+  expect(await response.text()).toContain("The agent's wallet did not sign the request.")
+})
+
+test("answers 503 when the wallet's account config is unavailable", async () => {
+  const { handler } = setup({ client: createRegistry({ commitment: 'down' }) })
+  const response = await client(handler).fetch(url)
+  expect(response.status).toBe(503)
+})
+
+test('accepts a wallet signature on a chain without account configs', async () => {
+  const { handler } = setup({ client: createRegistry({ commitment: 'none' }) })
+  const response = await client(handler).fetch(url)
+  expect(response.status).toBe(200)
 })
 
 test("rejects a payment from an account other than the agent's wallet", async () => {

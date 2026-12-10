@@ -11,6 +11,7 @@ import {
   type Hex,
 } from 'viem'
 import { readContract } from 'viem/actions'
+import { Actions } from 'viem/tempo'
 
 import type * as Identity from '../../../../identity/Types.js'
 import * as Store from '../../../../Store.js'
@@ -42,7 +43,8 @@ const abi = [
  * Creates an ERC-8004 agent verifier for one API.
  *
  * - `verifier` requires a request signed by the agent's wallet, as the Identity Registry's
- *   `getAgentWallet` names it: an EOA signature, or ERC-1271 for a contract or configurable account.
+ *   `getAgentWallet` names it: an EOA signature while the wallet's root key is active, or ERC-1271
+ *   for a contract or configurable account.
  * - `paymentCheck` accepts a `tempo` charge the agent's wallet signed (a transaction or proof), so
  *   the payment itself proves the agent. For anything else (no Credential, transaction hashes,
  *   sessions, Zones, other methods) it requires the signature.
@@ -70,7 +72,7 @@ export function create(config: create.Config = {}): Erc8004 {
   const registry = getAddress(config.registry ?? Constants.identityRegistry)
   if (!config.client && !config.rpcUrl && chainId !== Constants.chainId)
     throw new TypeError('Pass `client` or `rpcUrl` for a chain other than Tempo mainnet.')
-  const client =
+  const client: Client =
     config.client ?? createClient({ transport: http(config.rpcUrl ?? Constants.rpcUrl) })
   const store = config.store
   // One lookup per request, so the verifier and payment check share it and spend a nonce once.
@@ -132,8 +134,10 @@ export function create(config: create.Config = {}): Erc8004 {
       nonce,
       request,
     })
-    if (!(await signedBy(result.value.wallet, message, signature as Hex)))
-      return invalid("The agent's wallet did not sign the request.")
+    const signer = await signedBy(result.value.wallet, message, signature as Hex)
+    if (signer === 'unavailable')
+      return { status: 'unavailable', reason: "The agent's account config is unavailable." }
+    if (!signer) return invalid("The agent's wallet did not sign the request.")
     if (store) {
       const key = `mppx:erc8004:nonce:${hashMessage(`${result.value.id}:${nonce}`)}`
       const claimed = await Promise.resolve()
@@ -146,10 +150,24 @@ export function create(config: create.Config = {}): Erc8004 {
     return result
   }
 
-  /** Returns whether `wallet` signed `message`: by EOA recovery, else by ERC-1271. */
-  async function signedBy(wallet: Address, message: string, signature: Hex) {
+  /**
+   * Returns whether `wallet` signed `message`: by EOA recovery while the wallet's root key is
+   * active, else by ERC-1271. On Tempo, an account that registered a config (a nonzero config
+   * commitment) has retired its root key, so a recovered root key signature no longer counts.
+   */
+  async function signedBy(
+    wallet: Address,
+    message: string,
+    signature: Hex,
+  ): Promise<boolean | 'unavailable'> {
     const recovered = await recoverMessageAddress({ message, signature }).catch(() => undefined)
-    if (recovered && isAddressEqual(recovered, wallet)) return true
+    if (recovered && isAddressEqual(recovered, wallet)) {
+      const commitment = await Actions.accounts
+        .getConfigCommitment(client, { account: wallet })
+        .catch(() => undefined)
+      if (commitment === undefined) return 'unavailable'
+      if (BigInt(commitment) === 0n) return true
+    }
     const magic = await readContract(client, {
       abi,
       address: wallet,

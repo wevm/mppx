@@ -821,6 +821,40 @@ function storedChannelState(channel: ChannelStore.State): Chain.ChannelState {
   }
 }
 
+/**
+ * Verifies a cooperative close authorization against the channel's authorities.
+ *
+ * The voucher signer's signature follows the opening commitment rules the escrow applies to its
+ * vouchers. A distinct payer may also authorize the close with a primitive signature, but only
+ * while its root key still controls the account: once the payer registers an account config (a
+ * nonzero config commitment), the root key is retired and its signature no longer counts. A failed
+ * commitment read throws its error rather than reporting the signature as invalid.
+ */
+async function verifyChannelCloseAuthorization(parameters: {
+  authorization: SignedVoucher
+  chainId: number
+  channel: ChannelStore.State
+  client: Chain.TransactionClient
+  configurableVouchers: boolean | undefined
+  escrow: Address
+}): Promise<boolean> {
+  const { authorization, chainId, channel, client, configurableVouchers, escrow } = parameters
+  if (
+    Voucher.verifyCloseAuthorization(escrow, chainId, authorization, [channel.authorizedSigner], {
+      ...ChannelStore.resolveVoucherOptions(channel, configurableVouchers),
+      voucherSigner: channel.authorizedSigner,
+    })
+  )
+    return true
+  if (isAddressEqual(channel.payer, channel.authorizedSigner)) return false
+  if (!Voucher.verifyCloseAuthorization(escrow, chainId, authorization, [channel.payer]))
+    return false
+  const commitment = await Actions.accounts.getConfigCommitment(client, {
+    account: channel.payer,
+  })
+  return BigInt(commitment) === 0n
+}
+
 async function validateCloseCredential(
   parameters: ValidateCredentialPayloadParameters,
   payload: Extract<SessionCredentialPayload, { action: 'close' }>,
@@ -849,16 +883,14 @@ async function validateCloseCredential(
   })
   if (credentialSource !== undefined)
     assertCredentialSourceCanSpend({ chainId, channel, source: credentialSource })
-  const closeAuthorized = Voucher.verifyCloseAuthorization(
-    escrow,
+  const closeAuthorized = await verifyChannelCloseAuthorization({
+    authorization: { channelId, cumulativeAmount, signature: payload.closeSignature },
     chainId,
-    { channelId, cumulativeAmount, signature: payload.closeSignature },
-    [channel.payer, channel.authorizedSigner],
-    {
-      ...ChannelStore.resolveVoucherOptions(channel, parameters.configurableVouchers),
-      voucherSigner: channel.authorizedSigner,
-    },
-  )
+    channel,
+    client,
+    configurableVouchers: parameters.configurableVouchers,
+    escrow,
+  })
   if (!closeAuthorized)
     throw new InvalidSignatureError({ reason: 'invalid close authorization signature' })
   if (channel.finalized) throw new ChannelClosedError({ reason: 'channel is already finalized' })
@@ -1455,16 +1487,14 @@ async function handleCloseCredential(
   })
   if (credentialSource !== undefined)
     assertCredentialSourceCanSpend({ chainId, channel, source: credentialSource })
-  const closeAuthorized = Voucher.verifyCloseAuthorization(
-    escrow,
+  const closeAuthorized = await verifyChannelCloseAuthorization({
+    authorization: { channelId, cumulativeAmount, signature: payload.closeSignature },
     chainId,
-    { channelId, cumulativeAmount, signature: payload.closeSignature },
-    [channel.payer, channel.authorizedSigner],
-    {
-      ...ChannelStore.resolveVoucherOptions(channel, parameters.configurableVouchers),
-      voucherSigner: channel.authorizedSigner,
-    },
-  )
+    channel,
+    client,
+    configurableVouchers: parameters.configurableVouchers,
+    escrow,
+  })
   if (!closeAuthorized)
     throw new InvalidSignatureError({ reason: 'invalid close authorization signature' })
   if (channel.finalized) throw new ChannelClosedError({ reason: 'channel is already finalized' })
