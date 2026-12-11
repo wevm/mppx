@@ -16,6 +16,7 @@ import {
 
 import * as defaults from './defaults.js'
 import {
+  accessKeyFeeTokens,
   defaultFeeBudget,
   defaultFeeTokens,
   feeBudget,
@@ -313,5 +314,14 @@ describe('payerFeeToken: gas in the payment currency', () => {
   test('keeps the payment currency when no other token covers gas', async () => {
     const client = balancesClient({ [defaults.tokens.ousd]: 1_000_000n })
     expect(await pay(client, 1_000_000n)).toBe(defaults.tokens.ousd)
+  })
+})
+
+describe('accessKeyFeeTokens', () => {
+  test('leaves OUSD out and keeps pathUSD first', () => {
+    expect(accessKeyFeeTokens(defaults.chainId.mainnet)).toEqual([
+      defaults.tokens.pathUsd,
+      defaults.currency[defaults.chainId.mainnet],
+    ])
   })
 })
