@@ -457,6 +457,16 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       const body = await capturedBody
       // A canceled request is never sent, even when its body was cut short to stop reading it.
       signal?.throwIfAborted()
+      if (
+        isMcpRequest(initialHeaders) &&
+        input instanceof Request &&
+        init?.body == null &&
+        input.body &&
+        body === undefined
+      )
+        throw new TypeError(
+          'Cannot check this MCP request against fetch spending options. Use a readable UTF-8 body of at most 1 MiB.',
+        )
       if (adapterOwnsPayment(withCapturedBody(initialRequest.init, body)))
         throw new TypeError(
           'This fetch has spending options (maxPayment, authorize or funders), but McpClient.wrap pays MCP tool calls itself. Set them on McpClient.wrap and give its transport a fetch without them.',
@@ -1487,7 +1497,9 @@ async function readBoundedBody(
 ): Promise<ArrayBuffer | undefined> {
   const reader = input.body?.getReader()
   if (!reader) return undefined
-  const chunks: Uint8Array<ArrayBuffer>[] = []
+  // Coalesce tiny stream chunks as they arrive instead of retaining a Blob
+  // part (and its backing allocation) for every byte.
+  let bytes = new Uint8Array(0)
   let size = 0
   let cancelled = false
   const cancel = () => {
@@ -1503,10 +1515,18 @@ async function readBoundedBody(
     for (;;) {
       const { done, value } = await reader.read()
       if (cancelled) return undefined
-      if (done) return new Blob(chunks).arrayBuffer()
-      size += value.byteLength
-      if (size > maxInspectionBytes) return undefined
-      chunks.push(value)
+      if (done) return bytes.slice(0, size).buffer
+      const next = size + value.byteLength
+      if (next > maxInspectionBytes) return undefined
+      if (next > bytes.length) {
+        const grown = new Uint8Array(
+          Math.min(maxInspectionBytes, Math.max(next, bytes.length * 2, 4096)),
+        )
+        grown.set(bytes)
+        bytes = grown
+      }
+      bytes.set(value, size)
+      size = next
     }
   } finally {
     clearTimeout(timeout)

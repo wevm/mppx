@@ -83,6 +83,46 @@ describe('Fetch.from: Request payment retries', () => {
     expect(requests).toHaveLength(1)
   })
 
+  test('refuses an oversized MCP Request before sending under spending options', async () => {
+    const send = vi.fn(async () => new Response())
+    const fetch = Fetch.from({
+      methods: [{ name: 'test', intent: 'charge', createCredential: async () => 'credential' }],
+      authorize: async () => {
+        throw new Error('unexpected payment')
+      },
+      fetch: send as typeof globalThis.fetch,
+    })
+    const request = new Request(url, {
+      headers: { 'Mcp-Method': 'tools/call' },
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        params: { data: 'x'.repeat(1024 * 1024) },
+      }),
+    })
+    await expect(fetch(request)).rejects.toThrow('Cannot check this MCP request')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  test('coalesces tiny upload chunks without changing the paid retry', async () => {
+    const { fetch, bodies } = setup([url])
+    const data = 'a'.repeat(4097)
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const byte of new TextEncoder().encode(data)) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    const request = new Request(url, {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+    } as RequestInit)
+    expect((await fetch(request)).status).toBe(200)
+    expect(bodies).toEqual([data, data])
+  })
+
   test.each(['request', 'blob', 'bytes'])('leaves an oversized %s upload unpaid', async (kind) => {
     const { fetch, createCredential, requests } = setup([url])
     const bytes = new Uint8Array(1024 * 1024 + 1)
