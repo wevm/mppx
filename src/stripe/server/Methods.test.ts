@@ -6,6 +6,7 @@ import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
 import type { AnyServer } from '../../Method.js'
 import * as Store from '../../Store.js'
+import { tokens } from '../../tempo/internal/defaults.js'
 import * as TempoSession from '../../tempo/session/server/Session.js'
 import * as z from '../../zod.js'
 import type { StripeClient } from '../internal/types.js'
@@ -58,20 +59,29 @@ describe('stripe.create() defaultMethods', () => {
     expect(() => stripe({ ...parameters, store: {} } as never)).toThrow(/shared atomic `store`/)
   })
 
-  test('returns tempo and spt methods', async () => {
-    const client = createMockStripeClient()
-    const mp = createStripe({
-      client,
-      networkId: 'test-profile',
-      livemode: false,
-      depositAddresses: mockResolver,
-    })
+  test.each([
+    { livemode: true, fallback: tokens.usdc },
+    { livemode: false, fallback: tokens.pathUsd },
+  ])(
+    'offers OUSD first for Tempo charges and sessions (livemode: $livemode)',
+    async ({ livemode, fallback }) => {
+      const mp = createStripe({
+        client: createMockStripeClient(),
+        networkId: 'test-profile',
+        livemode,
+        depositAddresses: async () => '0x1111111111111111111111111111111111111111',
+      })
+      const methods = await mp.defaultMethods().additional({ tempo: { session: {} } })
 
-    const methods = await mp.defaultMethods()
-
-    expect(findMethod(methods, 'tempo', 'charge')).toBeDefined()
-    expect(findMethod(methods, 'stripe', 'charge')).toBeDefined()
-  })
+      expect(methods.map((m) => [m.name, m.intent, m.defaults?.currency])).toEqual([
+        ['tempo', 'charge', tokens.ousd],
+        ['tempo', 'charge', fallback],
+        ['stripe', 'charge', 'usd'],
+        ['tempo', 'session', tokens.ousd],
+        ['tempo', 'session', fallback],
+      ])
+    },
+  )
 
   test('forwards metadata to SPT method defaults', () => {
     const client = createMockStripeClient()

@@ -161,6 +161,7 @@ test('additional() accepts tempo.session and base with full params', async () =>
     },
   })
 
+  expectTypeOf(methods[5].intent).toEqualTypeOf<'session'>()
   const mppx = Mppx.create({ methods, secretKey: 'test' })
   expectTypeOf(mppx.charge).toBeFunction()
   expectTypeOf(mppx.charge).not.toBeNullable()
@@ -175,6 +176,7 @@ test('sync defaultMethods() with static depositAddresses returns SyncMethodsResu
   })
   const methods = mp.defaultMethods()
   expectTypeOf(methods).toHaveProperty('additional')
+  expectTypeOf(methods[2].name).toEqualTypeOf<'stripe'>()
 
   const mppx = Mppx.create({ methods, secretKey: 'test' })
   expectTypeOf(mppx.charge).toBeFunction()
