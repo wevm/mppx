@@ -463,8 +463,6 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // A JSON-RPC request can carry a credential without advertising MCP in its headers.
     // Inspect the retained Request only on a 402; don't change the transport's body or headers.
     const capturedRaw = await (capturedBytes ?? captureRequestBody(input, init, undefined, signal))
-    if (input instanceof Request && input.body && init?.body == null && capturedRaw === undefined)
-      return response
     const inspectedBody =
       (await readInitBody(init)) ??
       (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
@@ -484,6 +482,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =
+      (input instanceof Request &&
+        input.body !== null &&
+        init?.body == null &&
+        capturedRaw === undefined) ||
       hasUnreadableCredential(initialHeaders, initialBody) ||
       (isMcpRequest(initialHeaders) &&
         typeof initialBody?.body !== 'string' &&
