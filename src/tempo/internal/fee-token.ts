@@ -172,12 +172,20 @@ export async function resolveFeeToken(parameters: {
     for (const token of candidateTokens ?? []) pushUnique(tokens, token, allowedTokens)
 
   let funded: Address | undefined
+  let unread = false
   for (const token of tokens) {
     const balance = await getBalance(client, account, token)
+    if (balance === undefined) unread = true
     if (balance === undefined || balance === 0n) continue
     if (minBalance === undefined || balance >= minBalance) return token
     funded ??= token
   }
 
+  // A balance known to be below the gas budget fails the preflight, so when
+  // another balance could not be read, the pathUSD fallback beats it.
+  if (funded && unread) {
+    const fallback = fallbackFeeToken(tokens)
+    if (fallback && !TempoAddress.isEqual(fallback, funded)) return fallback
+  }
   return funded ?? fallbackFeeToken(tokens)
 }

@@ -208,7 +208,7 @@ describe.runIf(isLocalnet)('resolveFeeToken', () => {
 const balanceOfSelector = '0x70a08231'
 
 /** A mainnet client whose `balanceOf` reads return `balances` and whose other reads return zero. */
-function balancesClient(balances: Record<Address, bigint> | 'error') {
+function balancesClient(balances: Record<Address, bigint | 'error'> | 'error') {
   return createClient({
     chain: tempo,
     transport: custom(
@@ -224,6 +224,7 @@ function balancesClient(balances: Record<Address, bigint> | 'error') {
             Object.entries(balances).find(
               ([token]) => token.toLowerCase() === to.toLowerCase(),
             )?.[1] ?? 0n
+          if (balance === 'error') throw new Error('balance unavailable')
           return encodeAbiParameters([{ type: 'uint256' }], [balance])
         },
       },
@@ -280,6 +281,14 @@ describe('resolveFeeToken: gas budget', () => {
 
   test('falls back to pathUSD rather than OUSD when balances cannot be read', async () => {
     expect(await resolve(balancesClient('error'), 2_000n)).toBe(defaults.tokens.pathUsd)
+  })
+
+  test('prefers an unread pathUSD fallback over OUSD dust below the gas budget', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 1n,
+      [defaults.tokens.pathUsd]: 'error',
+    })
+    expect(await resolve(client, 2_000n)).toBe(defaults.tokens.pathUsd)
   })
 
   test('falls back to pathUSD rather than OUSD when no token is funded', async () => {
