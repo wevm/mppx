@@ -50,6 +50,7 @@ import * as Types from '../precompile/Protocol.js'
 import * as Voucher from '../precompile/Voucher.js'
 import * as ChannelStore from './ChannelStore.js'
 import { charge, session, type ResolveSessionChannelId } from './Session.js'
+import * as SponsorshipLimit from './SponsorshipLimit.js'
 import * as TempoWs from './Ws.js'
 
 const payerPrivateKey = '0xac0974bec39a17e36ba6a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
@@ -6370,3 +6371,174 @@ test.each(
     }
   },
 )
+
+describe('sponsorship limit', () => {
+  /** Uses up `count` of a payer's sponsored transactions for today in `store`. */
+  async function useSponsorship(store: Store.AtomicStore, payer: Address, count = 10) {
+    for (let i = 0; i < count; i++)
+      expect(await SponsorshipLimit.reserve(store, { chainId, payer })).toBe(true)
+  }
+
+  async function setupClose(
+    options: {
+      channel?: Partial<ChannelStore.State> | undefined
+      feePayer?: boolean | undefined
+      parameters?: Partial<session.Parameters> | undefined
+      settled?: bigint | undefined
+      spent?: bigint | undefined
+      used?: number | undefined
+    } = {},
+  ) {
+    const {
+      channel = {},
+      feePayer = true,
+      parameters = {},
+      settled = 0n,
+      spent = 0n,
+      used = 0,
+    } = options
+    const rawStore = Store.memory()
+    const store = channelStore(rawStore)
+    const openPayload = await createOpenPayload()
+    await persistPrecompileChannel(store, openPayload, { payee: payer.address, spent, ...channel })
+    await useSponsorship(rawStore, openPayload.descriptor.payer, used)
+    const rpcCalls: RpcCall[] = []
+    const method = session({
+      account: payer,
+      amount: '1',
+      chainId,
+      currency: token,
+      decimals: 0,
+      ...(feePayer ? { feePayer: payer } : {}),
+      recipient: payee,
+      store: rawStore,
+      unitType: 'request',
+      getClient: () =>
+        createServerClient(rpcCalls, payer, openPayload.channelId, {
+          receipt: transactionReceipt([closedLog(openPayload.channelId, spent, 1_000n - spent)]),
+          state: { settled, deposit: 1_000n, closeRequestedAt: 0 },
+        }),
+      ...parameters,
+    })
+    const payload = await ClientOps.createClosePayload(
+      createSigningClient(),
+      payer,
+      openPayload.descriptor,
+      Types.uint96(100n),
+      chainId,
+    )
+    const close = () =>
+      method.verify({
+        credential: voucherCredential(payload, openPayload.channelId),
+        request: feePayer
+          ? verifyRequestWithFeePayer(openPayload.channelId, payer)
+          : verifyRequest(openPayload.channelId),
+      })
+    const sent = () => rpcCalls.some(({ method }) => method.startsWith('eth_send'))
+    return {
+      close,
+      rawStore,
+      store,
+      payer: openPayload.descriptor.payer,
+      channelId: openPayload.channelId,
+      sent,
+    }
+  }
+
+  test('limits sponsored zero-capture closes by default, across channels', async () => {
+    const { close, channelId, sent, store } = await setupClose({ used: 10 })
+    await expect(close()).rejects.toThrow(/daily sponsored transaction limit reached/)
+    expect(sent()).toBe(false)
+    expect((await store.getChannel(channelId))?.closeRequestedAt).toBe(0n)
+  })
+
+  test('counts a sponsored zero-capture close', async () => {
+    const { close, payer: channelPayer, rawStore } = await setupClose({ used: 9 })
+    await expect(close()).resolves.toMatchObject({ txHash: `0x${'aa'.repeat(32)}` })
+    await expect(
+      SponsorshipLimit.reserve(rawStore, { chainId, payer: channelPayer }),
+    ).resolves.toBe(false)
+  })
+
+  test('counts a sponsored close that settles nothing beyond what is settled on chain', async () => {
+    const { close, sent } = await setupClose({ settled: 100n, spent: 100n, used: 10 })
+    await expect(close()).rejects.toThrow(/daily sponsored transaction limit reached/)
+    expect(sent()).toBe(false)
+  })
+
+  test('gives back the slot of a zero-capture close refused before broadcast', async () => {
+    const markedAt = BigInt(Math.floor(Date.now() / 1000))
+    const {
+      close,
+      payer: channelPayer,
+      rawStore,
+      sent,
+    } = await setupClose({
+      channel: { closeRequestedAt: markedAt, pendingCloseAt: markedAt },
+      used: 9,
+    })
+    await expect(close()).rejects.toThrow(/pending close request/)
+    expect(sent()).toBe(false)
+    await expect(
+      SponsorshipLimit.reserve(rawStore, { chainId, payer: channelPayer }),
+    ).resolves.toBe(true)
+  })
+
+  test('does not count a close that captures funds', async () => {
+    const { close } = await setupClose({ spent: 100n, used: 10 })
+    await expect(close()).resolves.toMatchObject({ txHash: `0x${'aa'.repeat(32)}` })
+  })
+
+  test('counts zero-capture closes in a configured store and allowance', async () => {
+    const limitStore = Store.memory()
+    const { close } = await setupClose({
+      parameters: { sponsorshipLimit: { perDay: 0, store: limitStore } },
+    })
+    await expect(close()).rejects.toThrow(/daily sponsored transaction limit reached/)
+  })
+
+  test('does not limit closes when the limit is off or nothing is sponsored', async () => {
+    await expect(
+      (await setupClose({ parameters: { sponsorshipLimit: false }, used: 10 })).close(),
+    ).resolves.toMatchObject({ channelId: expect.any(String) })
+    await expect((await setupClose({ feePayer: false, used: 10 })).close()).resolves.toMatchObject({
+      channelId: expect.any(String),
+    })
+  })
+
+  test('broadcasts an open unsponsored once the payer used the default limit', async () => {
+    const rawStore = Store.memory()
+    const payload = await createSponsoredOpenPayload()
+    await useSponsorship(rawStore, payer.address)
+    const rpcCalls: RpcCall[] = []
+    const method = session({
+      amount: '100',
+      chainId,
+      currency: token,
+      decimals: 0,
+      feePayer: payer,
+      recipient: payee,
+      store: rawStore,
+      unitType: 'request',
+      getClient: () =>
+        createServerClient(rpcCalls, payer, payload.channelId, {
+          descriptor: payload.descriptor,
+          receipt: transactionReceipt([openedLog(payload)]),
+          state: { settled: 0n, deposit: 1_000n, closeRequestedAt: 0 },
+        }),
+    })
+    await method
+      .verify({
+        credential: {
+          challenge: makeChallenge(payload.channelId),
+          payload,
+          source: sourceFor(),
+        },
+        request: verifyRequestWithFeePayer(payload.channelId, payer),
+      })
+      .catch(() => {})
+    const sends = rpcCalls.filter(({ method }) => method.startsWith('eth_send'))
+    expect(sends.map(({ method }) => method)).toEqual(['eth_sendRawTransaction'])
+    expect((sends[0]!.params as Hex[])[0]).toBe(payload.transaction)
+  })
+})

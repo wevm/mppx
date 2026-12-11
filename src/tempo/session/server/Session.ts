@@ -373,6 +373,7 @@ export function session<const parameters extends session.Parameters>(
   } = parameters
   const settlementSchedule = resolveSettlementSchedule(parameters.settlementSchedule, decimals)
   SponsorshipLimit.assertParameters(parameters.sponsorshipLimit)
+  const sponsorshipLimit = SponsorshipLimit.resolve(parameters.sponsorshipLimit, rawStore)
   const onSessionSettlement = parameters.onSessionSettlement
   const onSessionSettlementFailure = parameters.onSessionSettlementFailure
 
@@ -586,11 +587,12 @@ export function session<const parameters extends session.Parameters>(
       feePayer: await SponsorshipLimit.limitFeePayer({
         chainId: context.chainId,
         feePayer: context.feePayer,
-        limit: parameters.sponsorshipLimit,
+        limit: sponsorshipLimit,
         payload,
         readConfigCommitment: (account) =>
           Actions.accounts.getConfigCommitment(context.client, { account }),
       }),
+      sponsorshipLimit,
       feePayerPolicy: parameters.feePayerPolicy,
       feeToken: context.methodDetails.feeToken,
       lastOnChainVerified,
@@ -853,13 +855,18 @@ export namespace session {
     /** Optional fee token for management and server-driven settle/close transactions. */
     feeToken?: Address | undefined
     /**
-     * Limits fee-payer-sponsored channel opens and top-ups to `perDay` of each per payer per UTC
-     * day (default 5), counted in `store`. The payer is the verified signer of the transaction, never
-     * the credential's client-supplied `source`. A transaction over the limit, or one whose
-     * signatures prove no payer, is broadcast unsponsored, so it lands only if the payer pays its
-     * own fees.
+     * Limits the transactions a fee payer sponsors for each payer to `perDay` per UTC day (default
+     * 10), counted in `store` (default: the session's `store`). On whenever fee sponsorship is
+     * enabled; `false` turns it off. Opens, top-ups and closes that capture nothing new share one count
+     * across all of a payer's channels, so closing a channel and opening another does not reset it.
+     *
+     * The payer is the verified signer of the transaction, never the credential's client-supplied
+     * `source`. An open or top-up over the limit, or one whose signatures prove no payer, is
+     * broadcast unsponsored, so it lands only if the payer pays its own fees. A zero-capture close
+     * over the limit is rejected, and the payer closes the channel on chain.
+     * @default { perDay: 10 }
      */
-    sponsorshipLimit?: SponsorshipLimit.Parameters | undefined
+    sponsorshipLimit?: SponsorshipLimit.Parameters | false | undefined
   } & Account.resolve.Parameters &
     Client.getResolver.Parameters &
     Defaults &

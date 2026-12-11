@@ -6,25 +6,37 @@ import * as ConfigurableAccount from '../../internal/configurable-account.js'
 import type { SessionCredentialPayload } from '../precompile/Protocol.js'
 
 /**
- * Sponsored opens, and separately sponsored top-ups, each verified payer may make per UTC day. It is
- * tempoxyz/mpp-proxy's `DAILY_CHANNEL_OPEN_LIMIT`, the limit its proxy applied to sponsored channel
- * opens before the limit moved into mppx.
+ * Sponsored transactions each verified payer may make per UTC day, across all of its channels:
+ * opens, top-ups, and closes that capture nothing new.
  */
-export const defaultPerDay = 5
+export const defaultPerDay = 10
 
-/** Limits on fee-payer-sponsored channel opens and top-ups. */
+/** Limits on fee-payer-sponsored channel opens, top-ups and closes that capture nothing new. */
 export type Parameters = {
-  /** Atomic store holding one usage record per payer and chain. */
-  store: Store.AtomicStore
-  /** Sponsored opens, and separately sponsored top-ups, per payer per UTC day. @default 5 */
+  /** Atomic store holding one usage record per payer and chain. @default the session's `store` */
+  store?: Store.AtomicStore | undefined
+  /**
+   * Sponsored transactions per payer per UTC day, across all of its channels: opens, top-ups, and
+   * closes that capture nothing new. `0` sponsors none. @default 10
+   */
   perDay?: number | undefined
 }
 
-/** Sponsored management transactions one payer made on one UTC day. */
+/** A limit with its store and daily allowance resolved. */
+export type Resolved = {
+  store: Store.AtomicStore
+  perDay: number
+}
+
+/** Sponsored transactions one payer made on one UTC day. */
 type Usage = {
   day: string
-  open: number
-  topUp: number
+  count?: number | undefined
+  /** Sign hashes of the opens and top-ups counted that day, so a replayed one is not counted again. */
+  transactions?: readonly string[] | undefined
+  /** Separate counters an earlier version kept; read so an upgrade does not reset the day. */
+  open?: number | undefined
+  topUp?: number | undefined
 }
 
 type ItemMap = {
@@ -32,10 +44,25 @@ type ItemMap = {
 }
 
 /** Validates a configured limit. */
-export function assertParameters(parameters: Parameters | undefined): void {
-  const perDay = parameters?.perDay
+export function assertParameters(parameters: Parameters | false | undefined): void {
+  const perDay = parameters ? parameters.perDay : undefined
   if (perDay !== undefined && (!Number.isSafeInteger(perDay) || perDay < 0))
     throw new Error('`sponsorshipLimit.perDay` must be a non-negative integer.')
+}
+
+/**
+ * Resolves the configured limit: on by default, counted in `store` (the session's store) unless
+ * the limit names its own. `false` turns it off.
+ */
+export function resolve(
+  parameters: Parameters | false | undefined,
+  store: Store.AtomicStore,
+): Resolved | undefined {
+  if (parameters === false) return undefined
+  return {
+    store: parameters?.store ?? store,
+    perDay: parameters?.perDay ?? defaultPerDay,
+  }
 }
 
 /**
@@ -130,43 +157,104 @@ function configurableAccount(serializedTransaction: string): Address.Address | n
   }
 }
 
+/**
+ * The sender's sign hash of a serialized Tempo transaction, or null. It is the same for every copy
+ * of one signed transaction, so a replayed open or top-up counts once.
+ */
+export function transactionId(serializedTransaction: string): Hex.Hex | null {
+  if (!/^0x7[68][0-9a-fA-F]+$/.test(serializedTransaction)) return null
+  try {
+    const { from: _claimedSender, ...fields } = TxEnvelopeTempo.deserialize(
+      serializedTransaction as TxEnvelopeTempo.Serialized,
+    )
+    return TxEnvelopeTempo.getSignPayload(TxEnvelopeTempo.from(fields)).toLowerCase() as Hex.Hex
+  } catch {
+    return null
+  }
+}
+
 function lower(address: Address.Address | null): Address.Address | null {
   return address ? (address.toLowerCase() as Address.Address) : null
 }
 
 /**
- * Records one sponsored `action` for `payer` on the current UTC day. Returns false, recording
- * nothing, once the payer has used `perDay` of them.
+ * Records one sponsored transaction for `payer` on the current UTC day. Opens, top-ups and
+ * closes that capture nothing new share one count per payer and chain, so closing a channel and opening another
+ * does not reset it. A `transactionId` already counted that day is allowed again without counting
+ * it twice. Returns false, recording nothing, once the payer has used `perDay`.
  */
 export async function reserve(
   store: Store.AtomicStore,
   parameters: {
-    action: 'open' | 'topUp'
     chainId: number
     payer: string
     perDay?: number | undefined
     now?: Date | undefined
+    transactionId?: string | undefined
   },
 ): Promise<boolean> {
-  const { action, chainId, payer, perDay = defaultPerDay } = parameters
+  const { chainId, payer, perDay = defaultPerDay, transactionId } = parameters
   const day = (parameters.now ?? new Date()).toISOString().slice(0, 10)
   const key = `mppx:session:sponsorship:${chainId}:${payer.toLowerCase()}` as const
   return (store as Store.AtomicStore<ItemMap>).update(key, (current) => {
-    const usage = current?.day === day ? current : { day, open: 0, topUp: 0 }
-    if (usage[action] >= perDay) return { op: 'noop', result: false }
-    return { op: 'set', value: { ...usage, [action]: usage[action] + 1 }, result: true }
+    const today = current?.day === day ? current : undefined
+    const used = today ? (today.count ?? (today.open ?? 0) + (today.topUp ?? 0)) : 0
+    const transactions = today?.transactions ?? []
+    if (transactionId && transactions.includes(transactionId)) return { op: 'noop', result: true }
+    if (used >= perDay) return { op: 'noop', result: false }
+    return {
+      op: 'set',
+      value: {
+        day,
+        count: used + 1,
+        ...(transactionId || transactions.length
+          ? { transactions: transactionId ? [...transactions, transactionId] : transactions }
+          : {}),
+      },
+      result: true,
+    }
+  })
+}
+
+/** Gives back one transaction {@link reserve} recorded on the same UTC day, when it provably did not land. */
+export async function release(
+  store: Store.AtomicStore,
+  parameters: {
+    chainId: number
+    payer: string
+    now?: Date | undefined
+  },
+): Promise<void> {
+  const { chainId, payer } = parameters
+  const day = (parameters.now ?? new Date()).toISOString().slice(0, 10)
+  const key = `mppx:session:sponsorship:${chainId}:${payer.toLowerCase()}` as const
+  await (store as Store.AtomicStore<ItemMap>).update(key, (current) => {
+    // Only the day the slot was reserved on: a newer day's record holds other requests.
+    if (current?.day !== day) return { op: 'noop', result: undefined }
+    const used = current.count ?? (current.open ?? 0) + (current.topUp ?? 0)
+    if (used <= 0) return { op: 'noop', result: undefined }
+    return {
+      op: 'set',
+      value: {
+        day,
+        count: used - 1,
+        ...(current.transactions ? { transactions: current.transactions } : {}),
+      },
+      result: undefined,
+    }
   })
 }
 
 /**
  * Returns `feePayer` when the credential's open or top-up may be sponsored, and `undefined` once
  * its verified payer used the day's sponsored transactions, or when no signature proves a payer.
- * The transaction is then broadcast as the payer signed it, paying its own fees.
+ * The transaction is then broadcast as the payer signed it, paying its own fees. Closes are counted
+ * where their capture is known, by {@link reserve}.
  */
 export async function limitFeePayer<feePayer>(parameters: {
   chainId: number
   feePayer: feePayer | undefined
-  limit: Parameters | undefined
+  limit: Resolved | undefined
   payload: SessionCredentialPayload
   /** Reads an account's on-chain TIP-1107 config commitment, to verify a configurable payer. */
   readConfigCommitment?: ((account: Address.Address) => Promise<Hex.Hex>) | undefined
@@ -182,10 +270,10 @@ export async function limitFeePayer<feePayer>(parameters: {
   const payer = verifiedPayer(payload.transaction, { configCommitment })
   if (!payer) return undefined
   const allowed = await reserve(limit.store, {
-    action: payload.action,
     chainId,
     payer,
     perDay: limit.perDay,
+    transactionId: transactionId(payload.transaction) ?? undefined,
   })
   return allowed ? feePayer : undefined
 }

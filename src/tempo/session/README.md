@@ -268,10 +268,15 @@ so spend is collected without waiting for a close.
 
 ### Sponsored opens
 
-`sponsorshipLimit: { store }` limits fee-payer-sponsored opens, and separately
-top-ups, to five per payer per UTC day (`perDay`). The payer is the verified signer
-of the transaction, never the credential's `source`. Over the limit, the
-transaction is broadcast as signed, paying its own fees.
+With a fee payer, `sponsorshipLimit` limits the transactions it sponsors to ten
+per payer per UTC day (`perDay`), counted in the session's `store` unless
+`sponsorshipLimit.store` names another. Opens, top-ups and closes that capture
+nothing beyond what is already settled share one count across all of a payer's
+channels, so closing a channel and opening another does not reset it.
+`sponsorshipLimit: false` turns it off. The payer is the verified signer of the
+transaction, never the credential's `source`. Over the limit, an open or top-up
+is broadcast as signed, paying its own fees, and such a close is rejected, so the
+payer closes the channel on chain.
 
 ## Recovery lifecycle
 
@@ -495,7 +500,7 @@ The module boundaries implement these contracts:
 | `server/CredentialVerification.ts` and `server/ChannelStore.ts` | Credential verification and authoritative atomic channel state.               |
 | `server/Settlement.ts`                                          | Content accounting and server-owned settlement cadence.                       |
 | `server/CloseSupervisor.ts`                                     | Scheduled answers to payer close requests.                                    |
-| `server/SponsorshipLimit.ts`                                    | Daily limits on fee-payer-sponsored opens and top-ups.                        |
+| `server/SponsorshipLimit.ts`                                    | Daily limit on fee-payer-sponsored transactions per payer.                    |
 | `server/RequestState.ts`                                        | Challenge context, bootstrap identity lookup, snapshots, and response gating. |
 | `client/Transports.ts` and `server/Transports.ts`               | SSE and WebSocket payment control messages.                                   |
 

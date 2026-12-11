@@ -44,7 +44,7 @@ import {
   reportSessionSettlementFailure,
   trackSendAttempts,
 } from './Settlement.js'
-import { verifiedPayer } from './SponsorshipLimit.js'
+import * as SponsorshipLimit from './SponsorshipLimit.js'
 
 /** Returns the effective voucher signer for a TIP-1034 descriptor. */
 export function authorizedSigner(descriptor: Channel.ChannelDescriptor): Address {
@@ -201,7 +201,10 @@ export async function assertCredentialSourceIsPayer(
     const { signature, keyAuthorization } = TxEnvelopeTempo.deserialize(
       serializedTransaction as TxEnvelopeTempo.Serialized,
     )
-    const signer = signature?.type === 'configurable' ? null : verifiedPayer(serializedTransaction)
+    const signer =
+      signature?.type === 'configurable'
+        ? null
+        : SponsorshipLimit.verifiedPayer(serializedTransaction)
     if (signature?.type === 'configurable')
       valid = await verifyConfigurableTransactionPayer(serializedTransaction, payer, client)
     else if (signer && signature?.type !== 'keychain') valid = isAddressEqual(signer, payer)
@@ -466,6 +469,8 @@ export type BroadcastCredentialPayloadParameters = {
   lastOnChainVerified: Map<Hex, number>
   /** Minimum allowed voucher delta in raw units. */
   minVoucherDelta: bigint
+  /** Daily limit a sponsored close that captures nothing new counts against. See `session.Parameters.sponsorshipLimit`. */
+  sponsorshipLimit?: SponsorshipLimit.Resolved | undefined
   /** Callback invoked after an on-chain settlement or close transaction is confirmed. */
   onSessionSettlement?: OnSessionSettlement | undefined
   /** Callback invoked when a scheduled settlement or close transaction fails. */
@@ -1522,23 +1527,57 @@ async function handleCloseCredential(
   let captureAmount = uint96(channel.spent > state.settled ? channel.spent : state.settled)
   if (captureAmount > state.deposit)
     throw new AmountExceedsDepositError({ reason: 'close capture amount exceeds on-chain deposit' })
+  // A sponsored close that settles nothing beyond what is already settled on chain pays fees for no
+  // revenue, so it counts against the payer's daily sponsored transactions. Over the limit the payer
+  // closes the channel on chain. The slot is given back if the close provably does not land.
+  const sponsorshipLimit = parameters.sponsorshipLimit
+  const sponsorshipDate = new Date()
+  let sponsorshipReserved = false
+  if (parameters.feePayer && sponsorshipLimit && captureAmount <= state.settled) {
+    if (
+      !(await SponsorshipLimit.reserve(sponsorshipLimit.store, {
+        chainId,
+        payer: channel.payer,
+        perDay: sponsorshipLimit.perDay,
+        now: sponsorshipDate,
+      }))
+    )
+      throw new VerificationFailedError({
+        reason: 'daily sponsored transaction limit reached; close the channel on chain',
+      })
+    sponsorshipReserved = true
+  }
+  const releaseSponsorship = async () => {
+    if (!sponsorshipReserved || !sponsorshipLimit) return
+    sponsorshipReserved = false
+    await SponsorshipLimit.release(sponsorshipLimit.store, {
+      chainId,
+      payer: channel.payer,
+      now: sponsorshipDate,
+    })
+  }
   const now = Math.floor(Date.now() / 1000) || 1
   const pendingCloseStartedAt = BigInt(now)
   let pendingCloseMarked = false
-  await store.updateChannel(channelId, (current) => {
-    const next = ChannelStore.markPendingClose({
-      closeRequestedAt: pendingCloseStartedAt,
-      cumulativeAmount,
-      current: ChannelStore.reconcileExpiredPendingClose({ current, now, state }),
-      onChainDeposit: state.deposit,
-      onChainSettled: state.settled,
+  try {
+    await store.updateChannel(channelId, (current) => {
+      const next = ChannelStore.markPendingClose({
+        closeRequestedAt: pendingCloseStartedAt,
+        cumulativeAmount,
+        current: ChannelStore.reconcileExpiredPendingClose({ current, now, state }),
+        onChainDeposit: state.deposit,
+        onChainSettled: state.settled,
+      })
+      if (next.state) {
+        captureAmount = next.captureAmount
+        pendingCloseMarked = true
+      }
+      return next.state
     })
-    if (next.state) {
-      captureAmount = next.captureAmount
-      pendingCloseMarked = true
-    }
-    return next.state
-  })
+  } catch (error) {
+    await releaseSponsorship()
+    throw error
+  }
   const account = parameters.account ?? getClientAccount(client)
   // Pin the close transaction's expiry to the marker so an expired marker proves it can no longer land.
   const validBefore = now + ChannelStore.pendingCloseValiditySeconds
@@ -1589,6 +1628,7 @@ async function handleCloseCredential(
           : current,
       )
     }
+    if (closeFailed) await releaseSponsorship()
     throw error
   }
   const closed = readChannelClosedReceiptFields(

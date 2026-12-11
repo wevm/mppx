@@ -16,18 +16,22 @@ const accessKey = privateKeyToAccount(accessKeyPrivateKey)
 const victim = '0xa5cc3c03994db5b0d9ba5e4f6d2efbd9f213b141'
 let openTransaction: Hex
 
-beforeAll(async () => {
-  openTransaction = (await payer.signTransaction(
+async function signedTransaction(nonce: number) {
+  return (await payer.signTransaction(
     {
       chainId: 4217,
       calls: [{ to: '0x0000000000000000000000000000000000000001', data: '0x' }],
-      nonce: 0,
+      nonce,
       gas: 100_000n,
       maxFeePerGas: 1n,
       maxPriorityFeePerGas: 1n,
     } as never,
     { serializer: Transaction.serialize as never },
   )) as Hex
+}
+
+beforeAll(async () => {
+  openTransaction = await signedTransaction(0)
 })
 
 function unsignedOpen(extra: Partial<TxEnvelopeTempo.TxEnvelopeTempo> = {}) {
@@ -225,19 +229,35 @@ describe('SponsorshipLimit.verifiedPayer', () => {
   })
 })
 
+describe('SponsorshipLimit.resolve', () => {
+  test('is on by default and counts in the session store', () => {
+    const store = Store.memory()
+    expect(SponsorshipLimit.resolve(undefined, store)).toEqual({ perDay: 10, store })
+    expect(SponsorshipLimit.resolve({ perDay: 3 }, store)).toEqual({ perDay: 3, store })
+    const own = Store.memory()
+    expect(SponsorshipLimit.resolve({ store: own }, store)).toEqual({ perDay: 10, store: own })
+    expect(SponsorshipLimit.resolve(false, store)).toBeUndefined()
+  })
+
+  test('rejects an invalid allowance', () => {
+    expect(() => SponsorshipLimit.assertParameters({ perDay: -1 })).toThrow(/non-negative/)
+    expect(() => SponsorshipLimit.assertParameters({ perDay: 1.5 })).toThrow(/non-negative/)
+    expect(() => SponsorshipLimit.assertParameters(false)).not.toThrow()
+  })
+})
+
 describe('SponsorshipLimit.reserve', () => {
-  test('allows the default five sponsored opens per payer per UTC day', async () => {
+  test('allows the default ten sponsored transactions per payer per UTC day', async () => {
     const store = Store.memory()
     const now = new Date('2026-10-20T12:00:00.000Z')
     const reservations = await Promise.all(
-      Array.from({ length: 6 }, () =>
-        SponsorshipLimit.reserve(store, { action: 'open', chainId: 4217, payer: victim, now }),
+      Array.from({ length: 11 }, () =>
+        SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
       ),
     )
-    expect(reservations.filter(Boolean)).toHaveLength(5)
+    expect(reservations.filter(Boolean)).toHaveLength(10)
     await expect(
       SponsorshipLimit.reserve(store, {
-        action: 'open',
         chainId: 4217,
         payer: victim,
         now: new Date('2026-10-21T00:00:00.000Z'),
@@ -245,34 +265,86 @@ describe('SponsorshipLimit.reserve', () => {
     ).resolves.toBe(true)
   })
 
-  test('counts top-ups, chains, and payers separately', async () => {
+  test('gives back a slot only on the day it was reserved', async () => {
     const store = Store.memory()
     const now = new Date('2026-10-20T12:00:00.000Z')
-    const reserve = (parameters: { action: 'open' | 'topUp'; chainId: number; payer: string }) =>
+    for (let i = 0; i < 10; i++)
+      await SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now })
+    await SponsorshipLimit.release(store, {
+      chainId: 4217,
+      payer: victim,
+      now: new Date('2026-10-19T12:00:00.000Z'),
+    })
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(false)
+    await SponsorshipLimit.release(store, { chainId: 4217, payer: victim, now })
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(true)
+  })
+
+  test('counts chains and payers separately', async () => {
+    const store = Store.memory()
+    const now = new Date('2026-10-20T12:00:00.000Z')
+    const reserve = (parameters: { chainId: number; payer: string }) =>
       SponsorshipLimit.reserve(store, { ...parameters, now, perDay: 1 })
-    await expect(reserve({ action: 'open', chainId: 4217, payer: victim })).resolves.toBe(true)
-    await expect(reserve({ action: 'open', chainId: 4217, payer: victim })).resolves.toBe(false)
-    await expect(reserve({ action: 'topUp', chainId: 4217, payer: victim })).resolves.toBe(true)
-    await expect(reserve({ action: 'open', chainId: 42431, payer: victim })).resolves.toBe(true)
-    await expect(reserve({ action: 'open', chainId: 4217, payer: payer.address })).resolves.toBe(
-      true,
-    )
+    await expect(reserve({ chainId: 4217, payer: victim })).resolves.toBe(true)
+    await expect(reserve({ chainId: 4217, payer: victim })).resolves.toBe(false)
+    await expect(reserve({ chainId: 42431, payer: victim })).resolves.toBe(true)
+    await expect(reserve({ chainId: 4217, payer: payer.address })).resolves.toBe(true)
+  })
+
+  test("keeps counting a day's usage recorded as separate opens and top-ups", async () => {
+    const store = Store.memory()
+    await store.put(`mppx:session:sponsorship:4217:${victim}`, {
+      day: '2026-10-20',
+      open: 5,
+      topUp: 4,
+    })
+    const now = new Date('2026-10-20T12:00:00.000Z')
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(true)
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, now }),
+    ).resolves.toBe(false)
   })
 })
 
 describe('SponsorshipLimit.limitFeePayer', () => {
   test('stops sponsoring a payer that used its daily opens', async () => {
     const limit = { perDay: 2, store: Store.memory() }
-    const limitFeePayer = () =>
+    const limitFeePayer = async (nonce: number) =>
       SponsorshipLimit.limitFeePayer({
         chainId: 4217,
         feePayer: true as const,
         limit,
-        payload: openPayload(),
+        payload: openPayload(await signedTransaction(nonce)),
       })
-    await expect(limitFeePayer()).resolves.toBe(true)
-    await expect(limitFeePayer()).resolves.toBe(true)
-    await expect(limitFeePayer()).resolves.toBeUndefined()
+    await expect(limitFeePayer(0)).resolves.toBe(true)
+    await expect(limitFeePayer(1)).resolves.toBe(true)
+    await expect(limitFeePayer(2)).resolves.toBeUndefined()
+  })
+
+  test('counts a replayed transaction once', async () => {
+    const store = Store.memory()
+    const limit = { perDay: 2, store }
+    for (let i = 0; i < 5; i++)
+      await expect(
+        SponsorshipLimit.limitFeePayer({
+          chainId: 4217,
+          feePayer: true as const,
+          limit,
+          payload: openPayload(),
+        }),
+      ).resolves.toBe(true)
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: payer.address, perDay: 2 }),
+    ).resolves.toBe(true)
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: payer.address, perDay: 2 }),
+    ).resolves.toBe(false)
   })
 
   test('does not spend the quota of the descriptor payer for another signer', async () => {
@@ -284,7 +356,7 @@ describe('SponsorshipLimit.limitFeePayer', () => {
       payload: openPayload(),
     })
     await expect(
-      SponsorshipLimit.reserve(store, { action: 'open', chainId: 4217, payer: victim, perDay: 1 }),
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: victim, perDay: 1 }),
     ).resolves.toBe(true)
   })
 
@@ -293,7 +365,7 @@ describe('SponsorshipLimit.limitFeePayer', () => {
       SponsorshipLimit.limitFeePayer({
         chainId: 4217,
         feePayer: true,
-        limit: { store: Store.memory() },
+        limit: { perDay: 10, store: Store.memory() },
         payload: openPayload('0x76deadbeef'),
       }),
     ).resolves.toBeUndefined()
