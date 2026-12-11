@@ -36,6 +36,12 @@ const lookbackMs = 10 * 60_000
 const clockSkewMs = 5 * 60_000
 
 /**
+ * Latest blocks searched again by every later search for a withdrawal's settlement: an RPC node
+ * lagging the head it reported may not have indexed their logs when they were first searched.
+ */
+const rescanBlocks = 128n
+
+/**
  * Most sender tags derived for one withdrawal: the withdrawals its Zone block may hold.
  * Each candidate is a topic in every settlement poll's `eth_getLogs` filter.
  */
@@ -294,9 +300,12 @@ export async function waitForSettledWithdrawal(
     const start = await searchStart(client, latest, search.since)
     search.fromBlock ??= start
   }
-  let fromBlock = search.fromBlock
   const deadline = Date.now() + timeoutMs
   while (true) {
+    // Each pass reads from the first block not yet searched, which trails the head it last read.
+    let fromBlock: bigint = search.fromBlock ?? 0n
+    // The first error reading a range: later ranges are still read, but none counts as searched.
+    let failure: { error: unknown } | undefined
     while (fromBlock <= latest) {
       // A search resumed from long ago reads at most a lookback window per request.
       const toBlock = fromBlock + lookbackBlocks < latest ? fromBlock + lookbackBlocks : latest
@@ -309,8 +318,11 @@ export async function waitForSettledWithdrawal(
         },
         fromBlock,
         toBlock,
+      }).catch((error: unknown) => {
+        failure ??= { error }
+        return undefined
       })
-      const [log] = logs
+      const log = logs?.[0]
       if (log?.transactionHash && log.args.senderTag)
         return {
           bounced: log.args.callbackSuccess === false,
@@ -318,13 +330,18 @@ export async function waitForSettledWithdrawal(
           senderTag: log.args.senderTag,
         }
       fromBlock = toBlock + 1n
-      // Concurrent searches only move it forward: every block before it was searched.
-      if (fromBlock > (search.fromBlock ?? 0n)) search.fromBlock = fromBlock
+      // Only blocks some way behind the head count as searched, so later searches read the latest
+      // ones again. Concurrent searches only move it forward: every block before it was searched.
+      const trailing = latest + 1n > rescanBlocks ? latest + 1n - rescanBlocks : 0n
+      const searched: bigint = fromBlock < trailing ? fromBlock : trailing
+      if (!failure && searched > (search.fromBlock ?? 0n)) search.fromBlock = searched
     }
-    if (Date.now() + pollingIntervalMs > deadline)
+    if (Date.now() + pollingIntervalMs > deadline) {
+      if (failure) throw failure.error
       throw new Error(
         `Zone withdrawal ${senderTags.join(' or ')} did not settle on Tempo within ${timeoutMs}ms.`,
       )
+    }
     await new Promise((resolve) => setTimeout(resolve, pollingIntervalMs))
     latest = await getBlockNumber(client, { cacheTime: 0 })
   }

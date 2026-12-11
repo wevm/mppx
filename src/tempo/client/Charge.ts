@@ -15,6 +15,7 @@ import {
   sendTransactionSync,
   signTypedData,
   signTransaction,
+  getTransactionReceipt,
   waitForTransactionReceipt,
 } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
@@ -902,8 +903,11 @@ type PendingZoneWithdrawal = {
   reconciliation?: Promise<Zone.SettledWithdrawal | undefined> | undefined
   /** Tempo blocks already searched for its settlement, so later searches resume from there. */
   search: Zone.SettlementSearch
-  /** Whether its transaction may have been sent. */
-  state: { sent: boolean }
+  /** Whether its transaction may have been sent, and its hash once signed. */
+  state: ZoneSendState
+  /** Tempo chain its challenge is on, and the client its settlement is looked up with. */
+  chainId: number
+  client: viem_Client
   /** Payment terms: what another challenge must ask for to be paid by this withdrawal. */
   terms: string | undefined
   /** Calls waiting on this withdrawal for a credential right now. */
@@ -938,9 +942,11 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
 function createZoneCredential(options: ZoneCredentialOptions) {
   const { challenge, origin, pending, resource, spend, zoneId } = options
   // Stored before it is sent, so concurrent and later calls for one challenge or its terms share it.
-  const state = { sent: false }
+  const state: ZoneSendState = { sent: false }
   const entry: PendingZoneWithdrawal = {
+    chainId: options.chainId,
     challenge,
+    client: options.client,
     constraints: spend,
     origin,
     resource,
@@ -1020,9 +1026,10 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
  * splits, metadata) is still the same payment to the same recipient, so it never withdraws while
  * an earlier withdrawal to that recipient may have paid.
  *
- * Only a withdrawal to the same recipient, issued by the same server (realm) for the same route
- * (`_mppx_scope`, or the request path when neither challenge names a route and both paths are
- * known), and by the same origin when both are known, counts: any other is another payment. So is one a call still waits on, a concurrent payment, and one never sent moved
+ * Only a withdrawal to the same recipient on the same chain, issued by the same server (realm) for
+ * the same route (`_mppx_scope`, or the request path when neither challenge names a route and
+ * both paths are known) and request body (`digest`, when both bind one), and by the same origin
+ * when both are known, counts: any other is another payment. So is one a call still waits on, a concurrent payment, and one never sent moved
  * nothing. While its own challenge can still be redeemed, retrying that challenge gets its
  * credential, so this challenge fails closed. After that, it is returned so its outcome is looked
  * up, for `Zone.redemptionGraceMs` from the first time other terms find it: its own terms keep
@@ -1044,8 +1051,17 @@ function findOtherTermsZoneWithdrawal(
     if (typeof earlierRecipient !== 'string' || earlierRecipient.toLowerCase() !== recipient)
       continue
     // Another server or route is another payment, even when the origin is unknown, as for MCP.
+    // A withdrawal settles on one chain only, so a challenge on another chain is another payment.
+    if (entry.chainId !== options.chainId) continue
     const earlierRoute = zoneRoute(earlier)
     if (earlier.realm !== challenge.realm || earlierRoute !== route) continue
+    // A request body bound to each challenge (its digest) that differs is another purchase.
+    if (
+      earlier.digest !== undefined &&
+      challenge.digest !== undefined &&
+      earlier.digest !== challenge.digest
+    )
+      continue
     // Without a route, another path of the same server is another purchase.
     if (
       route == null &&
@@ -1160,27 +1176,63 @@ async function lookUpZoneWithdrawal(
   options: ZoneCredentialOptions,
   entry: PendingZoneWithdrawal,
 ): Promise<Zone.SettledWithdrawal | undefined> {
-  const { client, zone, zoneId } = options
+  const { zone, zoneId } = options
   let withdrawal: ZoneWithdrawal
   try {
     withdrawal = await entry.withdrawal
   } catch (cause) {
     if (!entry.state.sent) return undefined
-    // Its transaction may or may not have been sent, and no lookup can tell: hold its terms back
-    // for a while, then let them pay again rather than block them for good.
-    entry.heldSince ??= Date.now()
-    throw cause
+    // Its send's outcome was unknown: the Zone may have mined it since.
+    const recovered = await recoverZoneWithdrawal(zone, entry.state)
+    if (recovered === null) return undefined
+    if (!recovered) {
+      // Its transaction may or may not have been sent, and no lookup can tell yet: hold its terms
+      // back for a while, then let them pay again rather than block them for good.
+      entry.heldSince ??= Date.now()
+      throw cause
+    }
+    withdrawal = recovered
   }
   const senderTags =
     withdrawal.senderTags ?? (await Zone.senderTagCandidates(zone.client, withdrawal))
   // Looks once: the withdrawal was sent before its challenge expired, long enough ago to settle.
-  return Zone.waitForSettledWithdrawal(client, {
+  // Its settlement is on the chain of its own challenge.
+  return Zone.waitForSettledWithdrawal(entry.client, {
     portal: Zone.portalAddress(zoneId),
     search: entry.search,
     senderTags,
     timeoutMs: 0,
     to: (entry.challenge.request as ChargeRequest).recipient as Address,
   })
+}
+
+/**
+ * Reads the Zone receipt of a withdrawal whose send outcome was unknown: the withdrawal when it
+ * was mined, `null` when it reverted (it moved nothing), and `undefined` when it is not found.
+ */
+async function recoverZoneWithdrawal(
+  zone: charge.Zone,
+  state: ZoneSendState,
+): Promise<ZoneWithdrawal | null | undefined> {
+  const sender = zone.client.account?.address
+  if (!state.hash || !sender) return undefined
+  const receipt = await getTransactionReceipt(zone.client, { hash: state.hash }).catch(
+    () => undefined,
+  )
+  if (!receipt) return undefined
+  if (receipt.status === 'reverted') {
+    state.sent = false
+    return null
+  }
+  return {
+    blockNumber: receipt.blockNumber,
+    // Its fee is not read again: a withdrawal found this way is only looked up, never redeemed.
+    fee: 0n,
+    feeVerified: false,
+    sender,
+    senderTags: undefined,
+    transactionHash: receipt.transactionHash,
+  }
 }
 
 /** Route a challenge is bound to (its `_mppx_scope` metadata), or `null` when unreadable. */
@@ -1436,6 +1488,9 @@ function isRedeemable(expires: string | undefined) {
 const zoneReceiptRecoveryTimeoutMs = 15_000
 
 /** A sent Zone withdrawal: its sender tag when the receipt carried it, and what derives it otherwise. */
+/** Whether a withdrawal's transaction may have been sent, and its hash once signed. */
+type ZoneSendState = { hash?: Hex.Hex | undefined; sent: boolean }
+
 type ZoneWithdrawal = {
   blockNumber: bigint
   fee: bigint
@@ -1451,7 +1506,7 @@ type ZoneWithdrawal = {
  */
 async function requestZoneWithdrawal(
   options: Pick<ZoneCredentialOptions, 'assertFee' | 'challenge' | 'clientId' | 'spend' | 'zone'>,
-  state: { sent: boolean },
+  state: ZoneSendState,
 ): Promise<ZoneWithdrawal> {
   const { assertFee, challenge, clientId, spend, zone } = options
   const request = challenge.request as ChargeRequest
@@ -1493,6 +1548,7 @@ async function requestZoneWithdrawal(
   state.sent = true
   // The signed transaction fixes its hash, so a lost send response can still be recovered from the Zone.
   const hash = keccak256(serializedTransaction)
+  state.hash = hash
   const receipt = await sendRawTransactionSync(zone.client, { serializedTransaction }).catch(
     (cause) =>
       waitForTransactionReceipt(zone.client, {

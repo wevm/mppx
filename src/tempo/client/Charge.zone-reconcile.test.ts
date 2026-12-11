@@ -13,6 +13,9 @@ import * as PendingSettlement from '../../client/internal/PendingSettlement.js'
 const mocks = vi.hoisted(() => ({
   /** What a search for a settlement finds: nothing yet, a settlement, or a bounced payout. */
   outcome: 'none' as 'none' | 'settled' | 'bounced',
+  /** Whether a send's response is lost, and what the Zone later reports for its receipt. */
+  lost: false,
+  receipt: undefined as 'success' | 'reverted' | undefined,
   searches: [] as { search: object; timeoutMs: number }[],
   sent: [] as string[],
 }))
@@ -23,7 +26,15 @@ vi.mock('viem/actions', async (importOriginal) => ({
   sendRawTransactionSync: vi.fn(async () => {
     const transactionHash = `0x${(mocks.sent.length + 1).toString(16).padStart(64, '0')}`
     mocks.sent.push(transactionHash)
+    if (mocks.lost) throw new Error('connection reset')
     return { blockNumber: 1n, logs: [], status: 'success', transactionHash }
+  }),
+  waitForTransactionReceipt: vi.fn(async () => {
+    throw new Error('timed out')
+  }),
+  getTransactionReceipt: vi.fn(async (_: unknown, { hash }: { hash: string }) => {
+    if (!mocks.receipt) throw new Error('not found')
+    return { blockNumber: 1n, logs: [], status: mocks.receipt, transactionHash: hash }
   }),
   signTransaction: vi.fn(async () => `0x76${'00'.repeat(32)}${mocks.sent.length}`),
 }))
@@ -122,6 +133,8 @@ async function unsettled() {
 }
 
 afterEach(() => {
+  mocks.lost = false
+  mocks.receipt = undefined
   mocks.outcome = 'none'
   mocks.searches.length = 0
   mocks.sent.length = 0
@@ -282,6 +295,83 @@ describe('tempo.charge client: other terms while an earlier withdrawal is unreso
     expect(mocks.sent).toHaveLength(1)
 
     await method.createCredential(from(await challenge({ amount: '2' }), '/b')).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
+describe('tempo.charge client: a new challenge after a withdrawal whose send outcome was unknown', () => {
+  /** Sends a withdrawal whose response is lost, and moves past its redemption window. */
+  async function lost() {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    mocks.lost = true
+    const first = await challenge()
+    await expect(method.createCredential(parameters(first))).rejects.toThrow('outcome is unknown')
+    mocks.lost = false
+    expect(mocks.sent).toHaveLength(1)
+    vi.setSystemTime(new Date(first.expires!).getTime() + 5 * 60_000 + 1)
+    return { first, method }
+  }
+
+  test('reads its receipt again, and reports it once when it settled', async () => {
+    const { first, method } = await lost()
+    mocks.receipt = 'success'
+    mocks.outcome = 'settled'
+    const error = await method
+      .createCredential(parameters(await challenge()))
+      .then(() => new Error('paid'))
+      .catch((error: Error) => error)
+    expect((error as Errors.ZoneSettlementPendingError).settled).toBe(true)
+    expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+    expect(mocks.sent).toHaveLength(1)
+  })
+
+  test('pays when its receipt shows it reverted', async () => {
+    const { method } = await lost()
+    mocks.receipt = 'reverted'
+    await method.createCredential(parameters(await challenge())).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+
+  test('fails closed while its receipt is not found', async () => {
+    const { first, method } = await lost()
+    const error = await method
+      .createCredential(parameters(await challenge()))
+      .then(() => new Error('paid'))
+      .catch((error: Error) => error)
+    expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+    expect(mocks.sent).toHaveLength(1)
+  })
+})
+
+describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, on a route that binds the request body', () => {
+  const digest = (fill: string) => `sha-256=:${btoa(fill.repeat(32))}:`
+
+  test('fail closed for the same body, and pay for another body', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    const withBody = async (body: string, request: Record<string, unknown> = {}) => ({
+      ...(await challenge(request)),
+      digest: digest(body),
+    })
+    await expect(method.createCredential(parameters(await withBody('a')))).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(mocks.sent).toHaveLength(1)
+
+    await expect(
+      method.createCredential(parameters(await withBody('a', { amount: '2' }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await method.createCredential(parameters(await withBody('b', { amount: '2' }))).catch(() => {})
     expect(mocks.sent).toHaveLength(2)
   })
 })

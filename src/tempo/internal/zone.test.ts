@@ -107,10 +107,12 @@ describe('Zone', () => {
       callbackSuccess?: boolean
       latest: () => bigint
       ranges: [bigint, bigint][]
-      settledIn?: bigint
+      settledIn?: bigint | undefined
       /** Timestamp (seconds) of a block; blocks read are recorded in `blocks`. */
       timestamp?: (block: bigint) => bigint
       blocks?: bigint[]
+      /** Whether the RPC refuses to read a range. */
+      refuses?: (range: [bigint, bigint]) => boolean
     }) {
       return createClient({
         transport: custom({
@@ -147,6 +149,7 @@ describe('Zone', () => {
             const [filter] = params as [{ fromBlock: string; toBlock: string }]
             const range: [bigint, bigint] = [BigInt(filter.fromBlock), BigInt(filter.toBlock)]
             parameters.ranges.push(range)
+            if (parameters.refuses?.(range)) throw new Error('range not available')
             const { settledIn } = parameters
             if (settledIn === undefined || settledIn < range[0] || settledIn > range[1]) return []
             return [
@@ -199,7 +202,8 @@ describe('Zone', () => {
         }),
       ).rejects.toThrow('did not settle')
       expect(ranges).toEqual([[2_800n, 10_000n]])
-      expect(search.fromBlock).toBe(10_001n)
+      // The latest blocks are left to be read again, in case a node had not indexed them yet.
+      expect(search.fromBlock).toBe(9_873n)
 
       // Much later, a search reads only the blocks added since, in lookback-sized requests.
       latest = 25_000n
@@ -213,11 +217,11 @@ describe('Zone', () => {
         }),
       ).rejects.toThrow('did not settle')
       expect(ranges).toEqual([
-        [10_001n, 17_201n],
-        [17_202n, 24_402n],
-        [24_403n, 25_000n],
+        [9_873n, 17_073n],
+        [17_074n, 24_274n],
+        [24_275n, 25_000n],
       ])
-      expect(search.fromBlock).toBe(25_001n)
+      expect(search.fromBlock).toBe(24_873n)
     })
 
     test('a first search made long after the withdrawal reads back to a block from before it', async () => {
@@ -262,6 +266,66 @@ describe('Zone', () => {
       ).rejects.toThrow('did not settle')
       expect(blocks).toEqual([])
       expect(ranges).toEqual([[2_800n, 10_000n]])
+    })
+
+    test('a later search reads the latest blocks again, for a log a lagging node had not indexed', async () => {
+      const search: Zone.SettlementSearch = {}
+      let latest = 10_000n
+      const tempo = {
+        latest: () => latest,
+        ranges: [] as [bigint, bigint][],
+        settledIn: undefined as bigint | undefined,
+      }
+      const client = tempoWith(tempo)
+      await expect(
+        Zone.waitForSettledWithdrawal(client, {
+          portal,
+          search,
+          senderTags: [senderTag],
+          timeoutMs: 0,
+        }),
+      ).rejects.toThrow('did not settle')
+      // The node now has the log of a block the first search read.
+      tempo.settledIn = 9_990n
+      latest = 10_050n
+      const settled = await Zone.waitForSettledWithdrawal(client, {
+        portal,
+        search,
+        senderTags: [senderTag],
+        timeoutMs: 0,
+      })
+      expect(settled.senderTag).toBe(senderTag)
+    })
+
+    test('reads past a range the RPC refuses, without counting it as searched', async () => {
+      const search: Zone.SettlementSearch = { fromBlock: 1_000n }
+      const tempo = {
+        latest: () => 50_000n,
+        ranges: [] as [bigint, bigint][],
+        refuses: ([from]: [bigint, bigint]) => from < 10_000n,
+        settledIn: undefined as bigint | undefined,
+      }
+      await expect(
+        Zone.waitForSettledWithdrawal(tempoWith(tempo), {
+          portal,
+          search,
+          senderTags: [senderTag],
+          timeoutMs: 0,
+        }),
+      ).rejects.toThrow('range not available')
+      // Every later range was still read.
+      expect(tempo.ranges.at(-1)).toEqual([44_206n, 50_000n])
+      expect(search.fromBlock).toBe(1_000n)
+
+      // A settlement after the refused range is still found.
+      tempo.settledIn = 40_000n
+      const settled = await Zone.waitForSettledWithdrawal(tempoWith(tempo), {
+        portal,
+        search,
+        senderTags: [senderTag],
+        timeoutMs: 0,
+      })
+      expect(settled.senderTag).toBe(senderTag)
     })
 
     test('finds a settlement from before the lookback window of a search resumed later', async () => {

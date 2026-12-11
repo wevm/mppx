@@ -669,7 +669,8 @@ describe('tempo.charge client zone selection', () => {
         expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
         expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
         expect(FundsMoved.isNotMoved(error)).toBe(true)
-        expect(calls).toHaveLength(sent)
+        // It asks the Zone for the transaction's receipt again, and sends nothing.
+        expect(calls.slice(sent)).toEqual(['eth_getTransactionReceipt'])
 
         // Held for the redemption grace from then, it stops blocking a new payment after that.
         vi.setSystemTime(window + 5 * 60_000 + 2)
