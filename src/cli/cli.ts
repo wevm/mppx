@@ -1152,6 +1152,7 @@ const cli = Cli.create('mppx', {
         if (
           credentialResponse.status === 402 &&
           !broadcast &&
+          !ProofRealm.isProof(challenge) &&
           credentialResponse.headers
             .get('content-type')
             ?.toLowerCase()
