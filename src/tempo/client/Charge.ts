@@ -1341,7 +1341,7 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
       throw FundsMoved.mark(error)
     }))
 
-  let settled: { hash: Hex.Hex; senderTag: Hex.Hex }
+  let settled: { bounced: boolean; hash: Hex.Hex; senderTag: Hex.Hex }
   try {
     settled = await Zone.waitForSettledWithdrawal(client, {
       portal: Zone.portalAddress(zoneId),
@@ -1361,9 +1361,10 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
   // The credential pays once: a later challenge with the same terms is a new payment. One
   // made after its challenge expired is accepted only by a server that grants a grace period
   // (`credentialGraceMs`), so it stays for a retry of its own challenge, which would
-  // otherwise pay again on Tempo, and blocks other challenges until its window ends.
+  // otherwise pay again on Tempo, and blocks other challenges until its window ends. One that
+  // bounced back to the payer paid nothing, so it blocks nothing.
   if (pending.get(key) === entry) {
-    if (isExpired(challenge.expires)) {
+    if (isExpired(challenge.expires) && !settled.bounced) {
       entry.redeemedLate = true
       entry.senderTags = [settled.senderTag]
     } else pending.delete(key)

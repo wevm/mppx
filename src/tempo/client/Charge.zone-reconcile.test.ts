@@ -311,6 +311,21 @@ describe('tempo.charge client: other terms after an earlier withdrawal can no lo
   })
 })
 
+describe('tempo.charge client: after a late retry finds its withdrawal bounced', () => {
+  test('pays new challenges with the same or other terms', async () => {
+    const { first, method } = await unsettled()
+    vi.setSystemTime(new Date(first.expires!).getTime() + 1)
+    mocks.outcome = 'bounced'
+    await method.createCredential(parameters(first))
+    expect(mocks.sent).toHaveLength(1)
+
+    await method.createCredential(parameters(await challenge({ amount: '2' })))
+    expect(mocks.sent).toHaveLength(2)
+    await method.createCredential(parameters(await challenge()))
+    expect(mocks.sent).toHaveLength(3)
+  })
+})
+
 describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, from another request URL', () => {
   /** Credential parameters for a challenge from `path` on the origin. */
   function from(c: Challenge.Challenge, path: string) {
