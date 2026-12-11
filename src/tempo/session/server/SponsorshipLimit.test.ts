@@ -16,18 +16,22 @@ const accessKey = privateKeyToAccount(accessKeyPrivateKey)
 const victim = '0xa5cc3c03994db5b0d9ba5e4f6d2efbd9f213b141'
 let openTransaction: Hex
 
-beforeAll(async () => {
-  openTransaction = (await payer.signTransaction(
+async function signedTransaction(nonce: number) {
+  return (await payer.signTransaction(
     {
       chainId: 4217,
       calls: [{ to: '0x0000000000000000000000000000000000000001', data: '0x' }],
-      nonce: 0,
+      nonce,
       gas: 100_000n,
       maxFeePerGas: 1n,
       maxPriorityFeePerGas: 1n,
     } as never,
     { serializer: Transaction.serialize as never },
   )) as Hex
+}
+
+beforeAll(async () => {
+  openTransaction = await signedTransaction(0)
 })
 
 function unsignedOpen(extra: Partial<TxEnvelopeTempo.TxEnvelopeTempo> = {}) {
@@ -311,16 +315,36 @@ describe('SponsorshipLimit.reserve', () => {
 describe('SponsorshipLimit.limitFeePayer', () => {
   test('stops sponsoring a payer that used its daily opens', async () => {
     const limit = { perDay: 2, store: Store.memory() }
-    const limitFeePayer = () =>
+    const limitFeePayer = async (nonce: number) =>
       SponsorshipLimit.limitFeePayer({
         chainId: 4217,
         feePayer: true as const,
         limit,
-        payload: openPayload(),
+        payload: openPayload(await signedTransaction(nonce)),
       })
-    await expect(limitFeePayer()).resolves.toBe(true)
-    await expect(limitFeePayer()).resolves.toBe(true)
-    await expect(limitFeePayer()).resolves.toBeUndefined()
+    await expect(limitFeePayer(0)).resolves.toBe(true)
+    await expect(limitFeePayer(1)).resolves.toBe(true)
+    await expect(limitFeePayer(2)).resolves.toBeUndefined()
+  })
+
+  test('counts a replayed transaction once', async () => {
+    const store = Store.memory()
+    const limit = { perDay: 2, store }
+    for (let i = 0; i < 5; i++)
+      await expect(
+        SponsorshipLimit.limitFeePayer({
+          chainId: 4217,
+          feePayer: true as const,
+          limit,
+          payload: openPayload(),
+        }),
+      ).resolves.toBe(true)
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: payer.address, perDay: 2 }),
+    ).resolves.toBe(true)
+    await expect(
+      SponsorshipLimit.reserve(store, { chainId: 4217, payer: payer.address, perDay: 2 }),
+    ).resolves.toBe(false)
   })
 
   test('does not spend the quota of the descriptor payer for another signer', async () => {

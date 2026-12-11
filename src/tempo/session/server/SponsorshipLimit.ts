@@ -7,7 +7,7 @@ import type { SessionCredentialPayload } from '../precompile/Protocol.js'
 
 /**
  * Sponsored transactions each verified payer may make per UTC day, across all of its channels:
- * opens, top-ups, and closes that capture nothing new new.
+ * opens, top-ups, and closes that capture nothing new.
  */
 export const defaultPerDay = 10
 
@@ -17,7 +17,7 @@ export type Parameters = {
   store?: Store.AtomicStore | undefined
   /**
    * Sponsored transactions per payer per UTC day, across all of its channels: opens, top-ups, and
-   * closes that capture nothing new new. `0` sponsors none. @default 10
+   * closes that capture nothing new. `0` sponsors none. @default 10
    */
   perDay?: number | undefined
 }
@@ -32,6 +32,8 @@ export type Resolved = {
 type Usage = {
   day: string
   count?: number | undefined
+  /** Sign hashes of the opens and top-ups counted that day, so a replayed one is not counted again. */
+  transactions?: readonly string[] | undefined
   /** Separate counters an earlier version kept; read so an upgrade does not reset the day. */
   open?: number | undefined
   topUp?: number | undefined
@@ -155,6 +157,22 @@ function configurableAccount(serializedTransaction: string): Address.Address | n
   }
 }
 
+/**
+ * The sender's sign hash of a serialized Tempo transaction, or null. It is the same for every copy
+ * of one signed transaction, so a replayed open or top-up counts once.
+ */
+export function transactionId(serializedTransaction: string): Hex.Hex | null {
+  if (!/^0x7[68][0-9a-fA-F]+$/.test(serializedTransaction)) return null
+  try {
+    const { from: _claimedSender, ...fields } = TxEnvelopeTempo.deserialize(
+      serializedTransaction as TxEnvelopeTempo.Serialized,
+    )
+    return TxEnvelopeTempo.getSignPayload(TxEnvelopeTempo.from(fields)).toLowerCase() as Hex.Hex
+  } catch {
+    return null
+  }
+}
+
 function lower(address: Address.Address | null): Address.Address | null {
   return address ? (address.toLowerCase() as Address.Address) : null
 }
@@ -162,7 +180,8 @@ function lower(address: Address.Address | null): Address.Address | null {
 /**
  * Records one sponsored transaction for `payer` on the current UTC day. Opens, top-ups and
  * closes that capture nothing new share one count per payer and chain, so closing a channel and opening another
- * does not reset it. Returns false, recording nothing, once the payer has used `perDay`.
+ * does not reset it. A `transactionId` already counted that day is allowed again without counting
+ * it twice. Returns false, recording nothing, once the payer has used `perDay`.
  */
 export async function reserve(
   store: Store.AtomicStore,
@@ -171,16 +190,29 @@ export async function reserve(
     payer: string
     perDay?: number | undefined
     now?: Date | undefined
+    transactionId?: string | undefined
   },
 ): Promise<boolean> {
-  const { chainId, payer, perDay = defaultPerDay } = parameters
+  const { chainId, payer, perDay = defaultPerDay, transactionId } = parameters
   const day = (parameters.now ?? new Date()).toISOString().slice(0, 10)
   const key = `mppx:session:sponsorship:${chainId}:${payer.toLowerCase()}` as const
   return (store as Store.AtomicStore<ItemMap>).update(key, (current) => {
-    const used =
-      current?.day === day ? (current.count ?? (current.open ?? 0) + (current.topUp ?? 0)) : 0
+    const today = current?.day === day ? current : undefined
+    const used = today ? (today.count ?? (today.open ?? 0) + (today.topUp ?? 0)) : 0
+    const transactions = today?.transactions ?? []
+    if (transactionId && transactions.includes(transactionId)) return { op: 'noop', result: true }
     if (used >= perDay) return { op: 'noop', result: false }
-    return { op: 'set', value: { day, count: used + 1 }, result: true }
+    return {
+      op: 'set',
+      value: {
+        day,
+        count: used + 1,
+        ...(transactionId || transactions.length
+          ? { transactions: transactionId ? [...transactions, transactionId] : transactions }
+          : {}),
+      },
+      result: true,
+    }
   })
 }
 
@@ -201,7 +233,15 @@ export async function release(
     if (current?.day !== day) return { op: 'noop', result: undefined }
     const used = current.count ?? (current.open ?? 0) + (current.topUp ?? 0)
     if (used <= 0) return { op: 'noop', result: undefined }
-    return { op: 'set', value: { day, count: used - 1 }, result: undefined }
+    return {
+      op: 'set',
+      value: {
+        day,
+        count: used - 1,
+        ...(current.transactions ? { transactions: current.transactions } : {}),
+      },
+      result: undefined,
+    }
   })
 }
 
@@ -233,6 +273,7 @@ export async function limitFeePayer<feePayer>(parameters: {
     chainId,
     payer,
     perDay: limit.perDay,
+    transactionId: transactionId(payload.transaction) ?? undefined,
   })
   return allowed ? feePayer : undefined
 }
