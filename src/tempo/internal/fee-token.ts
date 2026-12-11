@@ -36,11 +36,15 @@ function getChainFeeToken(client: Client): Address | undefined {
   return chainId ? defaults.currency[chainId as keyof typeof defaults.currency] : undefined
 }
 
-/** Returns the stablecoins mppx supports for Tempo transaction fees. */
+/**
+ * Returns the stablecoins mppx supports for Tempo transaction fees, in priority order: OUSD, the
+ * chain's default currency (USDC.e on mainnet), then pathUSD.
+ */
 export function defaultFeeTokens(chainId: number | undefined): Address[] {
   const tokens: Address[] = []
-  pushUnique(tokens, defaults.tokens.pathUsd)
+  pushUnique(tokens, defaults.tokens.ousd)
   pushUnique(tokens, defaults.currency[chainId as keyof typeof defaults.currency])
+  pushUnique(tokens, defaults.tokens.pathUsd)
   return tokens
 }
 

@@ -540,15 +540,28 @@ describe('validateCalls', () => {
 })
 
 describe('fee token allowlist', () => {
-  test('includes pathUSD and the chain default currency', () => {
+  test('orders OUSD, the chain default currency, then pathUSD', () => {
     expect(defaultAllowedFeeTokens(defaults.chainId.mainnet)).toEqual([
-      defaults.tokens.pathUsd,
+      defaults.tokens.ousd,
       defaults.tokens.usdc,
+      defaults.tokens.pathUsd,
     ])
   })
 
   test('dedupes when pathUSD is the chain default currency', () => {
-    expect(defaultAllowedFeeTokens(defaults.chainId.testnet)).toEqual([defaults.tokens.pathUsd])
+    expect(defaultAllowedFeeTokens(defaults.chainId.testnet)).toEqual([
+      defaults.tokens.ousd,
+      defaults.tokens.pathUsd,
+    ])
+  })
+
+  test('accepts OUSD as a fee token', () => {
+    expect(() =>
+      assertAllowedFeeToken(
+        { feeToken: defaults.tokens.ousd },
+        defaultAllowedFeeTokens(defaults.chainId.mainnet),
+      ),
+    ).not.toThrow()
   })
 
   test('accepts allowlisted fee tokens', () => {

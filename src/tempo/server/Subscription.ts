@@ -57,6 +57,10 @@ type RenewalHandler = NonNullable<subscription.Parameters['renew']>
  * Creates a Tempo subscription method for recurring TIP-20 token payments.
  *
  * The method handles activation, request-path reuse, and optional lazy renewals.
+ *
+ * Creates one method for one currency. Without `currency` it bills the default currency of
+ * `chainId` (Moderato's pathUSD when `chainId` is omitted). Use `tempo.subscription()` from
+ * `mppx/server` for ordered offers that accept OUSD first.
  */
 export function subscription<const parameters extends subscription.Parameters>(
   p: NoExtraKeys<parameters, subscription.Parameters>,

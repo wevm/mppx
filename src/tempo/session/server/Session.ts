@@ -356,7 +356,13 @@ const reusableSessionBinding: Method.StableBindingFn<typeof Methods.session> = (
   }
 }
 
-/** Creates a server-side TIP20EscrowChannel precompile session payment method. */
+/**
+ * Creates a server-side TIP20EscrowChannel precompile session payment method.
+ *
+ * Creates one method for one currency. Without `currency` it accepts the chain's default
+ * currency (USDC.e on mainnet, pathUSD on testnet). Use `tempo()` or `tempo.session()`
+ * from `mppx/server` for ordered offers that accept OUSD first.
+ */
 export function session<const parameters extends session.Parameters>(
   p?: NoExtraKeys<parameters, session.Parameters>,
 ) {

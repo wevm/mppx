@@ -936,6 +936,7 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
     if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
     throw new Error(
       `Credential for challenge ${credential.challenge.id} would be too large to send, so it was not paid.`,
+      { cause: error },
     )
   }
 }
@@ -1772,7 +1773,7 @@ export declare namespace charge {
 
   type Parameters = {
     /**
-     * Automatically swap from a fallback currency (pathUsd, USDC.e) via the
+     * Automatically swap from a fallback currency (OUSD, USDC.e, then pathUSD) via the
      * Tempo DEX when the user lacks sufficient balance of the target currency.
      *
      * @default false

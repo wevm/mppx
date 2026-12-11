@@ -330,7 +330,7 @@ describe('tempo.subscription', () => {
     expect(transactionCalls).toHaveLength(2)
     expect(transactionCalls[0]).not.toHaveProperty('feePayer')
     expect(transactionCalls[1]?.feePayer).toBe(rootAccount.address)
-    expect(transactionCalls[1]?.feeToken).toBe(tokens.pathUsd)
+    expect(transactionCalls[1]?.feeToken).toBe(tokens.ousd)
     expect(rpcMethods).toContain('eth_sendRawTransaction')
   })
 
