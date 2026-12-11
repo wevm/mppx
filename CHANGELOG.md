@@ -1,5 +1,11 @@
 # mppx
 
+## 0.22.12
+
+### Patch Changes
+
+- 02bffea: Updated the bundled `incur` and `@modelcontextprotocol/server` in the CLI.
+
 ## 0.22.11
 
 ### Patch Changes
