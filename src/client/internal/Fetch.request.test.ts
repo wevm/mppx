@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm'
+
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as Challenge from '../../Challenge.js'
@@ -42,6 +44,17 @@ function setup(challengeUrls: readonly string[], finalResponse = new Response('O
 }
 
 describe('Fetch.from: Request payment retries', () => {
+  test('retries a cross-realm ArrayBuffer with the original bytes', async () => {
+    const { fetch, bodies, createCredential } = setup([url])
+    const buffer = runInNewContext('new Uint8Array([97, 98]).buffer') as ArrayBuffer
+    expect(buffer).not.toBeInstanceOf(ArrayBuffer)
+    const response = fetch(url, { method: 'POST', body: buffer })
+    new Uint8Array(buffer).fill(0)
+    expect((await response).status).toBe(200)
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(bodies).toEqual(['ab', 'ab'])
+  })
+
   test('keeps the original single-use decision if init changes during upload', async () => {
     const { createCredential, fetch, requests } = setup([url])
     const init = {

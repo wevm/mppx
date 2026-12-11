@@ -394,7 +394,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     const body = init?.body
     if (
       init &&
-      (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) &&
+      (ArrayBuffer.isView(body) || isArrayBuffer(body)) &&
       body.byteLength <= maxInspectionBytes
     ) {
       // Fetch reads inherited and non-enumerable dictionary members too. Keep them on the
@@ -422,10 +422,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             value: Reflect.get(init, key),
             writable: true,
           })
-      snapshot.body =
-        body instanceof ArrayBuffer
-          ? body.slice(0)
-          : new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice()
+      snapshot.body = isArrayBuffer(body)
+        ? new Uint8Array(body).slice().buffer
+        : new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice()
       init = snapshot
     }
     const singleUse = isSingleUseBody(body)
@@ -1523,6 +1522,20 @@ function hasRequestBody(input: RequestInfo | URL, init: RequestInit | undefined)
   return input instanceof Request && input.body !== null
 }
 
+// The intrinsic getter checks the internal slot across realms without trusting toStringTag.
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  if (value === null || typeof value !== 'object') return false
+  try {
+    return (
+      typeof Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get?.call(
+        value,
+      ) === 'number'
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * Reads an MCP request's `init` body that isn't a string (a Blob, buffer or URLSearchParams) as
  * text, without changing what is sent. Returns `undefined` for any other body.
@@ -1533,7 +1546,7 @@ async function readInitBody(init: RequestInit | undefined): Promise<string | und
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
     return body.toString()
   const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
-  if (!isBlob && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)) return undefined
+  if (!isBlob && !isArrayBuffer(body) && !ArrayBuffer.isView(body)) return undefined
   if (('size' in body ? body.size : body.byteLength) > maxInspectionBytes) return undefined
   try {
     return lenientText(await new Response(body as BodyInit).arrayBuffer())
