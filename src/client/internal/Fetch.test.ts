@@ -3401,6 +3401,26 @@ describe('Fetch.from: 402 retry path', () => {
     },
   )
 
+  test('keeps inherited redirect and signal options when copying a binary upload', async () => {
+    const { signal } = new AbortController()
+    const init = Object.create({ method: 'POST', redirect: 'error', signal })
+    Object.defineProperty(init, 'credentials', { value: 'omit' })
+    init.body = new Uint8Array([1, 2])
+    const mockFetch = vi.fn(async (_input: unknown, options?: RequestInit) => {
+      expect(options).toMatchObject({
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        credentials: 'omit',
+      })
+      expect(options?.body).not.toBe(init.body)
+      return new Response()
+    })
+    const fetch = Fetch.from({ fetch: mockFetch as typeof globalThis.fetch, methods: [noopMethod] })
+    await fetch('https://example.com/upload', init)
+    expect(mockFetch).toHaveBeenCalledOnce()
+  })
+
   test.each([
     { label: 'Blob', toBody: (text: string) => new Blob([text]) },
     { label: 'Uint8Array', toBody: (text: string) => new TextEncoder().encode(text) },

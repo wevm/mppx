@@ -392,13 +392,42 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       init = await encodeFormData(input, init)
     // Keep the bytes the caller supplied, even if it reuses a buffer while fetch is in flight.
     const body = init?.body
-    if (ArrayBuffer.isView(body) && body.byteLength <= maxInspectionBytes)
-      init = {
-        ...init,
-        body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice(),
-      }
-    else if (body instanceof ArrayBuffer && body.byteLength <= maxInspectionBytes)
-      init = { ...init, body: body.slice(0) }
+    if (
+      init &&
+      (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) &&
+      body.byteLength <= maxInspectionBytes
+    ) {
+      // Fetch reads inherited and non-enumerable dictionary members too. Keep them on the
+      // initial send and materialize them for the paid retry, which spreads the options.
+      const snapshot = { ...init }
+      for (const key of [
+        'cache',
+        'credentials',
+        'duplex',
+        'headers',
+        'integrity',
+        'keepalive',
+        'method',
+        'mode',
+        'priority',
+        'redirect',
+        'referrer',
+        'referrerPolicy',
+        'signal',
+        'window',
+      ])
+        if (key in init && !Object.hasOwn(snapshot, key))
+          Object.defineProperty(snapshot, key, {
+            enumerable: true,
+            value: Reflect.get(init, key),
+            writable: true,
+          })
+      snapshot.body =
+        body instanceof ArrayBuffer
+          ? body.slice(0)
+          : new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice()
+      init = snapshot
+    }
     const singleUse = isSingleUseBody(body)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
