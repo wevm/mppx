@@ -416,7 +416,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         'signal',
         'window',
       ])
-        if (key in init && !Object.hasOwn(snapshot, key))
+        if (key in init && !Object.prototype.hasOwnProperty.call(snapshot, key))
           Object.defineProperty(snapshot, key, {
             enumerable: true,
             value: Reflect.get(init, key),
