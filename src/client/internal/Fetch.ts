@@ -45,6 +45,7 @@ export function withoutPayment(init: RequestInit = {}): RequestInit {
 }
 
 const defaultMaxPaymentRetries = 3
+const maxInspectionBytes = 1024 * 1024
 const maxErrorBodyBytes = 64 * 1024
 const errorBodyTimeoutMs = 2_000
 /** Response header set when a paid-retry error body was cut off by {@link bufferErrorBody}. */
@@ -391,12 +392,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       init = await encodeFormData(input, init)
     // Keep the bytes the caller supplied, even if it reuses a buffer while fetch is in flight.
     const body = init?.body
-    if (ArrayBuffer.isView(body))
+    if (ArrayBuffer.isView(body) && body.byteLength <= maxInspectionBytes)
       init = {
         ...init,
         body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice(),
       }
-    else if (body instanceof ArrayBuffer) init = { ...init, body: body.slice(0) }
+    else if (body instanceof ArrayBuffer && body.byteLength <= maxInspectionBytes)
+      init = { ...init, body: body.slice(0) }
     const singleUse = isSingleUseBody(body)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
@@ -463,9 +465,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // A JSON-RPC request can carry a credential without advertising MCP in its headers.
     // Inspect the retained Request only on a 402; don't change the transport's body or headers.
     const capturedRaw = await (capturedBytes ?? captureRequestBody(input, init, undefined, signal))
+    const initText = await readInitBody(init)
     const inspectedBody =
-      (await readInitBody(init)) ??
-      (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
+      initText ?? (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
     const initialBody = (inspectedBody === undefined
       ? transportRequest
       : withCapturedBody(transportRequest, inspectedBody)) as unknown as RequestInit | undefined
@@ -482,6 +484,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =
+      (body != null && typeof body !== 'string' && initText === undefined) ||
       (input instanceof Request &&
         input.body !== null &&
         init?.body == null &&
@@ -1453,9 +1456,28 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
       signal && copy.body
         ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
         : copy
-    return body.arrayBuffer().catch(() => undefined)
+    return readBoundedBody(body).catch(() => undefined)
   } catch {
     return undefined
+  }
+}
+
+/** Stop inspecting an upload once it exceeds the automatic payment budget. */
+async function readBoundedBody(input: Response | Request): Promise<ArrayBuffer | undefined> {
+  const reader = input.body?.getReader()
+  if (!reader) return undefined
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return new Blob(chunks).arrayBuffer()
+      size += value.byteLength
+      if (size > maxInspectionBytes) return undefined
+      chunks.push(value)
+    }
+  } finally {
+    void reader.cancel().catch(() => {})
   }
 }
 
@@ -1483,6 +1505,7 @@ async function readInitBody(init: RequestInit | undefined): Promise<string | und
     return body.toString()
   const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
   if (!isBlob && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)) return undefined
+  if (('size' in body ? body.size : body.byteLength) > maxInspectionBytes) return undefined
   try {
     return lenientText(await new Response(body as BodyInit).arrayBuffer())
   } catch {

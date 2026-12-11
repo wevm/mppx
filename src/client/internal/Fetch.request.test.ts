@@ -56,6 +56,17 @@ describe('Fetch.from: Request payment retries', () => {
     expect(requests).toHaveLength(1)
   })
 
+  test.each(['request', 'blob', 'bytes'])('leaves an oversized %s upload unpaid', async (kind) => {
+    const { fetch, createCredential, requests } = setup([url])
+    const bytes = new Uint8Array(1024 * 1024 + 1)
+    const init = { method: 'POST', body: kind === 'blob' ? new Blob([bytes]) : bytes }
+    const response =
+      kind === 'request' ? await fetch(new Request(url, init)) : await fetch(url, init)
+    expect(response.status).toBe(402)
+    expect(requests).toHaveLength(1)
+    expect(createCredential).not.toHaveBeenCalled()
+  })
+
   test.each(['request', 'bytes', 'blob', 'mutable'])(
     'checks attached MCP credentials before retrying %s bodies',
     async (kind) => {
