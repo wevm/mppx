@@ -78,7 +78,14 @@ async function challenge() {
     realm: 'api.example.com',
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
-      tempo.charge({ account: merchant, currency, getClient: () => l1, testnet: true, zones: [3] }),
+      tempo.charge({
+        account: merchant,
+        credentialGraceMs: 5 * 60_000,
+        currency,
+        getClient: () => l1,
+        testnet: true,
+        zones: [3],
+      }),
     ],
   })
   const result = await server.charge({ amount: '1', decimals: 6 })(new Request(origin))

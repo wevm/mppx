@@ -993,7 +993,7 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
   if (terms !== undefined)
     for (const [key, entry] of pending) {
       if (entry.terms !== terms) continue
-      if (!isRedeemable(entry.challenge.expires)) {
+      if (!isRedeemable(entry.challenge)) {
         // A call still waiting on it may yet find its settlement: fail closed until it is done.
         if (entry.waiters > 0) throw pendingError(options, entry)
         // Never sent, or its credential was returned, or its outcome could not be read for
@@ -1085,7 +1085,7 @@ function findOtherTermsZoneWithdrawal(
     // another query) is another purchase.
     if (resource !== undefined && entry.resource !== undefined && resource !== entry.resource)
       continue
-    const redeemable = isRedeemable(earlier.expires)
+    const redeemable = isRedeemable(earlier)
     if (entry.redeemedLate) {
       // Its server may still accept or refuse its late credential, as for its own terms.
       if (!redeemable) continue
@@ -1129,7 +1129,7 @@ function pendingError(options: ZoneCredentialOptions, entry: PendingZoneWithdraw
 function isUnredeemableForeign(options: ZoneCredentialOptions, entry: PendingZoneWithdrawal) {
   return (
     zoneWithdrawalKey(entry.challenge) !== zoneWithdrawalKey(options.challenge) &&
-    !isRedeemable(entry.challenge.expires)
+    !isRedeemable(entry.challenge)
   )
 }
 
@@ -1293,7 +1293,7 @@ function hasZoneWithdrawal(
   for (const entry of pending.values())
     if (
       entry.terms === terms &&
-      isRedeemable(entry.challenge.expires) &&
+      isRedeemable(entry.challenge) &&
       (entry.redeemedLate || entry.waiters === 0)
     )
       return true
@@ -1333,7 +1333,7 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
     )
   // Past its redemption window, the server refuses the challenge's credential, but the
   // withdrawal may still have paid it: fail closed rather than withdraw again.
-  if (!isRedeemable(challenge.expires))
+  if (!isRedeemable(challenge))
     throw FundsMoved.markNotMoved(
       new Errors.ZoneSettlementPendingError({ challengeId: challenge.id, zoneId }),
     )
@@ -1495,13 +1495,18 @@ function isExpired(expires: string | undefined) {
 }
 
 /**
- * Whether a credential for a challenge expiring at `expires` may still be redeemed: until
- * `Zone.redemptionGraceMs`, the longest server grace, after it expires.
+ * Whether a credential for a challenge may still be redeemed: until it expires, or until
+ * `Zone.redemptionGraceMs`, the longest server grace, after that when its server marked it as
+ * accepting credentials after it expires (bound by its HMAC). A server refuses any other after it
+ * expires.
  */
-function isRedeemable(expires: string | undefined) {
+function isRedeemable(challenge: ZoneCredentialOptions['challenge']) {
+  const { expires } = challenge
   if (!expires) return true
   const expiresAt = new Date(expires).getTime()
-  return Number.isNaN(expiresAt) || Date.now() < expiresAt + Zone.redemptionGraceMs
+  if (Number.isNaN(expiresAt)) return true
+  const grace = ChallengeMeta.hasExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0
+  return Date.now() < expiresAt + grace
 }
 
 /** How long to look for a withdrawal's receipt on the Zone after its send response fails. */

@@ -58,12 +58,23 @@ function zoneClient(chainId: number, calls: string[] = []) {
   })
 }
 
-async function challenge(request: Record<string, unknown> = {}, zones: number[] | true = [3]) {
+async function challenge(
+  request: Record<string, unknown> = {},
+  zones: number[] | true = [3],
+  credentialGraceMs = 0,
+) {
   const server = Mppx.create({
     realm: 'api.example.com',
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
-      tempo.charge({ account: merchant, currency, getClient: () => l1, testnet: true, zones }),
+      tempo.charge({
+        account: merchant,
+        credentialGraceMs,
+        currency,
+        getClient: () => l1,
+        testnet: true,
+        zones,
+      }),
     ],
   })
   const result = await server.charge({ amount: '1', decimals: 6, ...request })(
@@ -582,13 +593,13 @@ describe('tempo.charge client zone selection', () => {
 
   describe('a new challenge for a payment whose withdrawal is outstanding', () => {
     /** Leaves a withdrawal for a first challenge with an unknown outcome. */
-    async function outstanding(origin?: string) {
+    async function outstanding(origin?: string, credentialGraceMs = 0) {
       const calls: string[] = []
       const method = tempo_client.charge({
         getClient: () => l1,
         zone: { client: failingZoneClient(calls, 'send') },
       })
-      const first = await challenge()
+      const first = await challenge({}, [3], credentialGraceMs)
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
       try {
         const result = method
@@ -642,7 +653,7 @@ describe('tempo.charge client zone selection', () => {
     })
 
     test('fails closed while the first challenge can still be redeemed', async () => {
-      const { calls, first, method, sent } = await outstanding('https://example.com')
+      const { calls, first, method, sent } = await outstanding('https://example.com', 5 * 60_000)
       vi.useFakeTimers({
         now: new Date(first.expires!).getTime() + 5 * 60_000 - 1_000,
         toFake: ['Date'],

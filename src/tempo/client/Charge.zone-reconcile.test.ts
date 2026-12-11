@@ -139,12 +139,20 @@ const zone = createClient({
   }),
 })
 
-async function challenge(request: Record<string, unknown> = {}) {
+/** A challenge from a server that accepts Zone credentials for a while after they expire, or not. */
+async function challenge(request: Record<string, unknown> = {}, grace = true) {
   const server = Mppx.create({
     realm: 'api.example.com',
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
-      tempo.charge({ account: merchant, currency, getClient: () => l1, testnet: true, zones: [3] }),
+      tempo.charge({
+        account: merchant,
+        credentialGraceMs: grace ? 5 * 60_000 : 0,
+        currency,
+        getClient: () => l1,
+        testnet: true,
+        zones: [3],
+      }),
     ],
   })
   const result = await server.charge({ amount: '1', decimals: 6, ...request })(new Request(origin))
@@ -159,13 +167,13 @@ function parameters(c: Challenge.Challenge, from: string | undefined = origin) {
 }
 
 /** Sends a withdrawal for a first challenge that has not settled when the client stops waiting. */
-async function unsettled(from: string = origin) {
+async function unsettled(from: string = origin, grace = true) {
   vi.useFakeTimers({ toFake: ['Date'] })
   const method = tempo_client.charge({
     getClient: () => l1,
     zone: { client: zone, settlementTimeoutMs: 1_000 },
   })
-  const first = await challenge()
+  const first = await challenge({}, grace)
   const error = await method
     .createCredential(parameters(first, from))
     .catch((error: Error) => error)
@@ -324,6 +332,18 @@ describe('tempo.charge client: other terms after an earlier withdrawal can no lo
     )
     expect(mocks.sent).toHaveLength(1)
     await method.createCredential(parameters(await challenge({ amount: '2' }))).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
+describe('tempo.charge client: other terms once an earlier challenge expires on a server that grants no grace', () => {
+  test('look up its withdrawal at once, and pay when it bounced', async () => {
+    const { first, method } = await unsettled(origin, false)
+    vi.setSystemTime(new Date(first.expires!).getTime() + 1)
+    mocks.outcome = 'bounced'
+    await method
+      .createCredential(parameters(await challenge({ amount: '2' }, false)))
+      .catch(() => {})
     expect(mocks.sent).toHaveLength(2)
   })
 })
