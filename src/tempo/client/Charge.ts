@@ -895,8 +895,9 @@ type PendingZoneWithdrawal = {
   heldSince?: number | undefined
   /**
    * When a challenge with other terms first found it unresolved after its own challenge could
-   * no longer be redeemed. Other terms are held back for `Zone.redemptionGraceMs` from then;
-   * its own terms keep failing closed until its outcome is known.
+   * no longer be redeemed, or at all when its own challenge never expires. Other terms are held
+   * back for `Zone.redemptionGraceMs` from then; its own terms keep failing closed until its
+   * outcome is known.
    */
   otherTermsSince?: number | undefined
   /** The lookup of its outcome on Tempo in progress, shared by concurrent calls. */
@@ -1028,12 +1029,14 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
  *
  * Only a withdrawal to the same recipient on the same chain, issued by the same server (realm) for
  * the same route (`_mppx_scope`, or the request path when neither challenge names a route and
- * both paths are known) and request body (`digest`, when both bind one), and by the same origin
- * when both are known, counts: any other is another payment. So is one a call still waits on, a concurrent payment, and one never sent moved
- * nothing. While its own challenge can still be redeemed, retrying that challenge gets its
- * credential, so this challenge fails closed. After that, it is returned so its outcome is looked
- * up, for `Zone.redemptionGraceMs` from the first time other terms find it: its own terms keep
- * failing closed until its outcome is known, but other terms pay again after that.
+ * both paths are known), request body (`digest`) and order (`externalId`) when both name one,
+ * and by the same origin when both are known, counts: any other is another payment. So is one a
+ * call still waits on, a concurrent payment, and one never sent moved nothing. While its own
+ * challenge can still be redeemed, retrying that challenge gets its credential, so this challenge
+ * fails closed (for `Zone.redemptionGraceMs` from the first time other terms find it when that
+ * challenge never expires). After that, it is returned so its outcome is looked up, for
+ * `Zone.redemptionGraceMs` from the first time other terms find it: its own terms keep failing
+ * closed until its outcome is known, but other terms pay again after that.
  */
 function findOtherTermsZoneWithdrawal(
   options: ZoneCredentialOptions,
@@ -1062,6 +1065,14 @@ function findOtherTermsZoneWithdrawal(
       earlier.digest !== challenge.digest
     )
       continue
+    // So is another order the server names (its external ID).
+    const earlierExternalId = (earlier.request as Partial<ChargeRequest>).externalId
+    if (
+      typeof earlierExternalId === 'string' &&
+      typeof request.externalId === 'string' &&
+      earlierExternalId !== request.externalId
+    )
+      continue
     // Without a route, another path of the same server is another purchase.
     if (
       route == null &&
@@ -1079,9 +1090,17 @@ function findOtherTermsZoneWithdrawal(
       throw pendingError(options, entry)
     }
     if (!entry.state.sent || entry.waiters > 0) continue
-    if (redeemable) throw pendingError(options, entry)
-    if (isHeldOver(entry)) continue
     const now = Date.now()
+    if (redeemable) {
+      // A challenge that never expires stays redeemable: other terms are held back for a while,
+      // not for good. Its own terms still get its withdrawal.
+      if (earlier.expires === undefined) {
+        entry.otherTermsSince ??= now
+        if (now >= entry.otherTermsSince + Zone.redemptionGraceMs) continue
+      }
+      throw pendingError(options, entry)
+    }
+    if (isHeldOver(entry)) continue
     entry.otherTermsSince ??= now
     if (now >= entry.otherTermsSince + Zone.redemptionGraceMs) continue
     return entry
@@ -1214,8 +1233,7 @@ async function recoverZoneWithdrawal(
   zone: charge.Zone,
   state: ZoneSendState,
 ): Promise<ZoneWithdrawal | null | undefined> {
-  const sender = zone.client.account?.address
-  if (!state.hash || !sender) return undefined
+  if (!state.hash || !state.request) return undefined
   const receipt = await getTransactionReceipt(zone.client, { hash: state.hash }).catch(
     () => undefined,
   )
@@ -1224,15 +1242,9 @@ async function recoverZoneWithdrawal(
     state.sent = false
     return null
   }
-  return {
-    blockNumber: receipt.blockNumber,
-    // Its fee is not read again: a withdrawal found this way is only looked up, never redeemed.
-    fee: 0n,
-    feeVerified: false,
-    sender,
-    senderTags: undefined,
-    transactionHash: receipt.transactionHash,
-  }
+  // Its sender tag comes from the receipt's outbox event when the Zone RPC returns it. Its fee is
+  // not needed: a withdrawal found this way is only looked up, never redeemed.
+  return zoneWithdrawalFromReceipt(receipt, state.request, 0n)
 }
 
 /** Route a challenge is bound to (its `_mppx_scope` metadata), or `null` when unreadable. */
@@ -1487,9 +1499,26 @@ function isRedeemable(expires: string | undefined) {
 /** How long to look for a withdrawal's receipt on the Zone after its send response fails. */
 const zoneReceiptRecoveryTimeoutMs = 15_000
 
+/**
+ * Whether a withdrawal's transaction may have been sent, its hash once signed, and the withdrawal it
+ * requests.
+ */
+type ZoneSendState = {
+  hash?: Hex.Hex | undefined
+  request?: ZoneWithdrawalRequest | undefined
+  sent: boolean
+}
+
+/** The outbox withdrawal a Zone transaction requests. */
+type ZoneWithdrawalRequest = {
+  amount: bigint
+  currency: Address
+  memo: Hex.Hex
+  recipient: Address
+  sender: Address
+}
+
 /** A sent Zone withdrawal: its sender tag when the receipt carried it, and what derives it otherwise. */
-/** Whether a withdrawal's transaction may have been sent, and its hash once signed. */
-type ZoneSendState = { hash?: Hex.Hex | undefined; sent: boolean }
 
 type ZoneWithdrawal = {
   blockNumber: bigint
@@ -1545,10 +1574,12 @@ async function requestZoneWithdrawal(
     ],
   } as never)
   const serializedTransaction = await signTransaction(zone.client, prepared as never)
+  const expected = { amount, currency, memo, recipient, sender: account.address }
   state.sent = true
   // The signed transaction fixes its hash, so a lost send response can still be recovered from the Zone.
   const hash = keccak256(serializedTransaction)
   state.hash = hash
+  state.request = expected
   const receipt = await sendRawTransactionSync(zone.client, { serializedTransaction }).catch(
     (cause) =>
       waitForTransactionReceipt(zone.client, {
@@ -1566,27 +1597,43 @@ async function requestZoneWithdrawal(
     state.sent = false
     throw new Error(`Zone withdrawal transaction ${receipt.transactionHash} reverted.`)
   }
+  const requested = zoneWithdrawalFromReceipt(receipt, expected, fee)
+  if (requested.fee !== fee) spend?.setFee?.(requested.fee)
+  return requested
+}
+
+/**
+ * Reads a mined withdrawal from its Zone receipt: its sender tag and fee from the outbox's
+ * `WithdrawalRequested` event, or `fee` (unverified) and no sender tag when the Zone RPC redacts it.
+ */
+function zoneWithdrawalFromReceipt(
+  receipt: {
+    blockNumber: bigint
+    logs: readonly { address: Address; data: Hex.Hex; topics: readonly Hex.Hex[] }[]
+    transactionHash: Hex.Hex
+  },
+  expected: ZoneWithdrawalRequest,
+  fee: bigint,
+): ZoneWithdrawal {
   const requested = parseEventLogs({
     abi: Abis.zoneOutbox,
     eventName: 'WithdrawalRequested',
     logs: receipt.logs.filter(
       (log) => log.address.toLowerCase() === Addresses.zoneOutbox.toLowerCase(),
-    ),
+    ) as never,
   }).find(
     (log) =>
-      log.args.sender.toLowerCase() === account.address.toLowerCase() &&
-      log.args.token.toLowerCase() === currency.toLowerCase() &&
-      log.args.to.toLowerCase() === recipient.toLowerCase() &&
-      log.args.amount === amount &&
-      log.args.memo.toLowerCase() === memo.toLowerCase(),
+      log.args.sender.toLowerCase() === expected.sender.toLowerCase() &&
+      log.args.token.toLowerCase() === expected.currency.toLowerCase() &&
+      log.args.to.toLowerCase() === expected.recipient.toLowerCase() &&
+      log.args.amount === expected.amount &&
+      log.args.memo.toLowerCase() === expected.memo.toLowerCase(),
   )
-  const paidFee = requested?.args.fee ?? fee
-  if (paidFee !== fee) spend?.setFee?.(paidFee)
   return {
     blockNumber: receipt.blockNumber,
-    fee: paidFee,
+    fee: requested?.args.fee ?? fee,
     feeVerified: requested !== undefined,
-    sender: account.address,
+    sender: expected.sender,
     // A Zone RPC that redacts logs leaves the outbox's event out of the payer's receipt.
     senderTags: requested
       ? [

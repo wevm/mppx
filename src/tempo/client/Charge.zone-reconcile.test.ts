@@ -15,14 +15,19 @@ const mocks = vi.hoisted(() => ({
   outcome: 'none' as 'none' | 'settled' | 'bounced',
   /** Whether a send's response is lost, and what the Zone later reports for its receipt. */
   lost: false,
-  receipt: undefined as 'success' | 'reverted' | undefined,
-  searches: [] as { search: object; timeoutMs: number }[],
+  receipt: undefined as 'success' | 'reverted' | 'requested' | undefined,
+  /** The calls of the last prepared transaction. */
+  calls: [] as { data: `0x${string}`; to: `0x${string}` }[],
+  searches: [] as { search: object; senderTags: string[]; timeoutMs: number }[],
   sent: [] as string[],
 }))
 
 vi.mock('viem/actions', async (importOriginal) => ({
   ...(await importOriginal<typeof import('viem/actions')>()),
-  prepareTransactionRequest: vi.fn(async () => ({})),
+  prepareTransactionRequest: vi.fn(async (_: unknown, { calls }: { calls: never[] }) => {
+    mocks.calls = calls
+    return {}
+  }),
   sendRawTransactionSync: vi.fn(async () => {
     const transactionHash = `0x${(mocks.sent.length + 1).toString(16).padStart(64, '0')}`
     mocks.sent.push(transactionHash)
@@ -34,7 +39,42 @@ vi.mock('viem/actions', async (importOriginal) => ({
   }),
   getTransactionReceipt: vi.fn(async (_: unknown, { hash }: { hash: string }) => {
     if (!mocks.receipt) throw new Error('not found')
-    return { blockNumber: 1n, logs: [], status: mocks.receipt, transactionHash: hash }
+    if (mocks.receipt !== 'requested')
+      return { blockNumber: 1n, logs: [], status: mocks.receipt, transactionHash: hash }
+    // The outbox's event for the withdrawal the transaction requested.
+    const { Abis, Addresses } = await import('viem/tempo')
+    const { decodeFunctionData, encodeAbiParameters, encodeEventTopics } = await import('viem')
+    const call = mocks.calls.find(
+      (call) => call.to.toLowerCase() === Addresses.zoneOutbox.toLowerCase(),
+    )!
+    const { args } = decodeFunctionData({ abi: Abis.zoneOutbox, data: call.data }) as unknown as {
+      args: readonly [string, string, bigint, string, bigint, string, string, string]
+    }
+    const [token, to, amount, memo, gasLimit, , data, revealTo] = args
+    const log = {
+      address: Addresses.zoneOutbox,
+      data: encodeAbiParameters(
+        [
+          { type: 'address' },
+          { type: 'address' },
+          { type: 'uint128' },
+          { type: 'uint128' },
+          { type: 'bytes32' },
+          { type: 'uint64' },
+          { type: 'uint64' },
+          { type: 'bytes' },
+          { type: 'bytes' },
+        ],
+        [token, to, amount, 0n, memo, gasLimit, 7n, data, revealTo] as never,
+      ),
+      topics: encodeEventTopics({
+        abi: Abis.zoneOutbox,
+        args: { sender: payer.address, withdrawalIndex: 1n },
+        eventName: 'WithdrawalRequested',
+      }),
+      transactionHash: hash,
+    }
+    return { blockNumber: 1n, logs: [log], status: 'success', transactionHash: hash }
   }),
   signTransaction: vi.fn(async () => `0x76${'00'.repeat(32)}${mocks.sent.length}`),
 }))
@@ -64,7 +104,7 @@ vi.mock('../internal/zone.js', async (importOriginal) => ({
         timeoutMs,
       }: { search: object; senderTags: string[]; timeoutMs: number },
     ) => {
-      mocks.searches.push({ search, timeoutMs })
+      mocks.searches.push({ search, senderTags, timeoutMs })
       if (mocks.outcome === 'none')
         throw new Error(`Zone withdrawal ${senderTags.join(' or ')} did not settle`)
       return { bounced: mocks.outcome === 'bounced', hash: senderTags[0], senderTag: senderTags[0] }
@@ -137,6 +177,7 @@ afterEach(() => {
   mocks.receipt = undefined
   mocks.outcome = 'none'
   mocks.searches.length = 0
+  mocks.calls = []
   mocks.sent.length = 0
   vi.useRealTimers()
 })
@@ -329,6 +370,30 @@ describe('tempo.charge client: a new challenge after a withdrawal whose send out
     expect(mocks.sent).toHaveLength(1)
   })
 
+  test('reads its sender tag from the outbox event of its receipt', async () => {
+    const { first, method } = await lost()
+    mocks.receipt = 'requested'
+    mocks.outcome = 'settled'
+    const { senderTag, senderTagCandidates } = await import('../internal/zone.js')
+    const { getTransactionReceipt } = await import('viem/actions')
+    vi.mocked(senderTagCandidates).mockClear()
+    const error = await method
+      .createCredential(parameters(await challenge()))
+      .then(() => new Error('paid'))
+      .catch((error: Error) => error)
+    expect((error as Errors.ZoneSettlementPendingError).settled).toBe(true)
+    expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+    expect(senderTagCandidates).not.toHaveBeenCalled()
+    expect(mocks.searches.at(-1)!.senderTags).toEqual([
+      senderTag({
+        fallbackNonce: 7n,
+        sender: payer.address,
+        transactionHash: vi.mocked(getTransactionReceipt).mock.calls.at(-1)![1].hash,
+      }),
+    ])
+    expect(mocks.sent).toHaveLength(1)
+  })
+
   test('pays when its receipt shows it reverted', async () => {
     const { method } = await lost()
     mocks.receipt = 'reverted'
@@ -372,6 +437,58 @@ describe('tempo.charge client: other terms while an earlier withdrawal is unreso
     expect(mocks.sent).toHaveLength(1)
 
     await method.createCredential(parameters(await withBody('b', { amount: '2' }))).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
+describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, for another order', () => {
+  test('fail closed for the same order, and pay for another order', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    await expect(
+      method.createCredential(parameters(await challenge({ externalId: 'order-1' }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await expect(
+      method.createCredential(parameters(await challenge({ amount: '2', externalId: 'order-1' }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await method
+      .createCredential(parameters(await challenge({ amount: '2', externalId: 'order-2' })))
+      .catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
+describe('tempo.charge client: other terms while an earlier withdrawal of a challenge that never expires is unresolved', () => {
+  test('fail closed for the redemption grace, then pay, while its own challenge keeps its withdrawal', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    const first = { ...(await challenge()), expires: undefined }
+    await expect(method.createCredential(parameters(first))).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(mocks.sent).toHaveLength(1)
+
+    const start = Date.now()
+    await expect(
+      method.createCredential(parameters(await challenge({ amount: '2' }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    vi.setSystemTime(start + 5 * 60_000 + 1)
+    await method.createCredential(parameters(await challenge({ amount: '2' }))).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+    // Retrying its own challenge does not withdraw again.
+    await method.createCredential(parameters(first)).catch(() => {})
     expect(mocks.sent).toHaveLength(2)
   })
 })
