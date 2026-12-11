@@ -39,7 +39,13 @@ import * as TempoAccount from '../internal/account.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
-import { defaultFeeTokens, payerFeeToken, resolveFeeToken } from '../internal/fee-token.js'
+import {
+  accessKeyFeeTokens,
+  defaultFeeBudget,
+  defaultFeeTokens,
+  payerFeeToken,
+  resolveFeeToken,
+} from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Simulation from '../internal/simulation.js'
@@ -473,12 +479,16 @@ export function charge(parameters: charge.Parameters = {}) {
         const explicitFeeToken = context?.feeToken ?? parameters.feeToken
         if (explicitFeeToken) return explicitFeeToken
         if (machineTokenRoute || isMachineTokenCurrency) {
-          const allowedFeeTokens = defaultFeeTokens(chainId)
+          // An access key's spending limits may not cover OUSD, so it keeps the earlier order.
+          const allowedFeeTokens = TempoAccount.isAccessKeyAccount(account)
+            ? accessKeyFeeTokens(chainId)
+            : defaultFeeTokens(chainId)
           return resolveFeeToken({
             account: account.address,
             allowedTokens: allowedFeeTokens,
             candidateTokens: allowedFeeTokens,
             client,
+            minBalance: defaultFeeBudget,
             prioritizeCandidates: true,
           })
         }
@@ -496,7 +506,13 @@ export function charge(parameters: charge.Parameters = {}) {
         // currency: leave the choice to the chain, as before.
         if (autoSwap) return undefined
         // Without one the chain picks the payer's preference, then the payment currency.
-        return payerFeeToken({ account: account.address, chainId, client, currency })
+        return payerFeeToken({
+          account: account.address,
+          amount: BigInt(amount),
+          chainId,
+          client,
+          currency,
+        })
       })()
 
       const validBefore = (() => {
@@ -1772,7 +1788,7 @@ export declare namespace charge {
 
   type Parameters = {
     /**
-     * Automatically swap from a fallback currency (pathUsd, USDC.e) via the
+     * Automatically swap from a fallback currency (OUSD, USDC.e, then pathUSD) via the
      * Tempo DEX when the user lacks sufficient balance of the target currency.
      *
      * @default false

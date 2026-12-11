@@ -535,6 +535,36 @@ export function sponsoredSimulationGas(
 }
 
 /**
+ * Returns the gas a local fee payer's sponsored preflight runs with
+ * ({@link sponsoredSimulationGas}, clamped to the sponsor policy), so
+ * fee-token selection budgets for the same gas the preflight spends. A
+ * transaction the policy rejects keeps the unclamped buffer here; the
+ * preflight rejects it with the policy error.
+ */
+export function sponsoredPreflightGas(
+  transaction: {
+    chainId: number | bigint
+    gas: bigint | undefined
+    maxFeePerGas: bigint | undefined
+  },
+  policy?: Partial<Policy> | undefined,
+): bigint | undefined {
+  if (transaction.gas === undefined) return undefined
+  try {
+    return sponsoredSimulationGas(
+      {
+        chainId: Number(transaction.chainId),
+        gas: transaction.gas,
+        maxFeePerGas: transaction.maxFeePerGas,
+      } as never,
+      policy,
+    )
+  } catch {
+    return transaction.gas + sponsoredSimulationGasBuffer
+  }
+}
+
+/**
  * Returns true when a simulation failed only because it ran out of gas.
  *
  * Tempo nodes report out of gas as `out of gas: …` (code -32003, shared with

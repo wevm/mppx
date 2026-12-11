@@ -51,7 +51,7 @@ import * as TempoAddress from '../internal/address.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
-import { resolveFeeToken } from '../internal/fee-token.js'
+import { feeBudget, resolveFeeToken } from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Selectors from '../internal/selectors.js'
@@ -64,6 +64,10 @@ import * as SponsorBudget from './SponsorBudget.js'
 
 /**
  * Creates a Tempo charge method intent for usage on the server.
+ *
+ * Creates one method for one currency. Without `currency` it charges the chain's default
+ * currency (USDC.e on mainnet, pathUSD on testnet). Use `tempo()` or `tempo.charge()`
+ * from `mppx/server` for ordered offers that accept OUSD first.
  *
  * @example
  * ```ts
@@ -997,6 +1001,20 @@ export function charge<const parameters extends charge.Parameters>(
                         allowedTokens: selectableFeeTokens,
                         candidateTokens: selectableFeeTokens,
                         client,
+                        // Pay in the first allowed token whose balance covers this transaction's
+                        // gas budget, including the gas the sponsored preflight adds, so a dust
+                        // balance of an earlier token is not chosen.
+                        minBalance: feeBudget({
+                          gas: FeePayer.sponsoredPreflightGas(
+                            {
+                              chainId: chainId ?? client.chain!.id,
+                              gas: transaction.gas,
+                              maxFeePerGas: transaction.maxFeePerGas,
+                            },
+                            transactionFeePayerPolicy,
+                          ),
+                          maxFeePerGas: transaction.maxFeePerGas,
+                        }),
                         prioritizeCandidates: true,
                       }))
                     const sponsored = FeePayer.prepareSponsoredTransaction({
@@ -1380,7 +1398,7 @@ export declare namespace charge {
     feePayerPolicy?: FeePayerPolicy | undefined
     /**
      * Token a local fee payer uses to pay gas. If omitted, mppx selects a
-     * funded allowed token in `allowedFeeTokens` order (pathUSD first by default).
+     * funded allowed token in `allowedFeeTokens` order (OUSD, then USDC.e on mainnet, then pathUSD by default).
      * An explicit token must also be in the allowed list.
      *
      * This option is not supported with a remote fee-payer URL, which selects

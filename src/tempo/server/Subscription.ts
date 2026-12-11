@@ -29,7 +29,7 @@ import * as Account from '../internal/account.js'
 import * as ConfigurableAccount from '../internal/configurable-account.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
-import { resolveFeeToken } from '../internal/fee-token.js'
+import { feeBudget, resolveFeeToken } from '../internal/fee-token.js'
 import * as Proof from '../internal/proof.js'
 import type * as types from '../internal/types.js'
 import * as Methods from '../Methods.js'
@@ -57,6 +57,10 @@ type RenewalHandler = NonNullable<subscription.Parameters['renew']>
  * Creates a Tempo subscription method for recurring TIP-20 token payments.
  *
  * The method handles activation, request-path reuse, and optional lazy renewals.
+ *
+ * Creates one method for one currency. Without `currency` it bills the default currency of
+ * `chainId` (Moderato's pathUSD when `chainId` is omitted). Use `tempo.subscription()` from
+ * `mppx/server` for ordered offers that accept OUSD first.
  */
 export function subscription<const parameters extends subscription.Parameters>(
   p: NoExtraKeys<parameters, subscription.Parameters>,
@@ -1019,6 +1023,18 @@ async function submitSubscriptionPayment(parameters: {
             allowedTokens: allowedFeeTokens,
             candidateTokens: allowedFeeTokens,
             client,
+            // Cover the gas the sponsored preflight adds too.
+            minBalance: feeBudget({
+              gas: FeePayer.sponsoredPreflightGas(
+                {
+                  chainId: resolvedChainId,
+                  gas: (prepared.gas ?? 0n) + 5_000n,
+                  maxFeePerGas: prepared.maxFeePerGas,
+                },
+                feePayerPolicy,
+              ),
+              maxFeePerGas: prepared.maxFeePerGas,
+            }),
           })
     delete (prepared as Record<string, unknown>).feeToken
     prepared.gas = (prepared.gas ?? 0n) + 5_000n
