@@ -105,6 +105,30 @@ describe('Fetch.from: Request payment retries', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  test('checks elapsed time even when empty chunks starve timers', async () => {
+    const { fetch, createCredential } = setup([url])
+    const stream = new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < 10; i++) controller.enqueue(new Uint8Array(0))
+        controller.enqueue(Uint8Array.of(1))
+        controller.close()
+      },
+    })
+    const request = new Request(url, {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+    } as RequestInit)
+    let elapsed = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (elapsed += 500))
+    try {
+      expect((await fetch(request)).status).toBe(402)
+      expect(createCredential).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   test('coalesces tiny upload chunks without changing the paid retry', async () => {
     const { fetch, bodies } = setup([url])
     const data = 'a'.repeat(4097)

@@ -1508,13 +1508,15 @@ async function readBoundedBody(
   }
   // A server can answer before reading the upload. Bound inspection without
   // requiring AbortSignal.any, and never treat a cancelled read as a complete body.
+  // Immediately resolved reads (including empty chunks) can starve the timer.
+  const deadline = deferred ? performance.now() + errorBodyTimeoutMs : undefined
   const timeout = deferred ? setTimeout(cancel, errorBodyTimeoutMs) : undefined
   signal?.addEventListener('abort', cancel, { once: true })
   try {
     if (signal?.aborted) return undefined
     for (;;) {
       const { done, value } = await reader.read()
-      if (cancelled) return undefined
+      if (cancelled || (deadline !== undefined && performance.now() >= deadline)) return undefined
       if (done) return bytes.slice(0, size).buffer
       const next = size + value.byteLength
       if (next > maxInspectionBytes) return undefined
