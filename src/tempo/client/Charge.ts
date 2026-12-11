@@ -39,7 +39,12 @@ import * as TempoAccount from '../internal/account.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
-import { defaultFeeTokens, payerFeeToken, resolveFeeToken } from '../internal/fee-token.js'
+import {
+  defaultFeeBudget,
+  defaultFeeTokens,
+  payerFeeToken,
+  resolveFeeToken,
+} from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Simulation from '../internal/simulation.js'
@@ -479,6 +484,7 @@ export function charge(parameters: charge.Parameters = {}) {
             allowedTokens: allowedFeeTokens,
             candidateTokens: allowedFeeTokens,
             client,
+            minBalance: defaultFeeBudget,
             prioritizeCandidates: true,
           })
         }
@@ -496,7 +502,13 @@ export function charge(parameters: charge.Parameters = {}) {
         // currency: leave the choice to the chain, as before.
         if (autoSwap) return undefined
         // Without one the chain picks the payer's preference, then the payment currency.
-        return payerFeeToken({ account: account.address, chainId, client, currency })
+        return payerFeeToken({
+          account: account.address,
+          amount: BigInt(amount),
+          chainId,
+          client,
+          currency,
+        })
       })()
 
       const validBefore = (() => {
@@ -936,7 +948,6 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
     if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
     throw new Error(
       `Credential for challenge ${credential.challenge.id} would be too large to send, so it was not paid.`,
-      { cause: error },
     )
   }
 }

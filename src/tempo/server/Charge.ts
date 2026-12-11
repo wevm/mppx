@@ -51,7 +51,7 @@ import * as TempoAddress from '../internal/address.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
-import { resolveFeeToken } from '../internal/fee-token.js'
+import { feeBudget, resolveFeeToken } from '../internal/fee-token.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
 import * as Proof from '../internal/proof.js'
 import * as Selectors from '../internal/selectors.js'
@@ -1001,6 +1001,9 @@ export function charge<const parameters extends charge.Parameters>(
                         allowedTokens: selectableFeeTokens,
                         candidateTokens: selectableFeeTokens,
                         client,
+                        // Pay in the first allowed token whose balance covers this transaction's
+                        // gas budget, so a dust balance of an earlier token is not chosen.
+                        minBalance: feeBudget(transaction),
                         prioritizeCandidates: true,
                       }))
                     const sponsored = FeePayer.prepareSponsoredTransaction({

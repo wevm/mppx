@@ -29,7 +29,7 @@ import * as Account from '../internal/account.js'
 import * as ConfigurableAccount from '../internal/configurable-account.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
-import { resolveFeeToken } from '../internal/fee-token.js'
+import { feeBudget, resolveFeeToken } from '../internal/fee-token.js'
 import * as Proof from '../internal/proof.js'
 import type * as types from '../internal/types.js'
 import * as Methods from '../Methods.js'
@@ -1023,6 +1023,10 @@ async function submitSubscriptionPayment(parameters: {
             allowedTokens: allowedFeeTokens,
             candidateTokens: allowedFeeTokens,
             client,
+            minBalance: feeBudget({
+              gas: (prepared.gas ?? 0n) + 5_000n,
+              maxFeePerGas: prepared.maxFeePerGas,
+            }),
           })
     delete (prepared as Record<string, unknown>).feeToken
     prepared.gas = (prepared.gas ?? 0n) + 5_000n

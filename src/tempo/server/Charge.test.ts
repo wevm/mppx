@@ -3294,7 +3294,8 @@ describe('tempo', () => {
     })
 
     test.each([
-      { allowedFeeTokens: undefined, feeToken: undefined, expected: defaults.tokens.pathUsd },
+      // The localnet sponsor holds OUSD, the first default fee token, covering gas.
+      { allowedFeeTokens: undefined, feeToken: undefined, expected: defaults.tokens.ousd },
       { allowedFeeTokens: [asset], feeToken: undefined, expected: asset },
       { allowedFeeTokens: [asset, defaults.tokens.pathUsd], feeToken: undefined, expected: asset },
       { allowedFeeTokens: [asset], feeToken: defaults.tokens.pathUsd, expected: undefined },
@@ -3307,7 +3308,7 @@ describe('tempo', () => {
       {
         allowedFeeTokens: undefined,
         feeToken: undefined,
-        expected: defaults.tokens.pathUsd,
+        expected: defaults.tokens.ousd,
         remoteConfigured: true,
       },
       { allowedFeeTokens: [asset], feeToken: undefined, expected: asset, remoteConfigured: true },

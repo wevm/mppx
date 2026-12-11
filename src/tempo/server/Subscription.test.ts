@@ -330,7 +330,8 @@ describe('tempo.subscription', () => {
     expect(transactionCalls).toHaveLength(2)
     expect(transactionCalls[0]).not.toHaveProperty('feePayer')
     expect(transactionCalls[1]?.feePayer).toBe(rootAccount.address)
-    expect(transactionCalls[1]?.feeToken).toBe(tokens.ousd)
+    // The mock answers no balance reads, so the sponsor keeps pathUSD rather than OUSD.
+    expect(transactionCalls[1]?.feeToken).toBe(tokens.pathUsd)
     expect(rpcMethods).toContain('eth_sendRawTransaction')
   })
 
