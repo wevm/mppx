@@ -1581,10 +1581,14 @@ async function readInitBody(init: RequestInit | undefined): Promise<string | und
   if (body == null || typeof body === 'string') return undefined
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
     return body.toString()
-  const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
-  if (!isBlob && !isArrayBuffer(body) && !ArrayBuffer.isView(body)) return undefined
-  if (('size' in body ? body.size : body.byteLength) > maxInspectionBytes) return undefined
   try {
+    // The native size getter checks the Blob brand even across realms or
+    // when an application installs a subclass after creating the upload.
+    const size =
+      isArrayBuffer(body) || ArrayBuffer.isView(body)
+        ? body.byteLength
+        : Reflect.get(Blob.prototype, 'size', body)
+    if (typeof size !== 'number' || size > maxInspectionBytes) return undefined
     return lenientText(await new Response(body as BodyInit).arrayBuffer())
   } catch {
     return undefined

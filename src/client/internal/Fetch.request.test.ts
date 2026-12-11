@@ -58,6 +58,21 @@ describe('Fetch.from: Request payment retries', () => {
     }
   })
 
+  test('retries a native Blob created before a constructor change', async () => {
+    const { fetch, bodies, createCredential } = setup([url])
+    const upload = new Blob([body])
+    const original = globalThis.Blob
+    try {
+      globalThis.Blob = class extends original {}
+      expect(upload).not.toBeInstanceOf(Blob)
+      expect((await fetch(url, { method: 'POST', body: upload })).status).toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(bodies).toEqual([body, body])
+    } finally {
+      globalThis.Blob = original
+    }
+  })
+
   test('retries a cross-realm ArrayBuffer with the original bytes', async () => {
     const { fetch, bodies, createCredential } = setup([url])
     const buffer = runInNewContext('new Uint8Array([97, 98]).buffer') as ArrayBuffer
