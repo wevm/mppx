@@ -777,15 +777,18 @@ describe('stripe.charge with client', () => {
     expect(body.detail).toContain('requires action')
   })
 
-  test.each(['client', 'fetch'])(
-    'returns invalid-challenge for a Stripe idempotency conflict via %s',
-    async (mode) => {
+  test.each([
+    ['client', 409, { code: 'idempotency_key_in_use' }],
+    ['client', 400, { type: 'StripeIdempotencyError' }],
+    ['fetch', 409, { code: 'idempotency_key_in_use' }],
+    ['fetch', 400, { type: 'idempotency_error' }],
+    ['fetch', 400, { code: 'idempotency_key_in_use' }],
+  ] as const)(
+    'returns invalid-challenge for a Stripe idempotency conflict via %s (%i, %j)',
+    async (mode, status, error) => {
       const { client, create } = createMockStripeClient()
-      create.mockRejectedValueOnce({ statusCode: 409, code: 'idempotency_key_in_use' })
-      if (mode === 'fetch')
-        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-          Response.json({ error: { code: 'idempotency_key_in_use' } }, { status: 409 }),
-        )
+      if (mode === 'client') create.mockRejectedValueOnce({ statusCode: status, ...error })
+      else vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ error }, { status }))
       const server = Mppx.create({
         methods: [
           stripe.charge({

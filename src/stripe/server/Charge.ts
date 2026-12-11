@@ -473,17 +473,22 @@ async function createWithSecretKey(parameters: {
   })
 
   if (!response.ok) {
-    const body = await response.text().catch(() => '')
     if (response.status === 409 || response.headers.get('idempotent-replayed') === 'true')
       throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
-    const detail = (() => {
+    const body = await response.text().catch(() => '')
+    const error = (() => {
       try {
-        const parsed = JSON.parse(body) as { error?: { message?: string } }
-        return parsed.error?.message ?? body
+        const parsed = JSON.parse(body) as {
+          error?: { code?: string; type?: string; message?: string }
+        }
+        return parsed?.error
       } catch {
-        return body
+        return undefined
       }
     })()
+    if (error?.type === 'idempotency_error' || error?.code === 'idempotency_key_in_use')
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
+    const detail = error?.message ?? body
     throw new VerificationFailedError({
       reason: `Stripe PaymentIntent failed: ${detail}`,
     })
