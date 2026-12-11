@@ -159,14 +159,16 @@ function parameters(c: Challenge.Challenge, from: string | undefined = origin) {
 }
 
 /** Sends a withdrawal for a first challenge that has not settled when the client stops waiting. */
-async function unsettled() {
+async function unsettled(from: string = origin) {
   vi.useFakeTimers({ toFake: ['Date'] })
   const method = tempo_client.charge({
     getClient: () => l1,
     zone: { client: zone, settlementTimeoutMs: 1_000 },
   })
   const first = await challenge()
-  const error = await method.createCredential(parameters(first)).catch((error: Error) => error)
+  const error = await method
+    .createCredential(parameters(first, from))
+    .catch((error: Error) => error)
   expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
   expect(mocks.sent).toHaveLength(1)
   return { first, method, window: new Date(first.expires!).getTime() + 5 * 60_000 }
@@ -188,6 +190,8 @@ describe.each([
 ])(
   'tempo.charge client: a new challenge with %s after an earlier withdrawal can no longer be redeemed',
   (_, request) => {
+    const sameTerms = Object.keys(request).length === 0
+
     test('reports the earlier withdrawal once when it settled, then pays', async () => {
       const { first, method, window } = await unsettled()
       vi.setSystemTime(window + 1)
@@ -209,7 +213,7 @@ describe.each([
       expect(mocks.sent).toHaveLength(2)
     })
 
-    test('reports no sender tag to an unknown origin', async () => {
+    test.runIf(sameTerms)('reports no sender tag to an unknown origin', async () => {
       const { first, method, window } = await unsettled()
       vi.setSystemTime(window + 1)
       mocks.outcome = 'settled'
@@ -222,28 +226,31 @@ describe.each([
       expect(mocks.sent).toHaveLength(1)
     })
 
-    test('names no sender tag to an unknown origin while the earlier withdrawal is unsettled', async () => {
-      const { first, method, window } = await unsettled()
-      vi.setSystemTime(window + 1)
-      const error = await method
-        .createCredential(parameters(await challenge(request), ''))
-        .then(() => new Error('paid'))
-        .catch((error: Error) => error)
-      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
-      expect((error as Errors.ZoneSettlementPendingError).settled).toBe(false)
-      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
-      expect((error as Errors.ZoneSettlementPendingError).senderTags).toEqual([])
-      expect(error.cause).toBeUndefined()
-      expect(error.message).not.toContain(mocks.sent[0])
+    test.runIf(sameTerms)(
+      'names no sender tag to an unknown origin while the earlier withdrawal is unsettled',
+      async () => {
+        const { first, method, window } = await unsettled()
+        vi.setSystemTime(window + 1)
+        const error = await method
+          .createCredential(parameters(await challenge(request), ''))
+          .then(() => new Error('paid'))
+          .catch((error: Error) => error)
+        expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+        expect((error as Errors.ZoneSettlementPendingError).settled).toBe(false)
+        expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+        expect((error as Errors.ZoneSettlementPendingError).senderTags).toEqual([])
+        expect(error.cause).toBeUndefined()
+        expect(error.message).not.toContain(mocks.sent[0])
 
-      // Its own origin sees why.
-      const own = await method
-        .createCredential(parameters(await challenge(request)))
-        .then(() => new Error('paid'))
-        .catch((error: Error) => error)
-      expect(String((own.cause as Error).message)).toContain(mocks.sent[0])
-      expect(mocks.sent).toHaveLength(1)
-    })
+        // Its own origin sees why.
+        const own = await method
+          .createCredential(parameters(await challenge(request)))
+          .then(() => new Error('paid'))
+          .catch((error: Error) => error)
+        expect(String((own.cause as Error).message)).toContain(mocks.sent[0])
+        expect(mocks.sent).toHaveLength(1)
+      },
+    )
 
     test('pays when the earlier withdrawal bounced', async () => {
       const { method, window } = await unsettled()
@@ -293,6 +300,16 @@ describe.each([
 )
 
 describe('tempo.charge client: other terms after an earlier withdrawal can no longer be redeemed', () => {
+  // Without a verified origin, as for MCP, a server can't be told from another naming its realm.
+  test.each([
+    ['after one from a verified origin', origin],
+    ['after one from an unknown origin', ''],
+  ])('pay from an unknown origin %s, while the earlier one is unresolved', async (_, from) => {
+    const { method } = await unsettled(from)
+    await method.createCredential(parameters(await challenge({ amount: '2' }), '')).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+
   test('pay again after the redemption grace, while its own terms keep failing closed', async () => {
     const { method, window } = await unsettled()
     vi.setSystemTime(window + 1)

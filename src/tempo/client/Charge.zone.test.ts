@@ -711,14 +711,14 @@ describe('tempo.charge client zone selection', () => {
       expect(calls).toHaveLength(sent)
     })
 
-    test('fails closed for a challenge with other terms from an unknown origin', async () => {
-      const { calls, first, method, sent } = await outstanding('https://example.com')
-      const error = await method
-        .createCredential(parameters(await challenge({ amount: '2' })))
-        .catch((error: Error) => error)
-      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
-      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
-      expect(calls).toHaveLength(sent)
+    // Without a verified origin, as for MCP, a server can't be told from another naming its realm.
+    test.each([
+      ['after one from a verified origin', 'https://example.com'],
+      ['after one from an unknown origin', undefined],
+    ])('withdraws for a challenge with other terms from an unknown origin %s', async (_, first) => {
+      const { calls, method, sent } = await outstanding(first)
+      await method.createCredential(parameters(await challenge({ amount: '2' }))).catch(() => {})
+      expect(calls.length).toBeGreaterThan(sent)
     })
 
     test.each([
