@@ -82,6 +82,8 @@ async function setup(parameters: {
   error?: unknown
   /** The route's payment-stage identity check. */
   identity?: Identity.PaymentCheck | undefined
+  serverMemo?: `0x${string}` | undefined
+  plainTransfer?: boolean | undefined
   sponsorBudgetStore?: Store.AtomicStore | undefined
   sponsored: boolean
   store?: Store.AtomicStore | undefined
@@ -225,9 +227,22 @@ async function setup(parameters: {
   const issued = Challenge.fromResponse(challengeResponse.challenge)
   const { id: _, ...fields } = issued
   const challenge =
-    body === undefined
+    body === undefined && parameters.serverMemo === undefined
       ? issued
-      : Challenge.from({ ...fields, digest: BodyDigest.compute(body), secretKey })
+      : Challenge.from({
+          ...fields,
+          ...(body !== undefined ? { digest: BodyDigest.compute(body) } : {}),
+          request: parameters.serverMemo
+            ? {
+                ...issued.request,
+                methodDetails: {
+                  ...(issued.request.methodDetails as object),
+                  memo: parameters.serverMemo,
+                },
+              }
+            : issued.request,
+          secretKey,
+        })
   memo = bound
     ? Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
     : `0x${'ab'.repeat(32)}`
@@ -236,11 +251,17 @@ async function setup(parameters: {
     calls: [
       {
         to: currency,
-        data: encodeFunctionData({
-          abi: Abis.tip20,
-          functionName: 'transferWithMemo',
-          args: [recipient, 1_000_000n, memo],
-        }),
+        data: parameters.plainTransfer
+          ? encodeFunctionData({
+              abi: Abis.tip20,
+              functionName: 'transfer',
+              args: [recipient, 1_000_000n],
+            })
+          : encodeFunctionData({
+              abi: Abis.tip20,
+              functionName: 'transferWithMemo',
+              args: [recipient, 1_000_000n, memo],
+            }),
       },
     ],
     gas: 100_000n,
@@ -260,6 +281,7 @@ async function setup(parameters: {
       server.broadcastCredential(credential, options),
     challenge,
     challengeId: challenge.id,
+    validate: () => server.validateCredential(credential),
     /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
     async pay(url = 'https://example.com', init?: RequestInit, authorization = credential) {
       const result = await route(
@@ -282,6 +304,33 @@ async function setup(parameters: {
     syncParams: () => syncParams,
   }
 }
+
+test.each(['matching', 'different', 'missing'])(
+  'sponsored transfer with a %s server memo',
+  async (kind) => {
+    const payment = await setup({
+      sponsored: true,
+      bound: false,
+      plainTransfer: kind === 'missing',
+      serverMemo: `0x${(kind === 'different' ? 'cd' : 'ab').repeat(32)}`,
+    })
+    if (kind === 'matching')
+      await expect(payment.validate()).resolves.toMatchObject({ intent: 'charge' })
+    else await expect(payment.validate()).rejects.toThrow('no matching payment call')
+    expect(payment.sends()).toBe(0)
+  },
+)
+
+test('an explicit memo cannot replace the attribution memo for a body digest', async () => {
+  const payment = await setup({
+    body: 'payment',
+    sponsored: true,
+    bound: false,
+    serverMemo: `0x${'ab'.repeat(32)}`,
+  })
+  await expect(payment.validate()).rejects.toThrow('memo is not bound to this challenge')
+  expect(payment.sends()).toBe(0)
+})
 
 async function expectReplayed(promise: Promise<unknown>) {
   const replay = await promise.catch((error: unknown) => error)

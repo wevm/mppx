@@ -1629,19 +1629,24 @@ type ExpectedTransfer = {
 function getExpectedTransfers(parameters: {
   amount: string
   isBound?: ((memo: `0x${string}`) => boolean) | undefined
-  methodDetails: { splits?: readonly Charge_internal.Split[] | undefined } | undefined
+  methodDetails:
+    | { memo?: string | undefined; splits?: readonly Charge_internal.Split[] | undefined }
+    | undefined
   recipient: `0x${string}`
 }): ExpectedTransfer[] {
+  const memo = parameters.methodDetails?.memo
+  if (memo !== undefined && (typeof memo !== 'string' || !Hash.validate(memo)))
+    throw new MismatchError('Invalid primary transfer memo.', {})
+  if (memo && parameters.isBound && !parameters.isBound(memo))
+    throw new MismatchError('Payment verification failed: memo is not bound to this challenge.', {})
   return Charge_internal.getTransfers({
     amount: parameters.amount,
-    methodDetails: {
-      splits: parameters.methodDetails?.splits,
-    },
+    methodDetails: { memo, splits: parameters.methodDetails?.splits },
     recipient: parameters.recipient,
   }).map((transfer, index) => {
     const { isBound } = parameters
     // Matching checks requireBound first; allowAnyMemo keeps the fee-payer route check accepting it.
-    if (index === 0 && isBound)
+    if (index === 0 && isBound && !transfer.memo)
       return { ...transfer, allowAnyMemo: true, isBound, requireBound: true }
     return {
       ...transfer,
