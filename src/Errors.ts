@@ -642,21 +642,31 @@ export class ZoneSettlementPendingError extends Error {
   readonly senderTag: `0x${string}` | undefined
   /** Sender tags the withdrawal may carry: its tag alone when known, else every candidate. Empty when not yet read. */
   readonly senderTags: readonly `0x${string}`[]
+  /**
+   * Whether the withdrawal settled on Tempo after its challenge could no longer be redeemed. It
+   * paid the recipient, but no server accepts its credential any more, so the payment is
+   * reported for reconciliation instead of paid again. It is reported once: a new challenge
+   * after this one pays again.
+   */
+  readonly settled: boolean
   /** ID of the Zone the withdrawal left. */
   readonly zoneId: number
 
   constructor(options: ZoneSettlementPendingError.Options) {
-    const { cause, challengeId, zoneId } = options
+    const { cause, challengeId, settled = false, zoneId } = options
     const senderTags = options.senderTags ?? (options.senderTag ? [options.senderTag] : [])
     const senderTag = senderTags.length === 1 ? senderTags[0] : undefined
     const withdrawal =
       senderTag ?? (senderTags.length ? `with sender tag ${senderTags.join(' or ')}` : undefined)
     super(
-      `Zone ${zoneId} withdrawal ${withdrawal ? `${withdrawal} ` : ''}for challenge "${challengeId}" has not settled on Tempo yet. Retry the challenge to resume waiting instead of paying again.`,
+      settled
+        ? `Zone ${zoneId} withdrawal ${withdrawal ? `${withdrawal} ` : ''}for challenge "${challengeId}" settled on Tempo after that challenge could no longer be redeemed, so this payment was not made again. Reconcile it with the server; a new challenge pays again.`
+        : `Zone ${zoneId} withdrawal ${withdrawal ? `${withdrawal} ` : ''}for challenge "${challengeId}" has not settled on Tempo yet. Retry the challenge to resume waiting instead of paying again.`,
     )
     this.challengeId = challengeId
     this.senderTag = senderTag
     this.senderTags = senderTags
+    this.settled = settled
     this.zoneId = zoneId
     // Defined manually (non-enumerable, like native `cause`) so consumers on pre-ES2022 libs still typecheck.
     if (cause !== undefined)
@@ -674,6 +684,8 @@ export declare namespace ZoneSettlementPendingError {
     senderTag?: `0x${string}` | undefined
     /** Sender tags the withdrawal may carry, when a Zone RPC hid its tag. */
     senderTags?: readonly `0x${string}`[] | undefined
+    /** Whether the withdrawal settled after its challenge could no longer be redeemed. */
+    settled?: boolean | undefined
     /** ID of the Zone the withdrawal left. */
     zoneId: number
   }

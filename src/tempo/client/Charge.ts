@@ -15,6 +15,7 @@ import {
   sendTransactionSync,
   signTypedData,
   signTransaction,
+  getTransactionReceipt,
   waitForTransactionReceipt,
 } from 'viem/actions'
 import { Abis, Actions, Addresses } from 'viem/tempo'
@@ -248,6 +249,7 @@ export function charge(parameters: charge.Parameters = {}) {
           clientId,
           client,
           origin: httpOrigin(MethodResponse.getOrigin(credentialParameters)),
+          resource: MethodResponse.getResource(credentialParameters),
           pending: pendingZoneWithdrawals,
           settledFees: settledZoneWithdrawalFees,
           spend,
@@ -256,7 +258,14 @@ export function charge(parameters: charge.Parameters = {}) {
         }
         // A withdrawal can't be undone, so one still outstanding for these terms is recognized
         // before starting any new payment (including a pull fallback), even under a new challenge.
-        const outstanding = findZoneWithdrawal(options)
+        let outstanding = findZoneWithdrawal(options)
+        // An earlier challenge's withdrawal that no server redeems any more may still have paid:
+        // its outcome is looked up on Tempo before this challenge pays anything. The last lookup
+        // runs without an await before the payment starts, so concurrent calls see its withdrawal.
+        while (outstanding && isUnredeemableForeign(options, outstanding)) {
+          await reconcileZoneWithdrawal(options, outstanding).catch(redactRpcUrl)
+          outstanding = findZoneWithdrawal(options)
+        }
         if (outstanding) {
           if (explicitMode === 'pull')
             throw FundsMoved.markNotMoved(
@@ -850,6 +859,8 @@ type ZoneCredentialOptions = {
   clientId: string | undefined
   /** HTTP origin the challenge came from, when the caller verified it. */
   origin: string | undefined
+  /** Resource (origin, path and query) the challenge came from, when the caller named it. */
+  resource?: string | undefined
   pending: Map<string, PendingZoneWithdrawal>
   settledFees: Map<string, bigint>
   /** Spending constraints of the current call, when global spending options apply. */
@@ -866,6 +877,13 @@ type PendingZoneWithdrawal = {
   constraints?: SpendHooks.Constraints | undefined
   /** HTTP origin that issued the challenge, when known. */
   origin: string | undefined
+  /** Resource (origin, path and query) that issued the challenge, when known. */
+  resource?: string | undefined
+  /**
+   * Metadata its challenge is bound to (its route, `_mppx_scope`, and data such as an order ID),
+   * read once from its challenge.
+   */
+  meta: string | null | undefined
   /**
    * Whether its credential was returned after its challenge expired. Only a retry of that
    * challenge may get the credential again; until its redemption window ends, a challenge with
@@ -874,6 +892,28 @@ type PendingZoneWithdrawal = {
   redeemedLate?: boolean | undefined
   /** Sender tags of a withdrawal whose credential was returned after its challenge expired. */
   senderTags?: readonly Hex.Hex[] | undefined
+  /**
+   * When a lookup found it could not tell whether the withdrawal was sent, after its challenge
+   * could no longer be redeemed. It blocks new payments for `Zone.redemptionGraceMs` from then,
+   * and is forgotten after that.
+   */
+  heldSince?: number | undefined
+  /**
+   * When a challenge with other terms first found it unresolved after its own challenge could
+   * no longer be redeemed, or at all when its own challenge never expires. Other terms are held
+   * back for `Zone.redemptionGraceMs` from then; its own terms keep failing closed until its
+   * outcome is known.
+   */
+  otherTermsSince?: number | undefined
+  /** The lookup of its outcome on Tempo in progress, shared by concurrent calls. */
+  reconciliation?: Promise<Zone.SettledWithdrawal | undefined> | undefined
+  /** Tempo blocks already searched for its settlement, so later searches resume from there. */
+  search: Zone.SettlementSearch
+  /** Whether its transaction may have been sent, and its hash once signed. */
+  state: ZoneSendState
+  /** Tempo chain its challenge is on, and the client its settlement is looked up with. */
+  chainId: number
+  client: viem_Client
   /** Payment terms: what another challenge must ask for to be paid by this withdrawal. */
   terms: string | undefined
   /** Calls waiting on this withdrawal for a credential right now. */
@@ -906,13 +946,19 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
  * by sender tag and the Tempo transaction hash that settled it.
  */
 function createZoneCredential(options: ZoneCredentialOptions) {
-  const { challenge, origin, pending, spend, zoneId } = options
+  const { challenge, origin, pending, resource, spend, zoneId } = options
   // Stored before it is sent, so concurrent and later calls for one challenge or its terms share it.
-  const state = { sent: false }
+  const state: ZoneSendState = { sent: false }
   const entry: PendingZoneWithdrawal = {
+    chainId: options.chainId,
     challenge,
+    client: options.client,
     constraints: spend,
     origin,
+    resource,
+    meta: zoneMeta(challenge),
+    search: { since: Date.now() },
+    state,
     terms: zoneTermsKey(challenge, zoneId),
     waiters: 0,
     withdrawal: requestZoneWithdrawal(options, state),
@@ -931,41 +977,303 @@ function createZoneCredential(options: ZoneCredentialOptions) {
  * Returns the outstanding withdrawal that pays this challenge: its own, or, for a new
  * challenge with the same terms, one an earlier challenge started and no call is still
  * waiting on. A withdrawal stays outstanding until it produces a credential, even after its
- * challenge expires: it may have settled, so paying its terms again could pay twice. It
- * stops paying other challenges once its own can no longer be redeemed.
+ * challenge expires: it may have settled, so paying its terms again could pay twice. Once its
+ * own challenge can no longer be redeemed, it stops paying other challenges: one sent with an
+ * outcome still unknown is returned so {@link reconcileZoneWithdrawal} looks it up on Tempo
+ * before anything is paid again, and any other is forgotten.
+ *
+ * Failing those, a sent withdrawal for other terms to the same recipient, from the same server
+ * and route, holds this challenge back ({@link findOtherTermsZoneWithdrawal}).
  */
 function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdrawal | undefined {
   const { challenge, pending, zoneId } = options
   const own = pending.get(zoneWithdrawalKey(challenge))
   if (own) return own
   const terms = zoneTermsKey(challenge, zoneId)
-  if (terms === undefined) return undefined
-  for (const [key, entry] of pending) {
-    if (entry.terms !== terms) continue
-    // No server accepts its credential any more, so it can't pay this challenge.
-    if (!isRedeemable(entry.challenge.expires)) {
-      pending.delete(key)
+  if (terms !== undefined)
+    for (const [key, entry] of pending) {
+      if (entry.terms !== terms) continue
+      if (!isRedeemable(entry.challenge)) {
+        // A call still waiting on it may yet find its settlement: fail closed until it is done.
+        if (entry.waiters > 0) throw pendingError(options, entry)
+        // Never sent, or its credential was returned, or its outcome could not be read for
+        // its whole hold: no server accepts its credential any more, so it can't pay this
+        // challenge, and nothing is left to look up.
+        if (!entry.state.sent || entry.redeemedLate || isHeldOver(entry)) {
+          pending.delete(key)
+          continue
+        }
+        // Sent with its outcome unknown: it may have paid, so it is looked up first.
+        return entry
+      }
+      // Its credential was sent after its challenge expired, and its server may still accept or
+      // refuse it. Sending it again for this challenge could redeem it twice, and a new payment
+      // could pay twice if it was refused, so fail closed until its redemption window ends.
+      // The error names the challenge the withdrawal paid, whose retry gets its credential.
+      if (entry.redeemedLate) {
+        throw FundsMoved.markNotMoved(
+          new Errors.ZoneSettlementPendingError({
+            challengeId: entry.challenge.id,
+            senderTags: entry.senderTags,
+            zoneId,
+          }),
+        )
+      }
+      // A call still waiting on it is another payment in flight, not one this challenge retries:
+      // sharing its credential would leave one of the two payments unpaid.
+      if (entry.waiters > 0) continue
+      return entry
+    }
+  return findOtherTermsZoneWithdrawal(options, terms)
+}
+
+/**
+ * Throws when a sent withdrawal for other terms may already pay this challenge, and returns one
+ * whose outcome must be looked up first. A retry whose challenge changed its terms (amount,
+ * splits) is still the same payment to the same recipient, so it never withdraws while
+ * an earlier withdrawal to that recipient may have paid.
+ *
+ * Only a withdrawal to the same recipient on the same chain, issued by the same verified origin
+ * and server (realm) for the same route (`_mppx_scope`) and metadata, and for the same request URL (path and
+ * query), request body (`digest`) and order (`externalId`) when both are known, counts: any
+ * other is another payment. Without a verified origin on both, as for MCP, a server can't be
+ * told from another naming its realm, so nothing is held back. So is one a call still waits on, a concurrent payment, and one never sent moved nothing.
+ * While its own challenge can still be redeemed, retrying that challenge gets its credential, so
+ * this challenge fails closed (for `Zone.redemptionGraceMs` from the first time other terms find it
+ * when that challenge never expires). After that, it is returned so its outcome is looked up, for
+ * `Zone.redemptionGraceMs` from the first time other terms find it: its own terms keep failing
+ * closed until its outcome is known, but other terms pay again after that.
+ */
+function findOtherTermsZoneWithdrawal(
+  options: ZoneCredentialOptions,
+  terms: string | undefined,
+): PendingZoneWithdrawal | undefined {
+  const { challenge, origin, pending, resource } = options
+  if (origin === undefined) return undefined
+  const request = challenge.request as Partial<ChargeRequest>
+  if (typeof request.recipient !== 'string' || !isPositiveAmount(request.amount)) return undefined
+  const recipient = request.recipient.toLowerCase()
+  const meta = zoneMeta(challenge)
+  for (const entry of pending.values()) {
+    // One never sent moved nothing, and one from another origin is another payment.
+    if (!entry.state.sent || entry.origin !== origin) continue
+    if (terms !== undefined && entry.terms === terms) continue
+    const earlier = entry.challenge
+    const earlierRecipient = (earlier.request as Partial<ChargeRequest>).recipient
+    if (typeof earlierRecipient !== 'string' || earlierRecipient.toLowerCase() !== recipient)
       continue
-    }
-    // Its credential was sent after its challenge expired, and its server may still accept or
-    // refuse it. Sending it again for this challenge could redeem it twice, and a new payment
-    // could pay twice if it was refused, so fail closed until its redemption window ends.
-    // The error names the challenge the withdrawal paid, whose retry gets its credential.
+    // Another server, route or order the server names in its metadata is another payment. A
+    // withdrawal settles on one chain only, so a challenge on another chain is another payment.
+    if (entry.chainId !== options.chainId) continue
+    if (earlier.realm !== challenge.realm || entry.meta !== meta) continue
+    // A request body bound to each challenge (its digest) that differs is another purchase.
+    if (
+      earlier.digest !== undefined &&
+      challenge.digest !== undefined &&
+      earlier.digest !== challenge.digest
+    )
+      continue
+    // So is another order the server names (its external ID).
+    const earlierExternalId = (earlier.request as Partial<ChargeRequest>).externalId
+    if (
+      typeof earlierExternalId === 'string' &&
+      typeof request.externalId === 'string' &&
+      earlierExternalId !== request.externalId
+    )
+      continue
+    // Another request URL of the same server or route (another item of a route template, or
+    // another query) is another purchase.
+    if (resource !== undefined && entry.resource !== undefined && resource !== entry.resource)
+      continue
+    const redeemable = isRedeemable(earlier)
     if (entry.redeemedLate) {
-      throw FundsMoved.markNotMoved(
-        new Errors.ZoneSettlementPendingError({
-          challengeId: entry.challenge.id,
-          senderTags: entry.senderTags,
-          zoneId,
-        }),
-      )
+      // Its server may still accept or refuse its late credential, as for its own terms.
+      if (!redeemable) continue
+      throw pendingError(options, entry)
     }
-    // A call still waiting on it is another payment in flight, not one this challenge retries:
-    // sharing its credential would leave one of the two payments unpaid.
     if (entry.waiters > 0) continue
+    const now = Date.now()
+    if (redeemable) {
+      // A challenge that never expires stays redeemable: other terms are held back for a while,
+      // not for good. Its own terms still get its withdrawal.
+      if (earlier.expires === undefined) {
+        entry.otherTermsSince ??= now
+        if (now >= entry.otherTermsSince + Zone.redemptionGraceMs) continue
+      }
+      throw pendingError(options, entry)
+    }
+    if (isHeldOver(entry)) continue
+    entry.otherTermsSince ??= now
+    if (now >= entry.otherTermsSince + Zone.redemptionGraceMs) continue
     return entry
   }
   return undefined
+}
+
+/**
+ * The settlement-pending error for a withdrawal that holds this challenge back, which moved
+ * nothing for it. Only the origin that issued the withdrawal's challenge learns its sender tags.
+ */
+function pendingError(options: ZoneCredentialOptions, entry: PendingZoneWithdrawal) {
+  const trusted = options.origin !== undefined && options.origin === entry.origin
+  return FundsMoved.markNotMoved(
+    new Errors.ZoneSettlementPendingError({
+      challengeId: entry.challenge.id,
+      senderTags: trusted ? entry.senderTags : undefined,
+      zoneId: options.zoneId,
+    }),
+  )
+}
+
+/** Whether a withdrawal is another challenge's, and that challenge can no longer be redeemed. */
+function isUnredeemableForeign(options: ZoneCredentialOptions, entry: PendingZoneWithdrawal) {
+  return (
+    zoneWithdrawalKey(entry.challenge) !== zoneWithdrawalKey(options.challenge) &&
+    !isRedeemable(entry.challenge)
+  )
+}
+
+/** Whether a withdrawal's hold ({@link PendingZoneWithdrawal.heldSince}) is over. */
+function isHeldOver(entry: PendingZoneWithdrawal) {
+  return entry.heldSince !== undefined && Date.now() >= entry.heldSince + Zone.redemptionGraceMs
+}
+
+/**
+ * Looks up on Tempo whether a withdrawal for another challenge, which no server redeems any
+ * more, paid, and returns once it paid nothing, so this challenge pays afresh. It throws
+ * {@link Errors.ZoneSettlementPendingError}, marked as moving nothing for this challenge:
+ *
+ * - once, with `settled`, when the withdrawal settled: it paid the recipient, so the payment
+ *   is reported for reconciliation rather than paid again. The withdrawal is then forgotten.
+ * - when its outcome can't be read. A send whose outcome is unknown is held for
+ *   `Zone.redemptionGraceMs` from then, and forgotten after that.
+ *
+ * Concurrent calls share one lookup. One that finds the settlement already reported to another
+ * call pays afresh.
+ */
+async function reconcileZoneWithdrawal(
+  options: ZoneCredentialOptions,
+  entry: PendingZoneWithdrawal,
+): Promise<void> {
+  const { origin, pending, zoneId } = options
+  const key = zoneWithdrawalKey(entry.challenge)
+  const lookup: Promise<Zone.SettledWithdrawal | undefined> =
+    entry.reconciliation ??
+    lookUpZoneWithdrawal(options, entry).finally(() => {
+      if (entry.reconciliation === lookup) entry.reconciliation = undefined
+    })
+  entry.reconciliation = lookup
+  let settled: Zone.SettledWithdrawal | undefined
+  try {
+    settled = await lookup
+  } catch (cause) {
+    // The lookup's error names the withdrawal's sender tags, so only its own origin sees it.
+    const trusted = origin !== undefined && origin === entry.origin
+    throw FundsMoved.markNotMoved(
+      new Errors.ZoneSettlementPendingError({
+        cause: trusted ? cause : undefined,
+        challengeId: entry.challenge.id,
+        senderTags: trusted ? entry.senderTags : undefined,
+        zoneId,
+      }),
+    )
+  }
+  const current = pending.get(key) === entry
+  if (current) pending.delete(key)
+  // Never sent, or bounced back to the payer: it paid nothing.
+  if (!settled || settled.bounced || !current) return
+  throw FundsMoved.markNotMoved(
+    new Errors.ZoneSettlementPendingError({
+      challengeId: entry.challenge.id,
+      senderTag: origin !== undefined && origin === entry.origin ? settled.senderTag : undefined,
+      settled: true,
+      zoneId,
+    }),
+  )
+}
+
+/** {@link reconcileZoneWithdrawal}'s lookup: `undefined` when the withdrawal was never sent. */
+async function lookUpZoneWithdrawal(
+  options: ZoneCredentialOptions,
+  entry: PendingZoneWithdrawal,
+): Promise<Zone.SettledWithdrawal | undefined> {
+  const { zone, zoneId } = options
+  let withdrawal: ZoneWithdrawal
+  try {
+    withdrawal = await entry.withdrawal
+  } catch (cause) {
+    if (!entry.state.sent) return undefined
+    // Its send's outcome was unknown: the Zone may have mined it since.
+    const recovered = await recoverZoneWithdrawal(zone, entry.state)
+    if (recovered === null) return undefined
+    if (!recovered) {
+      // Its transaction may or may not have been sent, and no lookup can tell yet: hold its terms
+      // back for a while, then let them pay again rather than block them for good.
+      entry.heldSince ??= Date.now()
+      throw cause
+    }
+    withdrawal = recovered
+  }
+  const senderTags =
+    withdrawal.senderTags ?? (await Zone.senderTagCandidates(zone.client, withdrawal))
+  // Looks once: the withdrawal was sent before its challenge expired, long enough ago to settle.
+  // Its settlement is on the chain of its own challenge.
+  return Zone.waitForSettledWithdrawal(entry.client, {
+    portal: Zone.portalAddress(zoneId),
+    search: entry.search,
+    senderTags,
+    timeoutMs: 0,
+    to: (entry.challenge.request as ChargeRequest).recipient as Address,
+  })
+}
+
+/**
+ * Reads the Zone receipt of a withdrawal whose send outcome was unknown: the withdrawal when it
+ * was mined, `null` when it reverted (it moved nothing), and `undefined` when it is not found.
+ */
+async function recoverZoneWithdrawal(
+  zone: charge.Zone,
+  state: ZoneSendState,
+): Promise<ZoneWithdrawal | null | undefined> {
+  if (!state.hash || !state.request) return undefined
+  const receipt = await getTransactionReceipt(zone.client, { hash: state.hash }).catch(
+    () => undefined,
+  )
+  if (!receipt) return undefined
+  if (receipt.status === 'reverted') {
+    state.sent = false
+    return null
+  }
+  // Its sender tag comes from the receipt's outbox event when the Zone RPC returns it. Its fee is
+  // not needed: a withdrawal found this way is only looked up, never redeemed.
+  return zoneWithdrawalFromReceipt(receipt, state.request, 0n)
+}
+
+/**
+ * Metadata a challenge is bound to, without what each issuance adds (such as its nonce): its route
+ * (`_mppx_scope`) and any data the server names, such as an order ID. `null` when unreadable.
+ */
+function zoneMeta(challenge: ZoneCredentialOptions['challenge']) {
+  try {
+    const meta = ChallengeMeta.routeMeta(
+      challenge.opaque !== undefined
+        ? (PaymentRequest.deserialize(challenge.opaque) as Record<string, string>)
+        : challenge.meta,
+    )
+    if (!meta) return undefined
+    return JSON.stringify(Object.entries(meta).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  } catch {
+    return null
+  }
+}
+
+/** Whether a challenge amount is a positive integer. */
+function isPositiveAmount(amount: unknown) {
+  try {
+    return typeof amount === 'string' && BigInt(amount) > 0n
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -985,7 +1293,7 @@ function hasZoneWithdrawal(
   for (const entry of pending.values())
     if (
       entry.terms === terms &&
-      isRedeemable(entry.challenge.expires) &&
+      isRedeemable(entry.challenge) &&
       (entry.redeemedLate || entry.waiters === 0)
     )
       return true
@@ -1025,7 +1333,7 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
     )
   // Past its redemption window, the server refuses the challenge's credential, but the
   // withdrawal may still have paid it: fail closed rather than withdraw again.
-  if (!isRedeemable(challenge.expires))
+  if (!isRedeemable(challenge))
     throw FundsMoved.markNotMoved(
       new Errors.ZoneSettlementPendingError({ challengeId: challenge.id, zoneId }),
     )
@@ -1046,10 +1354,11 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
       throw FundsMoved.mark(error)
     }))
 
-  let settled: { hash: Hex.Hex; senderTag: Hex.Hex }
+  let settled: { bounced: boolean; hash: Hex.Hex; senderTag: Hex.Hex }
   try {
     settled = await Zone.waitForSettledWithdrawal(client, {
       portal: Zone.portalAddress(zoneId),
+      search: entry.search,
       senderTags,
       timeoutMs: settlementTimeoutMs(challenge.expires, zone.settlementTimeoutMs),
       to: recipient,
@@ -1065,9 +1374,10 @@ async function waitForZoneCredential(options: ZoneCredentialOptions, entry: Pend
   // The credential pays once: a later challenge with the same terms is a new payment. One
   // made after its challenge expired is accepted only by a server that grants a grace period
   // (`credentialGraceMs`), so it stays for a retry of its own challenge, which would
-  // otherwise pay again on Tempo, and blocks other challenges until its window ends.
+  // otherwise pay again on Tempo, and blocks other challenges until its window ends. One that
+  // bounced back to the payer paid nothing, so it blocks nothing.
   if (pending.get(key) === entry) {
-    if (isExpired(challenge.expires)) {
+    if (isExpired(challenge.expires) && !settled.bounced) {
       entry.redeemedLate = true
       entry.senderTags = [settled.senderTag]
     } else pending.delete(key)
@@ -1185,19 +1495,44 @@ function isExpired(expires: string | undefined) {
 }
 
 /**
- * Whether a credential for a challenge expiring at `expires` may still be redeemed: until
- * `Zone.redemptionGraceMs`, the longest server grace, after it expires.
+ * Whether a credential for a challenge may still be redeemed: until it expires, or until
+ * `Zone.redemptionGraceMs`, the longest server grace, after that when its server marked it as
+ * accepting credentials after it expires (bound by its HMAC). A server refuses any other after it
+ * expires.
  */
-function isRedeemable(expires: string | undefined) {
+function isRedeemable(challenge: ZoneCredentialOptions['challenge']) {
+  const { expires } = challenge
   if (!expires) return true
   const expiresAt = new Date(expires).getTime()
-  return Number.isNaN(expiresAt) || Date.now() < expiresAt + Zone.redemptionGraceMs
+  if (Number.isNaN(expiresAt)) return true
+  const grace = ChallengeMeta.hasExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0
+  return Date.now() < expiresAt + grace
 }
 
 /** How long to look for a withdrawal's receipt on the Zone after its send response fails. */
 const zoneReceiptRecoveryTimeoutMs = 15_000
 
+/**
+ * Whether a withdrawal's transaction may have been sent, its hash once signed, and the withdrawal it
+ * requests.
+ */
+type ZoneSendState = {
+  hash?: Hex.Hex | undefined
+  request?: ZoneWithdrawalRequest | undefined
+  sent: boolean
+}
+
+/** The outbox withdrawal a Zone transaction requests. */
+type ZoneWithdrawalRequest = {
+  amount: bigint
+  currency: Address
+  memo: Hex.Hex
+  recipient: Address
+  sender: Address
+}
+
 /** A sent Zone withdrawal: its sender tag when the receipt carried it, and what derives it otherwise. */
+
 type ZoneWithdrawal = {
   blockNumber: bigint
   fee: bigint
@@ -1213,7 +1548,7 @@ type ZoneWithdrawal = {
  */
 async function requestZoneWithdrawal(
   options: Pick<ZoneCredentialOptions, 'assertFee' | 'challenge' | 'clientId' | 'spend' | 'zone'>,
-  state: { sent: boolean },
+  state: ZoneSendState,
 ): Promise<ZoneWithdrawal> {
   const { assertFee, challenge, clientId, spend, zone } = options
   const request = challenge.request as ChargeRequest
@@ -1252,9 +1587,12 @@ async function requestZoneWithdrawal(
     ],
   } as never)
   const serializedTransaction = await signTransaction(zone.client, prepared as never)
+  const expected = { amount, currency, memo, recipient, sender: account.address }
   state.sent = true
   // The signed transaction fixes its hash, so a lost send response can still be recovered from the Zone.
   const hash = keccak256(serializedTransaction)
+  state.hash = hash
+  state.request = expected
   const receipt = await sendRawTransactionSync(zone.client, { serializedTransaction }).catch(
     (cause) =>
       waitForTransactionReceipt(zone.client, {
@@ -1272,27 +1610,43 @@ async function requestZoneWithdrawal(
     state.sent = false
     throw new Error(`Zone withdrawal transaction ${receipt.transactionHash} reverted.`)
   }
+  const requested = zoneWithdrawalFromReceipt(receipt, expected, fee)
+  if (requested.fee !== fee) spend?.setFee?.(requested.fee)
+  return requested
+}
+
+/**
+ * Reads a mined withdrawal from its Zone receipt: its sender tag and fee from the outbox's
+ * `WithdrawalRequested` event, or `fee` (unverified) and no sender tag when the Zone RPC redacts it.
+ */
+function zoneWithdrawalFromReceipt(
+  receipt: {
+    blockNumber: bigint
+    logs: readonly { address: Address; data: Hex.Hex; topics: readonly Hex.Hex[] }[]
+    transactionHash: Hex.Hex
+  },
+  expected: ZoneWithdrawalRequest,
+  fee: bigint,
+): ZoneWithdrawal {
   const requested = parseEventLogs({
     abi: Abis.zoneOutbox,
     eventName: 'WithdrawalRequested',
     logs: receipt.logs.filter(
       (log) => log.address.toLowerCase() === Addresses.zoneOutbox.toLowerCase(),
-    ),
+    ) as never,
   }).find(
     (log) =>
-      log.args.sender.toLowerCase() === account.address.toLowerCase() &&
-      log.args.token.toLowerCase() === currency.toLowerCase() &&
-      log.args.to.toLowerCase() === recipient.toLowerCase() &&
-      log.args.amount === amount &&
-      log.args.memo.toLowerCase() === memo.toLowerCase(),
+      log.args.sender.toLowerCase() === expected.sender.toLowerCase() &&
+      log.args.token.toLowerCase() === expected.currency.toLowerCase() &&
+      log.args.to.toLowerCase() === expected.recipient.toLowerCase() &&
+      log.args.amount === expected.amount &&
+      log.args.memo.toLowerCase() === expected.memo.toLowerCase(),
   )
-  const paidFee = requested?.args.fee ?? fee
-  if (paidFee !== fee) spend?.setFee?.(paidFee)
   return {
     blockNumber: receipt.blockNumber,
-    fee: paidFee,
+    fee: requested?.args.fee ?? fee,
     feeVerified: requested !== undefined,
-    sender: account.address,
+    sender: expected.sender,
     // A Zone RPC that redacts logs leaves the outbox's event out of the payer's receipt.
     senderTags: requested
       ? [

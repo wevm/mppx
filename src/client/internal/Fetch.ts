@@ -678,6 +678,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                       credentialContext,
                       attempt,
                       constraints,
+                      requestOrigin(paymentInput)?.resource,
                     ),
                   ),
               credentialContext,
@@ -1601,14 +1602,17 @@ async function resolveCredential(
   challenge: Challenge.Challenge,
   mi: Method.AnyClient,
   context: unknown,
-  attempt?: MethodResponse.Attempt | { origin: string } | undefined,
+  attempt?: MethodResponse.Attempt | { origin: string; resource?: string } | undefined,
   constraints?: SpendHooks.Constraints | undefined,
+  resource?: string | undefined,
 ): Promise<string> {
   const parsedContext = mi.context && context !== undefined ? mi.context.parse(context) : undefined
   const parameters =
     parsedContext !== undefined ? { challenge, context: parsedContext } : { challenge }
   if (constraints) SpendHooks.constrain(parameters, constraints)
   if (attempt?.origin) MethodResponse.attachOrigin(parameters, attempt.origin)
+  const paid = resource ?? (attempt && 'resource' in attempt ? attempt.resource : undefined)
+  if (paid) MethodResponse.attachResource(parameters, paid)
   if (attempt && 'prepare' in attempt) MethodResponse.attachAttempt(mi, parameters, attempt)
   return mi.createCredential(parameters as never)
 }
@@ -1681,10 +1685,14 @@ function resolveRequestUrl(input: RequestInfo | URL): URL {
   return new URL(input, isBrowser() ? globalThis.location.href : undefined)
 }
 
-/** The request's origin, or `undefined` for a relative URL outside a browser. */
-function requestOrigin(input: RequestInfo | URL): { origin: string } | undefined {
+/**
+ * The request's origin and resource (origin, path and query), or `undefined` for a relative URL
+ * outside a browser.
+ */
+function requestOrigin(input: RequestInfo | URL): { origin: string; resource: string } | undefined {
   try {
-    return { origin: resolveRequestUrl(input).origin }
+    const url = resolveRequestUrl(input)
+    return { origin: url.origin, resource: MethodResponse.resourceOf(url) }
   } catch {
     return undefined
   }

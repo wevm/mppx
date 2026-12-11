@@ -58,12 +58,23 @@ function zoneClient(chainId: number, calls: string[] = []) {
   })
 }
 
-async function challenge(request: Record<string, unknown> = {}, zones: number[] | true = [3]) {
+async function challenge(
+  request: Record<string, unknown> = {},
+  zones: number[] | true = [3],
+  credentialGraceMs = 0,
+) {
   const server = Mppx.create({
     realm: 'api.example.com',
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
-      tempo.charge({ account: merchant, currency, getClient: () => l1, testnet: true, zones }),
+      tempo.charge({
+        account: merchant,
+        credentialGraceMs,
+        currency,
+        getClient: () => l1,
+        testnet: true,
+        zones,
+      }),
     ],
   })
   const result = await server.charge({ amount: '1', decimals: 6, ...request })(
@@ -582,13 +593,13 @@ describe('tempo.charge client zone selection', () => {
 
   describe('a new challenge for a payment whose withdrawal is outstanding', () => {
     /** Leaves a withdrawal for a first challenge with an unknown outcome. */
-    async function outstanding(origin?: string) {
+    async function outstanding(origin?: string, credentialGraceMs = 0) {
       const calls: string[] = []
       const method = tempo_client.charge({
         getClient: () => l1,
         zone: { client: failingZoneClient(calls, 'send') },
       })
-      const first = await challenge()
+      const first = await challenge({}, [3], credentialGraceMs)
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
       try {
         const result = method
@@ -642,7 +653,7 @@ describe('tempo.charge client zone selection', () => {
     })
 
     test('fails closed while the first challenge can still be redeemed', async () => {
-      const { calls, first, method, sent } = await outstanding('https://example.com')
+      const { calls, first, method, sent } = await outstanding('https://example.com', 5 * 60_000)
       vi.useFakeTimers({
         now: new Date(first.expires!).getTime() + 5 * 60_000 - 1_000,
         toFake: ['Date'],
@@ -657,17 +668,27 @@ describe('tempo.charge client zone selection', () => {
       expect(calls).toHaveLength(sent)
     })
 
-    test('withdraws again after the first challenge can no longer be redeemed', async () => {
+    test('fails closed after the first challenge can no longer be redeemed, until its hold ends', async () => {
       const { calls, first, method, sent } = await outstanding('https://example.com')
-      vi.useFakeTimers({
-        now: new Date(first.expires!).getTime() + 5 * 60_000 + 1,
-        toFake: ['Date'],
-      })
+      const window = new Date(first.expires!).getTime() + 5 * 60_000
+      vi.useFakeTimers({ now: window + 1, toFake: ['Date'] })
       try {
+        // Its transaction may have been sent and may have paid, and no lookup can tell.
         const error = await method
           .createCredential(parameters(await challenge(), 'https://example.com'))
           .catch((error: Error) => error)
-        expect(error).not.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+        expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+        expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+        expect(FundsMoved.isNotMoved(error)).toBe(true)
+        // It asks the Zone for the transaction's receipt again, and sends nothing.
+        expect(calls.slice(sent)).toEqual(['eth_getTransactionReceipt'])
+
+        // Held for the redemption grace from then, it stops blocking a new payment after that.
+        vi.setSystemTime(window + 5 * 60_000 + 2)
+        const next = await method
+          .createCredential(parameters(await challenge(), 'https://example.com'))
+          .catch((error: Error) => error)
+        expect(next).not.toBeInstanceOf(Errors.ZoneSettlementPendingError)
       } finally {
         vi.useRealTimers()
       }
@@ -690,10 +711,45 @@ describe('tempo.charge client zone selection', () => {
       expect(calls).toHaveLength(2)
     })
 
-    test('withdraws for a challenge with other terms', async () => {
+    test('fails closed for a challenge with another amount', async () => {
+      const { calls, first, method, sent } = await outstanding('https://example.com')
+      const error = await method
+        .createCredential(parameters(await challenge({ amount: '2' }), 'https://example.com'))
+        .catch((error: Error) => error)
+      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+      expect(FundsMoved.isNotMoved(error)).toBe(true)
+      expect(calls).toHaveLength(sent)
+    })
+
+    // Without a verified origin, as for MCP, a server can't be told from another naming its realm.
+    test.each([
+      ['after one from a verified origin', 'https://example.com'],
+      ['after one from an unknown origin', undefined],
+    ])('withdraws for a challenge with other terms from an unknown origin %s', async (_, first) => {
+      const { calls, method, sent } = await outstanding(first)
+      await method.createCredential(parameters(await challenge({ amount: '2' }))).catch(() => {})
+      expect(calls.length).toBeGreaterThan(sent)
+    })
+
+    test.each([
+      [
+        'another recipient',
+        { amount: '2', recipient: '0x3333333333333333333333333333333333333333' },
+      ],
+      ['another route', { amount: '2', scope: 'other-route' }],
+    ])('withdraws for a challenge with other terms to %s', async (_, request) => {
       const { calls, method, sent } = await outstanding('https://example.com')
       await method
-        .createCredential(parameters(await challenge({ amount: '2' }), 'https://example.com'))
+        .createCredential(parameters(await challenge(request), 'https://example.com'))
+        .catch(() => {})
+      expect(calls.length).toBeGreaterThan(sent)
+    })
+
+    test('withdraws for a challenge with other terms from another origin', async () => {
+      const { calls, method, sent } = await outstanding('https://example.com')
+      await method
+        .createCredential(parameters(await challenge({ amount: '2' }), 'https://other.example'))
         .catch(() => {})
       expect(calls.length).toBeGreaterThan(sent)
     })

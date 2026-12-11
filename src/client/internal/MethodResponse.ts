@@ -8,6 +8,7 @@ import * as PaymentRequest from '../../PaymentRequest.js'
 const handlers = new WeakMap<Method.AnyClient, Handler>()
 const attempts = new WeakMap<object, Attempt>()
 const origins = new WeakMap<object, string>()
+const resources = new WeakMap<object, string>()
 const transactionHashes = new WeakMap<Method.AnyClient, TransactionHash>()
 const broadcastHashes = new WeakMap<Method.AnyClient, TransactionHash>()
 const decodedBroadcastHashes = new WeakMap<Method.AnyClient, DecodedTransactionHash>()
@@ -328,4 +329,22 @@ export function attachOrigin(parameters: object, origin: string): void {
 /** Returns the authorized origin for direct or fetch-owned credential creation. */
 export function getOrigin(parameters: object): string | undefined {
   return origins.get(parameters) ?? attempts.get(parameters)?.origin
+}
+
+/**
+ * Associates the resource a credential pays for (the request URL without its fragment) with
+ * credential creation.
+ */
+export function attachResource(parameters: object, resource: string): void {
+  resources.set(parameters, resource)
+}
+
+/** Returns the resource a credential pays for, when its caller named one. */
+export function getResource(parameters: object): string | undefined {
+  return resources.get(parameters)
+}
+
+/** The resource (origin, path and query) of a request URL, without its fragment. */
+export function resourceOf(url: URL): string {
+  return `${url.origin}${url.pathname}${url.search}`
 }
