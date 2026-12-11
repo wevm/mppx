@@ -1023,8 +1023,9 @@ async function submitSubscriptionPayment(parameters: {
             allowedTokens: allowedFeeTokens,
             candidateTokens: allowedFeeTokens,
             client,
+            // Cover the gas the sponsored preflight adds too.
             minBalance: feeBudget({
-              gas: (prepared.gas ?? 0n) + 5_000n,
+              gas: (prepared.gas ?? 0n) + 5_000n + FeePayer.sponsoredSimulationGasBuffer,
               maxFeePerGas: prepared.maxFeePerGas,
             }),
           })

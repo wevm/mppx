@@ -40,6 +40,7 @@ import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
 import {
+  accessKeyFeeTokens,
   defaultFeeBudget,
   defaultFeeTokens,
   payerFeeToken,
@@ -478,7 +479,10 @@ export function charge(parameters: charge.Parameters = {}) {
         const explicitFeeToken = context?.feeToken ?? parameters.feeToken
         if (explicitFeeToken) return explicitFeeToken
         if (machineTokenRoute || isMachineTokenCurrency) {
-          const allowedFeeTokens = defaultFeeTokens(chainId)
+          // An access key's spending limits may not cover OUSD, so it keeps the earlier order.
+          const allowedFeeTokens = TempoAccount.isAccessKeyAccount(account)
+            ? accessKeyFeeTokens(chainId)
+            : defaultFeeTokens(chainId)
           return resolveFeeToken({
             account: account.address,
             allowedTokens: allowedFeeTokens,

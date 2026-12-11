@@ -1002,8 +1002,15 @@ export function charge<const parameters extends charge.Parameters>(
                         candidateTokens: selectableFeeTokens,
                         client,
                         // Pay in the first allowed token whose balance covers this transaction's
-                        // gas budget, so a dust balance of an earlier token is not chosen.
-                        minBalance: feeBudget(transaction),
+                        // gas budget, including the gas the sponsored preflight adds, so a dust
+                        // balance of an earlier token is not chosen.
+                        minBalance: feeBudget({
+                          gas:
+                            transaction.gas === undefined
+                              ? undefined
+                              : transaction.gas + FeePayer.sponsoredSimulationGasBuffer,
+                          maxFeePerGas: transaction.maxFeePerGas,
+                        }),
                         prioritizeCandidates: true,
                       }))
                     const sponsored = FeePayer.prepareSponsoredTransaction({

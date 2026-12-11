@@ -87,6 +87,17 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
 }
 
 /**
+ * Returns the fee tokens tried for an access key's machine-token charge: pathUSD, then the chain's
+ * default currency. OUSD is left out because a key's spending limits may not cover it.
+ */
+export function accessKeyFeeTokens(chainId: number | undefined): Address[] {
+  const tokens: Address[] = []
+  pushUnique(tokens, defaults.tokens.pathUsd)
+  pushUnique(tokens, defaults.currency[chainId as keyof typeof defaults.currency])
+  return tokens
+}
+
+/**
  * Returns the fee token for a transaction whose payer pays its own fees, which the Tempo charge
  * spec requires it to set. Picks the token the chain would charge without one: a fee token
  * configured on the client's chain, else the payer's fee-token preference, else the payment
