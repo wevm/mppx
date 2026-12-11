@@ -677,7 +677,12 @@ export function create<
       const intentMethods = (methods as readonly Method.AnyServer[]).filter(
         (m) => m.intent === mi.intent,
       )
-      handlers[mi.intent] = createGroupedHandler(intentMethods)
+      const grouped = createGroupedHandler(intentMethods)
+      // Offers built together (for example one per currency) share one extensions object.
+      const extensions = intentMethods[0]!.extensions
+      if (extensions && intentMethods.every((m) => m.extensions === extensions))
+        Object.assign(grouped, extensions)
+      handlers[mi.intent] = grouped
     }
   }
 
@@ -793,13 +798,16 @@ export function create<
     }
 
     if (methodCandidates.length > 1) {
-      const matches = [
-        ...new Set(
-          methodCandidates.filter((candidate) =>
-            matchesStandaloneMethod(candidate, credential.challenge.request, options?.request),
+      const matches = narrowToChallengeCurrency(
+        [
+          ...new Set(
+            methodCandidates.filter((candidate) =>
+              matchesStandaloneMethod(candidate, credential.challenge.request, options?.request),
+            ),
           ),
-        ),
-      ]
+        ],
+        credential.challenge.request,
+      )
       if (matches.length !== 1)
         await fail(
           new Errors.InvalidChallengeError({
@@ -2738,6 +2746,23 @@ function getPinnedChallengeMismatch(
 }
 
 /** Matches standalone credentials against the configured portion of a method's stable binding. */
+/**
+ * A pinned route currency overrides every candidate's default currency, so currency offers that
+ * differ only by that default all match. Prefer the offer configured for the challenge currency.
+ */
+function narrowToChallengeCurrency(
+  matches: readonly Method.AnyServer[],
+  request: Record<string, unknown>,
+): readonly Method.AnyServer[] {
+  if (matches.length < 2 || typeof request.currency !== 'string') return matches
+  const currency = request.currency.toLowerCase()
+  const native = matches.filter((method) => {
+    const configured = (method.defaults as { currency?: unknown } | undefined)?.currency
+    return typeof configured === 'string' && configured.toLowerCase() === currency
+  })
+  return native.length === 1 ? native : matches
+}
+
 function matchesStandaloneMethod(
   method: Method.AnyServer,
   request: Record<string, unknown>,

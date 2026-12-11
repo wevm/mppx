@@ -1120,3 +1120,69 @@ describe('Stripe session settlement recording', () => {
     }
   })
 })
+
+describe('stripe.create() default Tempo offers in Mppx', () => {
+  const recipient = '0x1111111111111111111111111111111111111111'
+  const config = { realm: 'example.test', secretKey: 'test-secret-key-test-secret-key-32' }
+  const createDefaults = () =>
+    createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+      depositAddresses: { tempo: recipient },
+    })
+
+  test('keeps session helpers on the session shorthand', () => {
+    const methods = createDefaults()
+      .defaultMethods()
+      .additional({ tempo: { session: {} } })
+    const mppx = Mppx.create({ ...config, methods }) as any
+
+    expect(mppx.session.serveWebSocket).toBeTypeOf('function')
+    expect(mppx.session.settleScheduled).toBeTypeOf('function')
+    expect(mppx.tempo.session.serveWebSocket).toBeTypeOf('function')
+    expect(mppx.tempo.session.settleScheduled).toBeTypeOf('function')
+  })
+
+  test.each(['validateCredential', 'broadcastCredential'] as const)(
+    '%s selects the offer for a pinned fallback currency',
+    async (operation) => {
+      const receipt = {
+        method: 'tempo',
+        status: 'success',
+        reference: '0x01',
+        timestamp: '2026-12-01T00:00:00Z',
+      } as const
+      const calls: string[] = []
+      const methods = createDefaults()
+        .defaultMethods()
+        .map((method) => {
+          if (method.name !== 'tempo') return method
+          const currency = method.defaults!.currency as string
+          return {
+            ...method,
+            validate: vi.fn(async () => {
+              calls.push(currency)
+              return {}
+            }),
+            broadcast: vi.fn(async () => receipt),
+          } as AnyServer
+        })
+      const mppx = Mppx.create({ ...config, methods }) as any
+      const offered = await mppx['tempo/charge']({ amount: '1' })(
+        new Request('https://example.test'),
+      )
+      expect(offered.status).toBe(402)
+      const challenge = Challenge.fromResponseList(offered.challenge).find(
+        (c) => c.request.currency === tokens.pathUsd,
+      )!
+      const credential = Credential.from({
+        challenge,
+        payload: { type: 'hash', hash: `0x${'1'.repeat(64)}` },
+      })
+
+      await mppx[operation](credential, { request: { amount: '1', currency: tokens.pathUsd } })
+      expect(calls).toEqual([tokens.pathUsd])
+    },
+  )
+})
