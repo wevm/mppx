@@ -44,6 +44,20 @@ function setup(challengeUrls: readonly string[], finalResponse = new Response('O
 }
 
 describe('Fetch.from: Request payment retries', () => {
+  test('retries a Request upload without AbortSignal.any', async () => {
+    const { fetch, bodies } = setup([url])
+    const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+    Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined })
+    try {
+      const response = await fetch(new Request(url, { method: 'POST', body }))
+      expect(response.status).toBe(200)
+      expect(bodies).toEqual([body, body])
+    } finally {
+      if (original) Object.defineProperty(AbortSignal, 'any', original)
+      else Reflect.deleteProperty(AbortSignal, 'any')
+    }
+  })
+
   test('retries a cross-realm ArrayBuffer with the original bytes', async () => {
     const { fetch, bodies, createCredential } = setup([url])
     const buffer = runInNewContext('new Uint8Array([97, 98]).buffer') as ArrayBuffer

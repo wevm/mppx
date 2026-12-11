@@ -2169,7 +2169,7 @@ export default defineConfig({ methods: [alpha] })
     },
   )
 
-  test.each(['Authorization', 'Payment-Authorization', 'retry'])(
+  test.each(['Authorization', 'Payment-Authorization', 'PAYMENT-SIGNATURE', 'X-PAYMENT', 'retry'])(
     'stops after a rejected credential: %s',
     async (header) => {
       const config = writeAlphaConfig()
@@ -2195,6 +2195,48 @@ export default defineConfig({ methods: [alpha] })
         expect(requests).toHaveLength(header === 'retry' ? 2 : 1)
       } finally {
         httpServer.close()
+        config.cleanup()
+      }
+    },
+  )
+
+  test.each(['Authorization', 'Payment-Authorization', 'PAYMENT-SIGNATURE', 'X-PAYMENT'])(
+    'remembers a supplied %s across a redirect round trip without forwarding it',
+    async (header) => {
+      const config = writeAlphaConfig()
+      const attached = Credential.serialize({
+        challenge: alphaChallenge(),
+        payload: { token: 'sent' },
+      })
+      const seen: unknown[] = []
+      let returnUrl = ''
+      const relay = await Http.createServer((req, res) => {
+        seen.push(req.headers[header.toLowerCase()])
+        res.writeHead(302, { Location: returnUrl })
+        res.end()
+      })
+      const origin = await Http.createServer((req, res) => {
+        seen.push(req.headers[header.toLowerCase()])
+        if (req.url === '/back')
+          res.writeHead(402, { 'WWW-Authenticate': Challenge.serialize(alphaChallenge()) })
+        else res.writeHead(302, { Location: relay.url })
+        res.end()
+      })
+      returnUrl = new URL('/back', origin.url).href
+      try {
+        const { exitCode, output } = await serve([
+          origin.url,
+          '--config',
+          config.configPath,
+          '--location',
+          '-H',
+          header + ': ' + attached,
+        ])
+        expect(exitCode, output).toBe(75)
+        expect(seen).toEqual([attached, undefined, undefined])
+      } finally {
+        origin.close()
+        relay.close()
         config.cleanup()
       }
     },

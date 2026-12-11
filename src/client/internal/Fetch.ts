@@ -1473,38 +1473,44 @@ function captureRequestBody<methods extends readonly Method.AnyClient[]>(
     return undefined
   if (headers && !isMcpRequest(headers)) return undefined
   try {
-    const copy = input.clone()
-    if (!headers) {
-      // A server can answer before reading the upload. Don't wait forever to inspect it.
-      const timeout = AbortSignal.timeout(errorBodyTimeoutMs)
-      signal = signal ? AbortSignal.any([signal, timeout]) : timeout
-    }
-    // A stream its producer leaves open never ends: with `signal`, an abort cancels the read.
-    const body =
-      signal && copy.body
-        ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
-        : copy
-    return readBoundedBody(body).catch(() => undefined)
+    return readBoundedBody(input.clone(), signal, !headers).catch(() => undefined)
   } catch {
     return undefined
   }
 }
 
 /** Stop inspecting an upload once it exceeds the automatic payment budget. */
-async function readBoundedBody(input: Response | Request): Promise<ArrayBuffer | undefined> {
+async function readBoundedBody(
+  input: Request,
+  signal: AbortSignal | undefined,
+  deferred: boolean,
+): Promise<ArrayBuffer | undefined> {
   const reader = input.body?.getReader()
   if (!reader) return undefined
   const chunks: Uint8Array<ArrayBuffer>[] = []
   let size = 0
+  let cancelled = false
+  const cancel = () => {
+    cancelled = true
+    void reader.cancel().catch(() => {})
+  }
+  // A server can answer before reading the upload. Bound inspection without
+  // requiring AbortSignal.any, and never treat a cancelled read as a complete body.
+  const timeout = deferred ? setTimeout(cancel, errorBodyTimeoutMs) : undefined
+  signal?.addEventListener('abort', cancel, { once: true })
   try {
+    if (signal?.aborted) return undefined
     for (;;) {
       const { done, value } = await reader.read()
+      if (cancelled) return undefined
       if (done) return new Blob(chunks).arrayBuffer()
       size += value.byteLength
       if (size > maxInspectionBytes) return undefined
       chunks.push(value)
     }
   } finally {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', cancel)
     void reader.cancel().catch(() => {})
   }
 }

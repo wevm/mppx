@@ -478,7 +478,15 @@ async function fetchChallengeRequest(
     const currentUrl = new URL(logicalUrl)
     const headers = normalizeHeaders(requestInit.headers)
     if (nextUrl.origin !== currentUrl.origin)
-      for (const name of ['authorization', 'cookie', 'host', 'proxy-authorization'])
+      for (const name of [
+        'authorization',
+        'cookie',
+        'host',
+        'proxy-authorization',
+        Constants.Headers.paymentAuthorization.toLowerCase(),
+        x402_Types.paymentSignatureHeader.toLowerCase(),
+        x402_Types.legacyPaymentSignatureHeader.toLowerCase(),
+      ])
         for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete headers[key]
 
     const method = (requestInit.method ?? (requestInit.body ? 'POST' : 'GET')).toUpperCase()
@@ -754,6 +762,7 @@ const cli = Cli.create('mppx', {
       }
 
       if (c.options.verbose >= 2) printRequestHeaders(url, init, info)
+      const supplied = new Headers(init.headers)
       const challengeRequest = await fetchChallengeRequest(
         targetFetch,
         url,
@@ -787,7 +796,12 @@ const cli = Cli.create('mppx', {
       }
 
       // A caller-supplied payment may already have settled before the first 402.
-      if (hasPaymentCredential(new Headers(challengeRequest.init.headers))) {
+      // A redirect may have stripped the credential after the first hop received it.
+      if (
+        hasPaymentCredential(supplied) ||
+        supplied.has(x402_Types.paymentSignatureHeader) ||
+        supplied.has(x402_Types.legacyPaymentSignatureHeader)
+      ) {
         void challengeResponse.body?.cancel().catch(() => {})
         return c.error({
           code: 'PAYMENT_REJECTED',
