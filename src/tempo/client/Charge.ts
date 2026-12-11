@@ -879,8 +879,11 @@ type PendingZoneWithdrawal = {
   origin: string | undefined
   /** Resource (origin, path and query) that issued the challenge, when known. */
   resource?: string | undefined
-  /** Route its challenge names (`_mppx_scope`), read once from its challenge. */
-  route: string | null | undefined
+  /**
+   * Metadata its challenge is bound to (its route, `_mppx_scope`, and data such as an order ID),
+   * read once from its challenge.
+   */
+  meta: string | null | undefined
   /**
    * Whether its credential was returned after its challenge expired. Only a retry of that
    * challenge may get the credential again; until its redemption window ends, a challenge with
@@ -953,7 +956,7 @@ function createZoneCredential(options: ZoneCredentialOptions) {
     constraints: spend,
     origin,
     resource,
-    route: zoneRoute(challenge),
+    meta: zoneMeta(challenge),
     search: { since: Date.now() },
     state,
     terms: zoneTermsKey(challenge, zoneId),
@@ -1027,11 +1030,11 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
 /**
  * Throws when a sent withdrawal for other terms may already pay this challenge, and returns one
  * whose outcome must be looked up first. A retry whose challenge changed its terms (amount,
- * splits, metadata) is still the same payment to the same recipient, so it never withdraws while
+ * splits) is still the same payment to the same recipient, so it never withdraws while
  * an earlier withdrawal to that recipient may have paid.
  *
  * Only a withdrawal to the same recipient on the same chain, issued by the same verified origin
- * and server (realm) for the same route (`_mppx_scope`), and for the same request URL (path and
+ * and server (realm) for the same route (`_mppx_scope`) and metadata, and for the same request URL (path and
  * query), request body (`digest`) and order (`externalId`) when both are known, counts: any
  * other is another payment. Without a verified origin on both, as for MCP, a server can't be
  * told from another naming its realm, so nothing is held back. So is one a call still waits on, a concurrent payment, and one never sent moved nothing.
@@ -1050,7 +1053,7 @@ function findOtherTermsZoneWithdrawal(
   const request = challenge.request as Partial<ChargeRequest>
   if (typeof request.recipient !== 'string' || !isPositiveAmount(request.amount)) return undefined
   const recipient = request.recipient.toLowerCase()
-  const route = zoneRoute(challenge)
+  const meta = zoneMeta(challenge)
   for (const entry of pending.values()) {
     // One never sent moved nothing, and one from another origin is another payment.
     if (!entry.state.sent || entry.origin !== origin) continue
@@ -1059,10 +1062,10 @@ function findOtherTermsZoneWithdrawal(
     const earlierRecipient = (earlier.request as Partial<ChargeRequest>).recipient
     if (typeof earlierRecipient !== 'string' || earlierRecipient.toLowerCase() !== recipient)
       continue
-    // Another server or route is another payment. A withdrawal settles on one chain only, so a
-    // challenge on another chain is another payment.
+    // Another server, route or order the server names in its metadata is another payment. A
+    // withdrawal settles on one chain only, so a challenge on another chain is another payment.
     if (entry.chainId !== options.chainId) continue
-    if (earlier.realm !== challenge.realm || entry.route !== route) continue
+    if (earlier.realm !== challenge.realm || entry.meta !== meta) continue
     // A request body bound to each challenge (its digest) that differs is another purchase.
     if (
       earlier.digest !== undefined &&
@@ -1246,14 +1249,19 @@ async function recoverZoneWithdrawal(
   return zoneWithdrawalFromReceipt(receipt, state.request, 0n)
 }
 
-/** Route a challenge is bound to (its `_mppx_scope` metadata), or `null` when unreadable. */
-function zoneRoute(challenge: ZoneCredentialOptions['challenge']) {
+/**
+ * Metadata a challenge is bound to, without what each issuance adds (such as its nonce): its route
+ * (`_mppx_scope`) and any data the server names, such as an order ID. `null` when unreadable.
+ */
+function zoneMeta(challenge: ZoneCredentialOptions['challenge']) {
   try {
-    const meta =
+    const meta = ChallengeMeta.routeMeta(
       challenge.opaque !== undefined
         ? (PaymentRequest.deserialize(challenge.opaque) as Record<string, string>)
-        : challenge.meta
-    return meta?._mppx_scope
+        : challenge.meta,
+    )
+    if (!meta) return undefined
+    return JSON.stringify(Object.entries(meta).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   } catch {
     return null
   }

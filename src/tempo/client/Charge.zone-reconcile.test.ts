@@ -541,6 +541,30 @@ describe('tempo.charge client: other terms while an earlier withdrawal is unreso
   })
 })
 
+describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, for another order in its metadata', () => {
+  test('fail closed for the same metadata, and pay for other metadata', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    await expect(
+      method.createCredential(parameters(await challenge({ meta: { order: 'a' } }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await expect(
+      method.createCredential(parameters(await challenge({ amount: '2', meta: { order: 'a' } }))),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await method
+      .createCredential(parameters(await challenge({ amount: '2', meta: { order: 'b' } })))
+      .catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
 describe('tempo.charge client: other terms while an earlier withdrawal of a challenge that never expires is unresolved', () => {
   test('fail closed for the redemption grace, then pay, while its own challenge keeps its withdrawal', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
