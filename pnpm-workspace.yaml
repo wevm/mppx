@@ -31,7 +31,7 @@ overrides:
   postcss@<=8.5.22: '8.5.23'
   nanoid@<3.3.18: '3.3.18'
   '@modelcontextprotocol/sdk@>=1.10.0 <1.32.0': '1.32.0'
-  '@modelcontextprotocol/server': '2.0.0-alpha.2'
+  '@modelcontextprotocol/server': '2.5.0'
   qs@>=6.7.0 <6.16.1: '6.16.1'
   ip-address@<10.7.4: '10.7.4'
   readdir-glob@<3.0.0: '3.0.0'
