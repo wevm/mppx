@@ -21,6 +21,7 @@ import {
   prepareSponsoredTransaction,
   signFeePayerSimulation,
   simulationTransaction,
+  sponsoredPreflightGas,
   sponsoredSimulationGas,
   sponsoredSimulationGasBuffer,
   sponsoredSimulationTransaction,
@@ -1611,6 +1612,19 @@ describe('preflightSponsorship gas bounds', () => {
     expect(sponsoredSimulationGas(signed(50_000n, 1_000n) as any)).toBe(
       50_000n + sponsoredSimulationGasBuffer,
     )
+  })
+
+  test('budgets fee-token selection for the clamped preflight gas', () => {
+    const tx = { chainId: 4217, gas: 50_000n, maxFeePerGas: 1_000n }
+    // Selection uses the same clamped gas as the preflight, not the full buffer.
+    expect(sponsoredPreflightGas(tx, { maxTotalFee: 52_000_000n })).toBe(52_000n)
+    expect(sponsoredPreflightGas(tx, { maxGas: 50_000n })).toBe(50_000n)
+    expect(sponsoredPreflightGas(tx)).toBe(50_000n + sponsoredSimulationGasBuffer)
+    // Over-cap and gasless transactions are left for the preflight to reject.
+    expect(sponsoredPreflightGas(tx, { maxGas: 40_000n })).toBe(
+      50_000n + sponsoredSimulationGasBuffer,
+    )
+    expect(sponsoredPreflightGas({ ...tx, gas: undefined })).toBeUndefined()
   })
 
   test('never signs a copy for a transaction already over the policy caps', () => {

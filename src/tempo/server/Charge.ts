@@ -1005,10 +1005,14 @@ export function charge<const parameters extends charge.Parameters>(
                         // gas budget, including the gas the sponsored preflight adds, so a dust
                         // balance of an earlier token is not chosen.
                         minBalance: feeBudget({
-                          gas:
-                            transaction.gas === undefined
-                              ? undefined
-                              : transaction.gas + FeePayer.sponsoredSimulationGasBuffer,
+                          gas: FeePayer.sponsoredPreflightGas(
+                            {
+                              chainId: chainId ?? client.chain!.id,
+                              gas: transaction.gas,
+                              maxFeePerGas: transaction.maxFeePerGas,
+                            },
+                            transactionFeePayerPolicy,
+                          ),
                           maxFeePerGas: transaction.maxFeePerGas,
                         }),
                         prioritizeCandidates: true,
