@@ -8,7 +8,7 @@ import {
   parseEventLogs,
   type TransactionReceipt,
 } from 'viem'
-import { getBlockNumber, getLogs, readContract } from 'viem/actions'
+import { getBlock, getBlockNumber, getLogs, readContract } from 'viem/actions'
 import { Abis, Addresses } from 'viem/tempo'
 
 import * as TempoAddress from './address.js'
@@ -25,6 +25,15 @@ export const redemptionGraceMs = 5 * 60_000
 
 /** Number of Tempo blocks searched back for a settled Zone withdrawal. */
 const lookbackBlocks = 7_200n
+
+/**
+ * How long after a withdrawal was requested a first search for its settlement still only looks
+ * back {@link lookbackBlocks}. A later first search reads back to a block from before it.
+ */
+const lookbackMs = 10 * 60_000
+
+/** Allowance for a Tempo block's timestamp running ahead of the payer's clock. */
+const clockSkewMs = 5 * 60_000
 
 /**
  * Most sender tags derived for one withdrawal: the withdrawals its Zone block may hold.
@@ -253,6 +262,11 @@ export type SettledWithdrawal = {
 export type SettlementSearch = {
   /** First block not searched yet. Set by the first search. */
   fromBlock?: bigint | undefined
+  /**
+   * When the withdrawal was requested (ms since epoch). A first search made long after that
+   * reads back to a block from before it, rather than only a lookback window.
+   */
+  since?: number | undefined
 }
 
 /**
@@ -275,8 +289,11 @@ export async function waitForSettledWithdrawal(
     throw new Error('Zone settlement timeout must be a finite, non-negative number.')
   if (senderTags.length === 0) throw new Error('Zone settlement needs at least one sender tag.')
   let latest = await getBlockNumber(client, { cacheTime: 0 })
-  // Scan the lookback window once, then only blocks added since the previous poll.
-  search.fromBlock ??= latest > lookbackBlocks ? latest - lookbackBlocks : 0n
+  // Scan back to where the withdrawal could first settle once, then only blocks added since.
+  if (search.fromBlock === undefined) {
+    const start = await searchStart(client, latest, search.since)
+    search.fromBlock ??= start
+  }
   let fromBlock = search.fromBlock
   const deadline = Date.now() + timeoutMs
   while (true) {
@@ -311,6 +328,24 @@ export async function waitForSettledWithdrawal(
     await new Promise((resolve) => setTimeout(resolve, pollingIntervalMs))
     latest = await getBlockNumber(client, { cacheTime: 0 })
   }
+}
+
+/**
+ * Block a first search for a withdrawal's settlement starts from: a lookback window before
+ * `latest`, or, when the withdrawal was requested longer ago than that window may cover, the
+ * first lookback step back whose block is older than the request.
+ */
+async function searchStart(client: Client, latest: bigint, since: number | undefined) {
+  const back = (block: bigint) => (block > lookbackBlocks ? block - lookbackBlocks : 0n)
+  let start = back(latest)
+  if (since === undefined || Date.now() - since < lookbackMs) return start
+  const before = BigInt(Math.floor((since - clockSkewMs) / 1000))
+  while (start > 0n) {
+    const { timestamp } = await getBlock(client, { blockNumber: start })
+    if (timestamp <= before) break
+    start = back(start)
+  }
+  return start
 }
 
 /**

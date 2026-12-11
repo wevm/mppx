@@ -938,7 +938,7 @@ function createZoneCredential(options: ZoneCredentialOptions) {
     challenge,
     constraints: spend,
     origin,
-    search: {},
+    search: { since: Date.now() },
     state,
     terms: zoneTermsKey(challenge, zoneId),
     waiters: 0,
@@ -1114,11 +1114,13 @@ async function reconcileZoneWithdrawal(
   try {
     settled = await lookup
   } catch (cause) {
+    // The lookup's error names the withdrawal's sender tags, so only its own origin sees it.
+    const trusted = origin !== undefined && origin === entry.origin
     throw FundsMoved.markNotMoved(
       new Errors.ZoneSettlementPendingError({
-        cause,
+        cause: trusted ? cause : undefined,
         challengeId: entry.challenge.id,
-        senderTags: origin !== undefined && origin === entry.origin ? entry.senderTags : undefined,
+        senderTags: trusted ? entry.senderTags : undefined,
         zoneId,
       }),
     )

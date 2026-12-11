@@ -54,7 +54,8 @@ vi.mock('../internal/zone.js', async (importOriginal) => ({
       }: { search: object; senderTags: string[]; timeoutMs: number },
     ) => {
       mocks.searches.push({ search, timeoutMs })
-      if (mocks.outcome === 'none') throw new Error('did not settle')
+      if (mocks.outcome === 'none')
+        throw new Error(`Zone withdrawal ${senderTags.join(' or ')} did not settle`)
       return { bounced: mocks.outcome === 'bounced', hash: senderTags[0], senderTag: senderTags[0] }
     },
   ),
@@ -164,6 +165,29 @@ describe.each([
       expect((error as Errors.ZoneSettlementPendingError).settled).toBe(true)
       expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
       expect((error as Errors.ZoneSettlementPendingError).senderTags).toEqual([])
+      expect(mocks.sent).toHaveLength(1)
+    })
+
+    test('names no sender tag to an unknown origin while the earlier withdrawal is unsettled', async () => {
+      const { first, method, window } = await unsettled()
+      vi.setSystemTime(window + 1)
+      const error = await method
+        .createCredential(parameters(await challenge(request), ''))
+        .then(() => new Error('paid'))
+        .catch((error: Error) => error)
+      expect(error).toBeInstanceOf(Errors.ZoneSettlementPendingError)
+      expect((error as Errors.ZoneSettlementPendingError).settled).toBe(false)
+      expect((error as Errors.ZoneSettlementPendingError).challengeId).toBe(first.id)
+      expect((error as Errors.ZoneSettlementPendingError).senderTags).toEqual([])
+      expect(error.cause).toBeUndefined()
+      expect(error.message).not.toContain(mocks.sent[0])
+
+      // Its own origin sees why.
+      const own = await method
+        .createCredential(parameters(await challenge(request)))
+        .then(() => new Error('paid'))
+        .catch((error: Error) => error)
+      expect(String((own.cause as Error).message)).toContain(mocks.sent[0])
       expect(mocks.sent).toHaveLength(1)
     })
 

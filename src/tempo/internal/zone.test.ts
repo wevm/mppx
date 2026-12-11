@@ -108,11 +108,41 @@ describe('Zone', () => {
       latest: () => bigint
       ranges: [bigint, bigint][]
       settledIn?: bigint
+      /** Timestamp (seconds) of a block; blocks read are recorded in `blocks`. */
+      timestamp?: (block: bigint) => bigint
+      blocks?: bigint[]
     }) {
       return createClient({
         transport: custom({
           async request({ method, params }) {
             if (method === 'eth_blockNumber') return numberToHex(parameters.latest())
+            if (method === 'eth_getBlockByNumber' && parameters.timestamp) {
+              const number = BigInt((params as [string])[0])
+              parameters.blocks?.push(number)
+              return {
+                baseFeePerGas: '0x0',
+                difficulty: '0x0',
+                extraData: '0x',
+                gasLimit: '0x0',
+                gasUsed: '0x0',
+                hash: `0x${'33'.repeat(32)}`,
+                logsBloom: `0x${'00'.repeat(256)}`,
+                miner: to,
+                mixHash: `0x${'00'.repeat(32)}`,
+                nonce: '0x0',
+                number: numberToHex(number),
+                parentHash: `0x${'00'.repeat(32)}`,
+                receiptsRoot: `0x${'00'.repeat(32)}`,
+                sha3Uncles: `0x${'00'.repeat(32)}`,
+                size: '0x0',
+                stateRoot: `0x${'00'.repeat(32)}`,
+                timestamp: numberToHex(parameters.timestamp(number)),
+                totalDifficulty: '0x0',
+                transactions: [],
+                transactionsRoot: `0x${'00'.repeat(32)}`,
+                uncles: [],
+              }
+            }
             if (method !== 'eth_getLogs') throw new Error(`unexpected ${method}`)
             const [filter] = params as [{ fromBlock: string; toBlock: string }]
             const range: [bigint, bigint] = [BigInt(filter.fromBlock), BigInt(filter.toBlock)]
@@ -188,6 +218,50 @@ describe('Zone', () => {
         [24_403n, 25_000n],
       ])
       expect(search.fromBlock).toBe(25_001n)
+    })
+
+    test('a first search made long after the withdrawal reads back to a block from before it', async () => {
+      // One block a second, the latest at now. The withdrawal was requested 5 hours ago.
+      const now = 1_800_000_000n
+      const latest = 100_000n
+      const since = Number(now - 5n * 3_600n) * 1000
+      const blocks: bigint[] = []
+      const ranges: [bigint, bigint][] = []
+      const search: Zone.SettlementSearch = { since }
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Number(now) * 1000)
+      try {
+        // It settled 4 hours ago, well before the latest lookback window.
+        const settled = await Zone.waitForSettledWithdrawal(
+          tempoWith({
+            blocks,
+            latest: () => latest,
+            ranges,
+            settledIn: latest - 4n * 3_600n,
+            timestamp: (block) => now - (latest - block),
+          }),
+          { portal, search, senderTags: [senderTag], timeoutMs: 0 },
+        )
+        expect(settled.senderTag).toBe(senderTag)
+        // Stepped back a lookback window at a time to a block older than the request.
+        expect(blocks).toEqual([92_800n, 85_600n, 78_400n])
+        expect(ranges[0]).toEqual([78_400n, 85_600n])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    test('a first search soon after the withdrawal looks back one window, reading no blocks', async () => {
+      const blocks: bigint[] = []
+      const ranges: [bigint, bigint][] = []
+      await expect(
+        Zone.waitForSettledWithdrawal(
+          tempoWith({ blocks, latest: () => 10_000n, ranges, timestamp: () => 0n }),
+          { portal, search: { since: Date.now() }, senderTags: [senderTag], timeoutMs: 0 },
+        ),
+      ).rejects.toThrow('did not settle')
+      expect(blocks).toEqual([])
+      expect(ranges).toEqual([[2_800n, 10_000n]])
     })
 
     test('finds a settlement from before the lookback window of a search resumed later', async () => {
