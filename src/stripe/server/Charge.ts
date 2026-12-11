@@ -406,6 +406,15 @@ async function createWithClient(parameters: {
     const replayed = result.lastResponse?.headers?.['idempotent-replayed'] === 'true'
     return { id: result.id, status: result.status, replayed }
   } catch (error) {
+    // The first request may still complete. A different Challenge would use a different key.
+    if (
+      error &&
+      typeof error === 'object' &&
+      (('statusCode' in error && error.statusCode === 409) ||
+        ('code' in error && error.code === 'idempotency_key_in_use') ||
+        ('type' in error && error.type === 'StripeIdempotencyError'))
+    )
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
     const detail = error instanceof Error ? error.message : String(error)
     throw new VerificationFailedError({
       reason: `Stripe PaymentIntent failed: ${detail}`,
@@ -464,15 +473,25 @@ async function createWithSecretKey(parameters: {
   })
 
   if (!response.ok) {
+    if (response.status === 409 || response.headers.get('idempotent-replayed') === 'true') {
+      // Release the connection without waiting for an unused error body.
+      void response.body?.cancel().catch(() => {})
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
+    }
     const body = await response.text().catch(() => '')
-    const detail = (() => {
+    const error = (() => {
       try {
-        const parsed = JSON.parse(body) as { error?: { message?: string } }
-        return parsed.error?.message ?? body
+        const parsed = JSON.parse(body) as {
+          error?: { code?: string; type?: string; message?: string }
+        }
+        return parsed?.error
       } catch {
-        return body
+        return undefined
       }
     })()
+    if (error?.type === 'idempotency_error' || error?.code === 'idempotency_key_in_use')
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
+    const detail = error?.message ?? body
     throw new VerificationFailedError({
       reason: `Stripe PaymentIntent failed: ${detail}`,
     })

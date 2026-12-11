@@ -10,7 +10,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { tempo as tempoMainnet } from 'viem/tempo/chains'
 
 import * as Challenge from '../Challenge.js'
-import { normalizeHeaders } from '../client/internal/Fetch.js'
+import {
+  bufferErrorBody,
+  hasPaymentCredential,
+  isInvalidChallengeResponse,
+  normalizeHeaders,
+} from '../client/internal/Fetch.js'
 import * as MethodResponse from '../client/internal/MethodResponse.js'
 import * as ProofRealm from '../client/internal/ProofRealm.js'
 import { mpp as mppProtocol } from '../client/internal/protocols/Mpp.js'
@@ -473,7 +478,15 @@ async function fetchChallengeRequest(
     const currentUrl = new URL(logicalUrl)
     const headers = normalizeHeaders(requestInit.headers)
     if (nextUrl.origin !== currentUrl.origin)
-      for (const name of ['authorization', 'cookie', 'host', 'proxy-authorization'])
+      for (const name of [
+        'authorization',
+        'cookie',
+        'host',
+        'proxy-authorization',
+        Constants.Headers.paymentAuthorization.toLowerCase(),
+        x402_Types.paymentSignatureHeader.toLowerCase(),
+        x402_Types.legacyPaymentSignatureHeader.toLowerCase(),
+      ])
         for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete headers[key]
 
     const method = (requestInit.method ?? (requestInit.body ? 'POST' : 'GET')).toUpperCase()
@@ -749,6 +762,7 @@ const cli = Cli.create('mppx', {
       }
 
       if (c.options.verbose >= 2) printRequestHeaders(url, init, info)
+      const supplied = new Headers(init.headers)
       const challengeRequest = await fetchChallengeRequest(
         targetFetch,
         url,
@@ -779,6 +793,21 @@ const cli = Cli.create('mppx', {
         printResponseHeaders(challengeResponse, headerOpts)
         await writeResponseBody(challengeResponse)
         return
+      }
+
+      // A caller-supplied payment may already have settled before the first 402.
+      // A redirect may have stripped the credential after the first hop received it.
+      if (
+        hasPaymentCredential(supplied) ||
+        supplied.has(x402_Types.paymentSignatureHeader) ||
+        supplied.has(x402_Types.legacyPaymentSignatureHeader)
+      ) {
+        void challengeResponse.body?.cancel().catch(() => {})
+        return c.error({
+          code: 'PAYMENT_REJECTED',
+          message: 'Payment rejected after a supplied credential. Not paying again.',
+          exitCode: 75,
+        })
       }
 
       // The credential last sent and the challenge it answers: that challenge offered again gets the
@@ -846,6 +875,18 @@ const cli = Cli.create('mppx', {
         }
 
         const { challenge, plugin, method: configMethod } = selected
+        // A paid HEAD has no problem body to distinguish a replay rejection
+        // from a new offer. Only resend an existing credential, never sign again.
+        if (
+          round > 0 &&
+          challengeRequest.init.method?.toUpperCase() === 'HEAD' &&
+          (lastSent?.key !== answeredChallengeKey(challenge) ||
+            (configMethod && isTempoSessionChallenge(challenge)))
+        ) {
+          if (c.options.fail)
+            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+        }
         const isX402Challenge = x402_ChallengeBrand.is(challenge)
         const credentialTarget = isX402Challenge
           ? resolveX402CredentialTarget(
@@ -1132,6 +1173,22 @@ const cli = Cli.create('mppx', {
                 credential,
               )
             : undefined
+        // An invalid Challenge can mean a previously settled credential was replayed.
+        let rejected = false
+        if (
+          credentialResponse.status === 402 &&
+          !broadcast &&
+          !ProofRealm.isProof(challenge) &&
+          credentialResponse.headers
+            .get('content-type')
+            ?.toLowerCase()
+            .includes('application/problem+json')
+        ) {
+          credentialResponse = await bufferErrorBody(credentialResponse)
+          rejected =
+            credentialResponse.headers.has('Mppx-Body-Truncated') ||
+            (await isInvalidChallengeResponse(credentialResponse, undefined))
+        }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered
         // gets the same credential again. For example, a zero-amount proof for a wallet without credit
@@ -1142,6 +1199,7 @@ const cli = Cli.create('mppx', {
         if (
           credentialResponse.status === 402 &&
           !broadcast &&
+          !rejected &&
           !(configMethod && isTempoSessionChallenge(challenge)) &&
           round + 1 < maxPaymentRounds &&
           isSameOrigin(credentialResponse.url, challengeRequest.response.url)

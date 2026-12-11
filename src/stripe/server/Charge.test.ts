@@ -777,6 +777,59 @@ describe('stripe.charge with client', () => {
     expect(body.detail).toContain('requires action')
   })
 
+  test.each([
+    ['client', 409, { code: 'idempotency_key_in_use' }],
+    ['client', 400, { type: 'StripeIdempotencyError' }],
+    ['fetch', 409, { code: 'idempotency_key_in_use' }],
+    ['fetch', 500, {}],
+    ['fetch', 400, { type: 'idempotency_error' }],
+    ['fetch', 400, { code: 'idempotency_key_in_use' }],
+  ] as const)(
+    'returns invalid-challenge for a Stripe idempotency conflict via %s (%i, %j)',
+    async (mode, status, error) => {
+      const { client, create } = createMockStripeClient()
+      const cancel = vi.fn()
+      if (mode === 'client') create.mockRejectedValueOnce({ statusCode: status, ...error })
+      else if (status === 409 || status === 500) {
+        const response = new Response(new ReadableStream({ cancel }), {
+          status,
+          headers: status === 500 ? { 'idempotent-replayed': 'true' } : {},
+        })
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response)
+      } else
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ error }, { status }))
+      const server = Mppx.create({
+        methods: [
+          stripe.charge({
+            networkId: 'internal',
+            paymentMethodTypes: ['card'],
+            ...(mode === 'client' ? { client } : { secretKey }),
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const handle = server.charge({ amount: '1', currency: 'usd', decimals: 2 })
+      const first = await handle(new Request('https://example.com'))
+      if (first.status !== 402) throw new Error()
+      const credential = Credential.from({
+        challenge: Challenge.fromResponse(first.challenge),
+        payload: { spt: 'spt_test_token' },
+      })
+      const result = await handle(
+        new Request('https://example.com', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+      if (mode === 'fetch' && status !== 400) expect(cancel).toHaveBeenCalledOnce()
+      expect(result.status).toBe(402)
+      if (result.status !== 402) throw new Error()
+      expect(await result.challenge.json()).toMatchObject({
+        type: 'https://paymentauth.org/problems/invalid-challenge',
+      })
+    },
+  )
+
   test('behavior: rejects replayed credential', async () => {
     const { client } = createMockStripeClient()
 

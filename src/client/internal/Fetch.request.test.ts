@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm'
+
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as Challenge from '../../Challenge.js'
@@ -42,6 +44,165 @@ function setup(challengeUrls: readonly string[], finalResponse = new Response('O
 }
 
 describe('Fetch.from: Request payment retries', () => {
+  test('retries a Request upload without AbortSignal.any', async () => {
+    const { fetch, bodies } = setup([url])
+    const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+    Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined })
+    try {
+      const response = await fetch(new Request(url, { method: 'POST', body }))
+      expect(response.status).toBe(200)
+      expect(bodies).toEqual([body, body])
+    } finally {
+      if (original) Object.defineProperty(AbortSignal, 'any', original)
+      else Reflect.deleteProperty(AbortSignal, 'any')
+    }
+  })
+
+  test('retries a native Blob created before a constructor change', async () => {
+    const { fetch, bodies, createCredential } = setup([url])
+    const upload = new Blob([body])
+    const original = globalThis.Blob
+    try {
+      globalThis.Blob = class extends original {}
+      expect(upload).not.toBeInstanceOf(Blob)
+      expect((await fetch(url, { method: 'POST', body: upload })).status).toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(bodies).toEqual([body, body])
+    } finally {
+      globalThis.Blob = original
+    }
+  })
+
+  test('retries a cross-realm ArrayBuffer with the original bytes', async () => {
+    const { fetch, bodies, createCredential } = setup([url])
+    const buffer = runInNewContext('new Uint8Array([97, 98]).buffer') as ArrayBuffer
+    expect(buffer).not.toBeInstanceOf(ArrayBuffer)
+    const response = fetch(url, { method: 'POST', body: buffer })
+    new Uint8Array(buffer).fill(0)
+    expect((await response).status).toBe(200)
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(bodies).toEqual(['ab', 'ab'])
+  })
+
+  test('keeps the original single-use decision if init changes during upload', async () => {
+    const { createCredential, fetch, requests } = setup([url])
+    const init = {
+      method: 'POST',
+      duplex: 'half',
+      body: new Blob(['upload']).stream(),
+    } as RequestInit
+    const response = fetch(url, init)
+    init.body = null
+    expect((await response).status).toBe(402)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(requests).toHaveLength(1)
+  })
+
+  test('refuses an oversized MCP Request before sending under spending options', async () => {
+    const send = vi.fn(async () => new Response())
+    const fetch = Fetch.from({
+      methods: [{ name: 'test', intent: 'charge', createCredential: async () => 'credential' }],
+      authorize: async () => {
+        throw new Error('unexpected payment')
+      },
+      fetch: send as typeof globalThis.fetch,
+    })
+    const request = new Request(url, {
+      headers: { 'Mcp-Method': 'tools/call' },
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        params: { data: 'x'.repeat(1024 * 1024) },
+      }),
+    })
+    await expect(fetch(request)).rejects.toThrow('Cannot check this MCP request')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  test('checks elapsed time even when empty chunks starve timers', async () => {
+    const { fetch, createCredential } = setup([url])
+    const stream = new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < 10; i++) controller.enqueue(new Uint8Array(0))
+        controller.enqueue(Uint8Array.of(1))
+        controller.close()
+      },
+    })
+    const request = new Request(url, {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+    } as RequestInit)
+    let elapsed = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (elapsed += 500))
+    try {
+      expect((await fetch(request)).status).toBe(402)
+      expect(createCredential).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  test('coalesces tiny upload chunks without changing the paid retry', async () => {
+    const { fetch, bodies } = setup([url])
+    const data = 'a'.repeat(4097)
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const byte of new TextEncoder().encode(data)) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    const request = new Request(url, {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+    } as RequestInit)
+    expect((await fetch(request)).status).toBe(200)
+    expect(bodies).toEqual([data, data])
+  })
+
+  test.each(['request', 'blob', 'bytes'])('leaves an oversized %s upload unpaid', async (kind) => {
+    const { fetch, createCredential, requests } = setup([url])
+    const bytes = new Uint8Array(1024 * 1024 + 1)
+    const init = { method: 'POST', body: kind === 'blob' ? new Blob([bytes]) : bytes }
+    const response =
+      kind === 'request' ? await fetch(new Request(url, init)) : await fetch(url, init)
+    expect(response.status).toBe(402)
+    expect(requests).toHaveLength(1)
+    expect(createCredential).not.toHaveBeenCalled()
+  })
+
+  test.each(['request', 'bytes', 'blob', 'mutable'])(
+    'checks attached MCP credentials before retrying %s bodies',
+    async (kind) => {
+      const { createCredential, fetch, requests } = setup([url])
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'tools/call',
+          params: { _meta: { 'org.paymentauth/credential': { malformed: true } } },
+        }),
+      )
+      const headers =
+        kind === 'mutable'
+          ? { accept: 'application/json, text/event-stream' }
+          : { accept: 'application/json' }
+      const response =
+        kind === 'request'
+          ? fetch(new Request(url, { headers, method: 'POST', body: bytes }), { body: null })
+          : fetch(url, {
+              headers,
+              method: 'POST',
+              body: kind === 'blob' ? new Blob([bytes]) : bytes,
+            })
+      if (kind === 'mutable') bytes.fill(32)
+      expect((await response).status).toBe(402)
+      expect(requests).toHaveLength(1)
+      expect(createCredential).not.toHaveBeenCalled()
+    },
+  )
+
   test.each([
     { method: 'POST', responseUrl: url },
     { method: 'PUT', responseUrl: url },
@@ -137,19 +298,23 @@ describe('Fetch.from: Request payment retries', () => {
     expect(sent).toEqual([bytes, bytes])
   })
 
-  test('sends a FormData body with the same bytes and boundary on the paid retry', async () => {
-    const { bodies, fetch, requests } = setup([url])
-    const form = new FormData()
-    form.set('prompt', 'a cat')
-    const response = await fetch(url, { body: form, method: 'POST' })
-    expect(response.status).toBe(200)
-    expect(bodies).toHaveLength(2)
-    expect(bodies[1]).toBe(bodies[0])
-    expect(bodies[0]).toContain('a cat')
-    const contentType = requests[0]!.headers.get('content-type')
-    expect(contentType).toMatch(/^multipart\/form-data; boundary=/)
-    expect(requests[1]!.headers.get('content-type')).toBe(contentType)
-  })
+  test.each([0, 1024 * 1024])(
+    'sends identical multipart bytes and boundary on retry (%i extra bytes)',
+    async (size) => {
+      const { bodies, fetch, requests } = setup([url])
+      const form = new FormData()
+      form.set('prompt', 'a cat')
+      if (size) form.set('file', new Blob([new Uint8Array(size)]), 'data.bin')
+      const response = await fetch(url, { body: form, method: 'POST' })
+      expect(response.status).toBe(200)
+      expect(bodies).toHaveLength(2)
+      expect(bodies[1]).toBe(bodies[0])
+      expect(bodies[0]).toContain('a cat')
+      const contentType = requests[0]!.headers.get('content-type')
+      expect(contentType).toMatch(/^multipart\/form-data; boundary=/)
+      expect(requests[1]!.headers.get('content-type')).toBe(contentType)
+    },
+  )
 
   test('applies explicit init overrides to the retried Request', async () => {
     const { bodies, fetch, requests } = setup([`${url}/final`])

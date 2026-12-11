@@ -2028,7 +2028,12 @@ export default defineConfig({ methods: [alpha] })
     respond: (
       credential: Credential.Credential | undefined,
       index: number,
-    ) => { challenges?: Challenge.Challenge[]; paid?: string; truncated?: boolean },
+    ) => {
+      challenges?: Challenge.Challenge[]
+      paid?: string
+      truncated?: boolean
+      invalid?: boolean
+    },
   ) {
     const requests: RecordedRequest[] = []
     const httpServer = await Http.createServer(async (req, res) => {
@@ -2064,7 +2069,9 @@ export default defineConfig({ methods: [alpha] })
       }
       res.end(
         JSON.stringify({
-          type: 'https://paymentauth.org/problems/credit_insufficient',
+          type: answer.invalid
+            ? 'https://paymentauth.org/problems/invalid-challenge'
+            : 'https://paymentauth.org/problems/credit_insufficient',
           title: 'Credit insufficient',
           status: 402,
         }),
@@ -2158,6 +2165,79 @@ export default defineConfig({ methods: [alpha] })
         expect(charge!.challenge.id).not.toBe(proof!.challenge.id)
       } finally {
         httpServer.close()
+      }
+    },
+  )
+
+  test.each(['Authorization', 'Payment-Authorization', 'PAYMENT-SIGNATURE', 'X-PAYMENT', 'retry'])(
+    'stops after a rejected credential: %s',
+    async (header) => {
+      const config = writeAlphaConfig()
+      const first = alphaChallenge()
+      const second = alphaChallenge({ amount: '1234' })
+      const attached = Credential.serialize({
+        challenge: alphaChallenge({ method: 'tempo' }),
+        payload: { type: 'hash', hash: '0x' + 'ab'.repeat(32) },
+      })
+      const { httpServer, requests } = await roundsServer((_, index) =>
+        header === 'retry' && index === 0
+          ? { challenges: [first] }
+          : { challenges: [second], invalid: header === 'retry' },
+      )
+      try {
+        const { exitCode, output } = await serve([
+          httpServer.url,
+          '--config',
+          config.configPath,
+          ...(header === 'retry' ? [] : ['-H', header + ': ' + attached]),
+        ])
+        expect(exitCode, output).toBe(75)
+        expect(requests).toHaveLength(header === 'retry' ? 2 : 1)
+      } finally {
+        httpServer.close()
+        config.cleanup()
+      }
+    },
+  )
+
+  test.each(['Authorization', 'Payment-Authorization', 'PAYMENT-SIGNATURE', 'X-PAYMENT'])(
+    'remembers a supplied %s across a redirect round trip without forwarding it',
+    async (header) => {
+      const config = writeAlphaConfig()
+      const attached = Credential.serialize({
+        challenge: alphaChallenge(),
+        payload: { token: 'sent' },
+      })
+      const seen: unknown[] = []
+      let returnUrl = ''
+      const relay = await Http.createServer((req, res) => {
+        seen.push(req.headers[header.toLowerCase()])
+        res.writeHead(302, { Location: returnUrl })
+        res.end()
+      })
+      const origin = await Http.createServer((req, res) => {
+        seen.push(req.headers[header.toLowerCase()])
+        if (req.url === '/back')
+          res.writeHead(402, { 'WWW-Authenticate': Challenge.serialize(alphaChallenge()) })
+        else res.writeHead(302, { Location: relay.url })
+        res.end()
+      })
+      returnUrl = new URL('/back', origin.url).href
+      try {
+        const { exitCode, output } = await serve([
+          origin.url,
+          '--config',
+          config.configPath,
+          '--location',
+          '-H',
+          header + ': ' + attached,
+        ])
+        expect(exitCode, output).toBe(75)
+        expect(seen).toEqual([attached, undefined, undefined])
+      } finally {
+        origin.close()
+        relay.close()
+        config.cleanup()
       }
     },
   )
@@ -2259,6 +2339,34 @@ export default defineConfig({ methods: [push] })
       } finally {
         httpServer.close()
         fs.rmSync(configDir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  test.each([false, true])(
+    'paid HEAD only resends its original credential (same offer: %s)',
+    async (same) => {
+      const config = writeAlphaConfig()
+      const first = alphaChallenge()
+      const next = same ? first : alphaChallenge({ amount: '1234' })
+      const { httpServer, requests } = await roundsServer((_, index) =>
+        index === 0 ? { challenges: [first] } : { challenges: [next], invalid: true },
+      )
+      try {
+        const { exitCode, output } = await serve([
+          httpServer.url,
+          '--config',
+          config.configPath,
+          '-X',
+          'HEAD',
+        ])
+        expect(exitCode, output).toBe(75)
+        expect(requests.every((request) => request.method === 'HEAD')).toBe(true)
+        expect(credentialIds(requests)).toEqual(same ? [first.id, first.id, first.id] : [first.id])
+        expect(new Set(requests.slice(1).map((request) => request.authorization)).size).toBe(1)
+      } finally {
+        httpServer.close()
+        config.cleanup()
       }
     },
   )
