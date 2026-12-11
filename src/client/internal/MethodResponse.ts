@@ -332,8 +332,8 @@ export function getOrigin(parameters: object): string | undefined {
 }
 
 /**
- * Associates the resource a credential pays for (the request URL's origin and path, without its
- * query or fragment) with credential creation.
+ * Associates the resource a credential pays for (the request URL without its fragment) with
+ * credential creation.
  */
 export function attachResource(parameters: object, resource: string): void {
   resources.set(parameters, resource)
@@ -344,7 +344,7 @@ export function getResource(parameters: object): string | undefined {
   return resources.get(parameters)
 }
 
-/** The resource (origin and path) of a request URL, without its query or fragment. */
+/** The resource (origin, path and query) of a request URL, without its fragment. */
 export function resourceOf(url: URL): string {
-  return `${url.origin}${url.pathname}`
+  return `${url.origin}${url.pathname}${url.search}`
 }

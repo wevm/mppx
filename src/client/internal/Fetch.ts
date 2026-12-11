@@ -1686,7 +1686,7 @@ function resolveRequestUrl(input: RequestInfo | URL): URL {
 }
 
 /**
- * The request's origin and resource (origin and path), or `undefined` for a relative URL
+ * The request's origin and resource (origin, path and query), or `undefined` for a relative URL
  * outside a browser.
  */
 function requestOrigin(input: RequestInfo | URL): { origin: string; resource: string } | undefined {

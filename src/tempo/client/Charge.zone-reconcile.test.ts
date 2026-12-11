@@ -311,11 +311,11 @@ describe('tempo.charge client: other terms after an earlier withdrawal can no lo
   })
 })
 
-describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, from a server that names no route', () => {
+describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, from another request URL', () => {
   /** Credential parameters for a challenge from `path` on the origin. */
   function from(c: Challenge.Challenge, path: string) {
     const result = parameters(c)
-    MethodResponse.attachResource(result, `${origin}${path}`)
+    MethodResponse.attachResource(result, MethodResponse.resourceOf(new URL(path, origin)))
     return result
   }
 
@@ -336,6 +336,50 @@ describe('tempo.charge client: other terms while an earlier withdrawal is unreso
     expect(mocks.sent).toHaveLength(1)
 
     await method.createCredential(from(await challenge({ amount: '2' }), '/b')).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+
+  test('pay for another query of the same path', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    await expect(
+      method.createCredential(from(await challenge(), '/buy?order=a')),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await expect(
+      method.createCredential(from(await challenge({ amount: '2' }), '/buy?order=a')),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await method
+      .createCredential(from(await challenge({ amount: '2' }), '/buy?order=b'))
+      .catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+
+  test('pay for another item of a route the server names', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    const routed = (request: Record<string, unknown> = {}) =>
+      challenge({ scope: 'GET /items/:id', ...request })
+    await expect(method.createCredential(from(await routed(), '/items/1'))).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(mocks.sent).toHaveLength(1)
+
+    await expect(
+      method.createCredential(from(await routed({ amount: '2' }), '/items/1')),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await method.createCredential(from(await routed({ amount: '2' }), '/items/2')).catch(() => {})
     expect(mocks.sent).toHaveLength(2)
   })
 })

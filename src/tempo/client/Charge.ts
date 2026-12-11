@@ -859,7 +859,7 @@ type ZoneCredentialOptions = {
   clientId: string | undefined
   /** HTTP origin the challenge came from, when the caller verified it. */
   origin: string | undefined
-  /** Resource (origin and path) the challenge came from, when the caller named it. */
+  /** Resource (origin, path and query) the challenge came from, when the caller named it. */
   resource?: string | undefined
   pending: Map<string, PendingZoneWithdrawal>
   settledFees: Map<string, bigint>
@@ -877,7 +877,7 @@ type PendingZoneWithdrawal = {
   constraints?: SpendHooks.Constraints | undefined
   /** HTTP origin that issued the challenge, when known. */
   origin: string | undefined
-  /** Resource (origin and path) that issued the challenge, when known. */
+  /** Resource (origin, path and query) that issued the challenge, when known. */
   resource?: string | undefined
   /**
    * Whether its credential was returned after its challenge expired. Only a retry of that
@@ -1028,13 +1028,12 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
  * an earlier withdrawal to that recipient may have paid.
  *
  * Only a withdrawal to the same recipient on the same chain, issued by the same server (realm) for
- * the same route (`_mppx_scope`, or the request path when neither challenge names a route and
- * both paths are known), request body (`digest`) and order (`externalId`) when both name one,
- * and by the same origin when both are known, counts: any other is another payment. So is one a
- * call still waits on, a concurrent payment, and one never sent moved nothing. While its own
- * challenge can still be redeemed, retrying that challenge gets its credential, so this challenge
- * fails closed (for `Zone.redemptionGraceMs` from the first time other terms find it when that
- * challenge never expires). After that, it is returned so its outcome is looked up, for
+ * the same route (`_mppx_scope`), and for the same request URL (path and query), request body
+ * (`digest`), order (`externalId`) and origin when both are known, counts: any other is another
+ * payment. So is one a call still waits on, a concurrent payment, and one never sent moved nothing.
+ * While its own challenge can still be redeemed, retrying that challenge gets its credential, so
+ * this challenge fails closed (for `Zone.redemptionGraceMs` from the first time other terms find it
+ * when that challenge never expires). After that, it is returned so its outcome is looked up, for
  * `Zone.redemptionGraceMs` from the first time other terms find it: its own terms keep failing
  * closed until its outcome is known, but other terms pay again after that.
  */
@@ -1073,14 +1072,9 @@ function findOtherTermsZoneWithdrawal(
       earlierExternalId !== request.externalId
     )
       continue
-    // Without a route, another path of the same server is another purchase.
-    if (
-      route == null &&
-      earlierRoute == null &&
-      resource !== undefined &&
-      entry.resource !== undefined &&
-      resource !== entry.resource
-    )
+    // Another request URL of the same server or route (another item of a route template, or
+    // another query) is another purchase.
+    if (resource !== undefined && entry.resource !== undefined && resource !== entry.resource)
       continue
     if (origin !== undefined && entry.origin !== undefined && origin !== entry.origin) continue
     const redeemable = isRedeemable(earlier.expires)
