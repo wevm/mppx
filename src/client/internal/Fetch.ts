@@ -388,8 +388,16 @@ export function from<const methods extends readonly Method.AnyClient[]>(
   ): Promise<Response> => {
     // Sending FormData picks a new multipart boundary each time, so encode it once and send the
     // same bytes on the paid retry.
-    if (typeof FormData !== 'undefined' && init?.body instanceof FormData)
+    let encodedMultipart = false
+    if (typeof FormData !== 'undefined' && init?.body instanceof FormData) {
       init = await encodeFormData(input, init)
+      // A generated boundary cannot start a JSON-RPC object. Check the actual
+      // bytes, not a caller-supplied Content-Type or FormData prototype.
+      if (isArrayBuffer(init.body) && init.body.byteLength >= 2) {
+        const prefix = new Uint8Array(init.body, 0, 2)
+        encodedMultipart = prefix[0] === 45 && prefix[1] === 45
+      }
+    }
     // Keep the bytes the caller supplied, even if it reuses a buffer while fetch is in flight.
     const body = init?.body
     if (
@@ -522,7 +530,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =
-      (body != null && typeof body !== 'string' && initText === undefined) ||
+      (!encodedMultipart && body != null && typeof body !== 'string' && initText === undefined) ||
       (input instanceof Request &&
         input.body !== null &&
         init?.body == null &&

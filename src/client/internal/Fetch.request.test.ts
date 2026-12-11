@@ -283,19 +283,23 @@ describe('Fetch.from: Request payment retries', () => {
     expect(sent).toEqual([bytes, bytes])
   })
 
-  test('sends a FormData body with the same bytes and boundary on the paid retry', async () => {
-    const { bodies, fetch, requests } = setup([url])
-    const form = new FormData()
-    form.set('prompt', 'a cat')
-    const response = await fetch(url, { body: form, method: 'POST' })
-    expect(response.status).toBe(200)
-    expect(bodies).toHaveLength(2)
-    expect(bodies[1]).toBe(bodies[0])
-    expect(bodies[0]).toContain('a cat')
-    const contentType = requests[0]!.headers.get('content-type')
-    expect(contentType).toMatch(/^multipart\/form-data; boundary=/)
-    expect(requests[1]!.headers.get('content-type')).toBe(contentType)
-  })
+  test.each([0, 1024 * 1024])(
+    'sends identical multipart bytes and boundary on retry (%i extra bytes)',
+    async (size) => {
+      const { bodies, fetch, requests } = setup([url])
+      const form = new FormData()
+      form.set('prompt', 'a cat')
+      if (size) form.set('file', new Blob([new Uint8Array(size)]), 'data.bin')
+      const response = await fetch(url, { body: form, method: 'POST' })
+      expect(response.status).toBe(200)
+      expect(bodies).toHaveLength(2)
+      expect(bodies[1]).toBe(bodies[0])
+      expect(bodies[0]).toContain('a cat')
+      const contentType = requests[0]!.headers.get('content-type')
+      expect(contentType).toMatch(/^multipart\/form-data; boundary=/)
+      expect(requests[1]!.headers.get('content-type')).toBe(contentType)
+    },
+  )
 
   test('applies explicit init overrides to the retried Request', async () => {
     const { bodies, fetch, requests } = setup([`${url}/final`])
