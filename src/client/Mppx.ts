@@ -414,6 +414,7 @@ export function create<
                       credentialContext,
                       responseUrl?.origin,
                       constraints,
+                      responseUrl && MethodResponse.resourceOf(responseUrl),
                     ),
                   credentialContext,
                 ))
@@ -1083,12 +1084,14 @@ async function createCredentialForMethod(
   context: unknown,
   origin?: string,
   constraints?: SpendHooks.Constraints | undefined,
+  resource?: string | undefined,
 ): Promise<string> {
   const parsedContext = mi.context && context !== undefined ? mi.context.parse(context) : undefined
   const parameters =
     parsedContext !== undefined ? { challenge, context: parsedContext } : { challenge }
   if (constraints) SpendHooks.constrain(parameters, constraints)
   if (origin) MethodResponse.attachOrigin(parameters, origin)
+  if (resource) MethodResponse.attachResource(parameters, resource)
   return mi.createCredential(parameters as never)
 }
 

@@ -248,6 +248,7 @@ export function charge(parameters: charge.Parameters = {}) {
           clientId,
           client,
           origin: httpOrigin(MethodResponse.getOrigin(credentialParameters)),
+          resource: MethodResponse.getResource(credentialParameters),
           pending: pendingZoneWithdrawals,
           settledFees: settledZoneWithdrawalFees,
           spend,
@@ -857,6 +858,8 @@ type ZoneCredentialOptions = {
   clientId: string | undefined
   /** HTTP origin the challenge came from, when the caller verified it. */
   origin: string | undefined
+  /** Resource (origin and path) the challenge came from, when the caller named it. */
+  resource?: string | undefined
   pending: Map<string, PendingZoneWithdrawal>
   settledFees: Map<string, bigint>
   /** Spending constraints of the current call, when global spending options apply. */
@@ -873,6 +876,8 @@ type PendingZoneWithdrawal = {
   constraints?: SpendHooks.Constraints | undefined
   /** HTTP origin that issued the challenge, when known. */
   origin: string | undefined
+  /** Resource (origin and path) that issued the challenge, when known. */
+  resource?: string | undefined
   /**
    * Whether its credential was returned after its challenge expired. Only a retry of that
    * challenge may get the credential again; until its redemption window ends, a challenge with
@@ -931,13 +936,14 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
  * by sender tag and the Tempo transaction hash that settled it.
  */
 function createZoneCredential(options: ZoneCredentialOptions) {
-  const { challenge, origin, pending, spend, zoneId } = options
+  const { challenge, origin, pending, resource, spend, zoneId } = options
   // Stored before it is sent, so concurrent and later calls for one challenge or its terms share it.
   const state = { sent: false }
   const entry: PendingZoneWithdrawal = {
     challenge,
     constraints: spend,
     origin,
+    resource,
     search: { since: Date.now() },
     state,
     terms: zoneTermsKey(challenge, zoneId),
@@ -1015,8 +1021,8 @@ function findZoneWithdrawal(options: ZoneCredentialOptions): PendingZoneWithdraw
  * an earlier withdrawal to that recipient may have paid.
  *
  * Only a withdrawal to the same recipient, issued by the same server (realm) for the same route
- * (`_mppx_scope`), and by the same origin when both are known, counts: any other is another
- * payment. So is one a call still waits on, a concurrent payment, and one never sent moved
+ * (`_mppx_scope`, or the request path when neither challenge names a route and both paths are
+ * known), and by the same origin when both are known, counts: any other is another payment. So is one a call still waits on, a concurrent payment, and one never sent moved
  * nothing. While its own challenge can still be redeemed, retrying that challenge gets its
  * credential, so this challenge fails closed. After that, it is returned so its outcome is looked
  * up, for `Zone.redemptionGraceMs` from the first time other terms find it: its own terms keep
@@ -1026,7 +1032,7 @@ function findOtherTermsZoneWithdrawal(
   options: ZoneCredentialOptions,
   terms: string | undefined,
 ): PendingZoneWithdrawal | undefined {
-  const { challenge, origin, pending } = options
+  const { challenge, origin, pending, resource } = options
   const request = challenge.request as Partial<ChargeRequest>
   if (typeof request.recipient !== 'string' || !isPositiveAmount(request.amount)) return undefined
   const recipient = request.recipient.toLowerCase()
@@ -1038,7 +1044,17 @@ function findOtherTermsZoneWithdrawal(
     if (typeof earlierRecipient !== 'string' || earlierRecipient.toLowerCase() !== recipient)
       continue
     // Another server or route is another payment, even when the origin is unknown, as for MCP.
-    if (earlier.realm !== challenge.realm || zoneRoute(earlier) !== route) continue
+    const earlierRoute = zoneRoute(earlier)
+    if (earlier.realm !== challenge.realm || earlierRoute !== route) continue
+    // Without a route, another path of the same server is another purchase.
+    if (
+      route == null &&
+      earlierRoute == null &&
+      resource !== undefined &&
+      entry.resource !== undefined &&
+      resource !== entry.resource
+    )
+      continue
     if (origin !== undefined && entry.origin !== undefined && origin !== entry.origin) continue
     const redeemable = isRedeemable(earlier.expires)
     if (entry.redeemedLate) {

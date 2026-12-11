@@ -257,6 +257,35 @@ describe('tempo.charge client: other terms after an earlier withdrawal can no lo
   })
 })
 
+describe('tempo.charge client: other terms while an earlier withdrawal is unresolved, from a server that names no route', () => {
+  /** Credential parameters for a challenge from `path` on the origin. */
+  function from(c: Challenge.Challenge, path: string) {
+    const result = parameters(c)
+    MethodResponse.attachResource(result, `${origin}${path}`)
+    return result
+  }
+
+  test('fail closed on the same path, and pay on another path', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const method = tempo_client.charge({
+      getClient: () => l1,
+      zone: { client: zone, settlementTimeoutMs: 1_000 },
+    })
+    await expect(method.createCredential(from(await challenge(), '/a'))).rejects.toBeInstanceOf(
+      Errors.ZoneSettlementPendingError,
+    )
+    expect(mocks.sent).toHaveLength(1)
+
+    await expect(
+      method.createCredential(from(await challenge({ amount: '2' }), '/a')),
+    ).rejects.toBeInstanceOf(Errors.ZoneSettlementPendingError)
+    expect(mocks.sent).toHaveLength(1)
+
+    await method.createCredential(from(await challenge({ amount: '2' }), '/b')).catch(() => {})
+    expect(mocks.sent).toHaveLength(2)
+  })
+})
+
 describe('PendingSettlement.resume after a settled withdrawal is reported', () => {
   test('does not create the credential again, which would pay anew', async () => {
     const { method, window } = await unsettled()
