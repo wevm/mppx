@@ -29,7 +29,9 @@ import * as Mcp from '../Mcp.js'
 import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
+import * as Store from '../Store.js'
 import * as z from '../zod.js'
+import * as Idempotency from './internal/idempotency.js'
 import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
 import * as SecretKey from './internal/SecretKey.js'
@@ -1193,6 +1195,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     validate,
     verify,
   } = parameters
+  // One default idempotency store per server and Method, since middlewares build routes per request.
+  let idempotencyStore: Store.AtomicStore | undefined
 
   return (routeOptions) => {
     const { identity, ...options } = routeOptions as typeof routeOptions & {
@@ -1224,6 +1228,15 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         `Payment-stage identity is not supported on ${method.name}/${method.intent} routes with the HTML checkout.`,
       )
     const { description, meta, scope, ...rest } = options
+    // As with `digest`, a value that isn't the route option is a custom Method's request input.
+    const idempotency = Idempotency.isOption(rest.idempotency) ? rest.idempotency : undefined
+    if (idempotency !== undefined) delete rest.idempotency
+    // Idempotency covers the core HTTP charge path only: routes with identity, sessions
+    // (preflight or management responses) and other transports (x402, MCP) run without it.
+    const idempotencyConfig =
+      hasIdentity || preflight || respond || transport.name !== 'http'
+        ? undefined
+        : Idempotency.resolve(idempotency, () => (idempotencyStore ??= Store.memory()))
     // A boolean `digest` is the route option; any other value is a custom Method's own `digest`
     // request input, which stays in the request.
     const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
@@ -1998,7 +2011,18 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       })
     }
 
-    return Object.assign(handler, { _internal: internal })
+    const route = idempotencyConfig
+      ? (input: Transport.InputOf, context?: unknown) =>
+          input instanceof globalThis.Request
+            ? Idempotency.run(
+                idempotencyConfig,
+                input,
+                internal.credentialHeaders as readonly string[],
+                () => handler(input, context),
+              )
+            : handler(input, context)
+      : handler
+    return Object.assign(route, { _internal: internal })
   }
 }
 
@@ -2986,6 +3010,9 @@ export type MethodFn<
 > = (
   options: MethodFn.Options<method, defaults> & RouteIdentity<transport>,
 ) => (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+/** Options for a route's `idempotency` option. */
+export type IdempotencyOptions = Idempotency.Options
+
 /** @internal */
 export type AnyMethodFn = (options: any) => (input: any) => Promise<any>
 /** A MethodFn tagged with its source Method (set by `create()`). @internal */
@@ -3006,6 +3033,7 @@ declare namespace MethodFn {
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
   } & RouteDigest<z.input<method['schema']['request']>> &
+    RouteIdempotency<z.input<method['schema']['request']>> &
     Method.WithDefaults<z.input<method['schema']['request']>, defaults>
 
   /**
@@ -3023,6 +3051,24 @@ declare namespace MethodFn {
          * @default false
          */
         digest?: boolean | undefined
+      }
+
+  /**
+   * The route's `idempotency` option, unless the Method's request defines its own input of that name.
+   * @internal
+   */
+  export type RouteIdempotency<request> = 'idempotency' extends keyof request
+    ? {}
+    : {
+        /**
+         * Honors `Idempotency-Key` on paid POST, PUT, PATCH and DELETE HTTP requests: a duplicate
+         * with the same key, Credential and URL gets the stored response without settling or
+         * running the handler again, `409` while the first is in progress, and `422` when the key
+         * was used with another request. Keys are scoped to the route's method, path and Challenge.
+         * Has no effect on routes with identity, sessions, x402 or non-HTTP transports.
+         * @default false
+         */
+        idempotency?: boolean | IdempotencyOptions | undefined
       }
 
   export type Response<transport extends Transport.AnyTransport = Transport.Http> =
