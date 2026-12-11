@@ -130,7 +130,7 @@ const eventObserverChecks = new WeakMap<object, (name: keyof ClientEventMap) => 
  * only: one larger than 64 KiB, or still arriving after 2 seconds, is cancelled and
  * replaced with what arrived, marked with an `Mppx-Body-Truncated: true` header.
  */
-async function bufferErrorBody(response: Response): Promise<Response> {
+export async function bufferErrorBody(response: Response): Promise<Response> {
   if (!response.body) return response
   // Reading a clone pulls the shared source, buffering it in the original response.
   const reader = response.clone().body!.getReader()
@@ -389,6 +389,15 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // same bytes on the paid retry.
     if (typeof FormData !== 'undefined' && init?.body instanceof FormData)
       init = await encodeFormData(input, init)
+    // Keep the bytes the caller supplied, even if it reuses a buffer while fetch is in flight.
+    const body = init?.body
+    if (ArrayBuffer.isView(body))
+      init = {
+        ...init,
+        body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice(),
+      }
+    else if (body instanceof ArrayBuffer) init = { ...init, body: body.slice(0) }
+    const singleUse = isSingleUseBody(body)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
     const paymentPreferences = resolvePaymentPreferences(callerHeaders, resolvedAcceptPayment)
@@ -451,9 +460,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // The first request as sent, with a body this fetch doesn't send as text (such as a Blob)
     // read as text, to find a credential the caller attached to it.
     // A body that isn't exact UTF-8 is read as a server decoding it leniently would.
-    const capturedRaw = await capturedBytes
+    // A JSON-RPC request can carry a credential without advertising MCP in its headers.
+    // Inspect the retained Request only on a 402; don't change the transport's body or headers.
+    const capturedRaw = await (capturedBytes ?? captureRequestBody(input, init, undefined, signal))
+    if (input instanceof Request && input.body && init?.body == null && capturedRaw === undefined)
+      return response
     const inspectedBody =
-      (await readInitBody(init, initialHeaders)) ??
+      (await readInitBody(init)) ??
       (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
     const initialBody = (inspectedBody === undefined
       ? transportRequest
@@ -555,7 +568,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
         // A single-use body (a stream) went with the first request and can't be sent again: a
         // payment for this Challenge would reach no request, so its 402 is final.
-        if (isSingleUseBody(fetchInit.body)) return response
+        if (singleUse || isSingleUseBody(fetchInit.body)) return response
 
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
@@ -1419,15 +1432,20 @@ function prepareInitialRequest<methods extends readonly Method.AnyClient[]>(
 function captureRequestBody<methods extends readonly Method.AnyClient[]>(
   input: RequestInfo | URL,
   init: from.RequestInit<methods> | undefined,
-  headers: Headers,
+  headers: Headers | undefined,
   signal?: AbortSignal | undefined,
 ): Promise<ArrayBuffer | undefined> | undefined {
   // `body: null` in `init` keeps the Request's body, as `fetch` does.
   if (!(input instanceof Request) || init?.body != null || !input.body || input.bodyUsed)
     return undefined
-  if (!isMcpRequest(headers)) return undefined
+  if (headers && !isMcpRequest(headers)) return undefined
   try {
     const copy = input.clone()
+    if (!headers) {
+      // A server can answer before reading the upload. Don't wait forever to inspect it.
+      const timeout = AbortSignal.timeout(errorBodyTimeoutMs)
+      signal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    }
     // A stream its producer leaves open never ends: with `signal`, an abort cancels the read.
     const body =
       signal && copy.body
@@ -1456,12 +1474,9 @@ function hasRequestBody(input: RequestInfo | URL, init: RequestInit | undefined)
  * Reads an MCP request's `init` body that isn't a string (a Blob, buffer or URLSearchParams) as
  * text, without changing what is sent. Returns `undefined` for any other body.
  */
-async function readInitBody(
-  init: RequestInit | undefined,
-  headers: Headers,
-): Promise<string | undefined> {
+async function readInitBody(init: RequestInit | undefined): Promise<string | undefined> {
   const body = init?.body
-  if (body == null || typeof body === 'string' || !isMcpRequest(headers)) return undefined
+  if (body == null || typeof body === 'string') return undefined
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
     return body.toString()
   const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
@@ -1805,13 +1820,14 @@ function requestMethod(input: RequestInfo | URL, init: RequestInit | undefined):
  * Whether a payment-required response carries an `invalid-challenge` problem, as an HTTP
  * problem document or in an MCP payment-required error, read without consuming it.
  */
-async function isInvalidChallengeResponse(
+export async function isInvalidChallengeResponse(
   response: unknown,
   request: RequestInit | undefined,
 ): Promise<boolean> {
   if (!(response instanceof globalThis.Response)) return false
   if (await Mcp_protocol.isInvalidChallenge(response, request)) return true
-  if (!response.headers.get('Content-Type')?.includes('application/problem+json')) return false
+  if (!response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json'))
+    return false
   try {
     const problem = (await response.clone().json()) as { type?: unknown }
     return problem.type === 'https://paymentauth.org/problems/invalid-challenge'
@@ -1821,7 +1837,7 @@ async function isInvalidChallengeResponse(
 }
 
 /** Whether request headers carry a Payment credential (`Authorization: Payment` or `Payment-Authorization`). */
-function hasPaymentCredential(headers: Headers): boolean {
+export function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
   // Parse quoted strings so another scheme's quoted parameter that mentions `Payment` doesn't count.
   return Credential.paymentSchemes(headers.get(Constants.Headers.authorization) ?? '').length > 0

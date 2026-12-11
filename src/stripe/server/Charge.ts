@@ -406,6 +406,15 @@ async function createWithClient(parameters: {
     const replayed = result.lastResponse?.headers?.['idempotent-replayed'] === 'true'
     return { id: result.id, status: result.status, replayed }
   } catch (error) {
+    // The first request may still complete. A different Challenge would use a different key.
+    if (
+      error &&
+      typeof error === 'object' &&
+      (('statusCode' in error && error.statusCode === 409) ||
+        ('code' in error && error.code === 'idempotency_key_in_use') ||
+        ('type' in error && error.type === 'StripeIdempotencyError'))
+    )
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
     const detail = error instanceof Error ? error.message : String(error)
     throw new VerificationFailedError({
       reason: `Stripe PaymentIntent failed: ${detail}`,
@@ -465,6 +474,8 @@ async function createWithSecretKey(parameters: {
 
   if (!response.ok) {
     const body = await response.text().catch(() => '')
+    if (response.status === 409 || response.headers.get('idempotent-replayed') === 'true')
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
     const detail = (() => {
       try {
         const parsed = JSON.parse(body) as { error?: { message?: string } }

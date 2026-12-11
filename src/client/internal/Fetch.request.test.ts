@@ -42,6 +42,50 @@ function setup(challengeUrls: readonly string[], finalResponse = new Response('O
 }
 
 describe('Fetch.from: Request payment retries', () => {
+  test('keeps the original single-use decision if init changes during upload', async () => {
+    const { createCredential, fetch, requests } = setup([url])
+    const init = {
+      method: 'POST',
+      duplex: 'half',
+      body: new Blob(['upload']).stream(),
+    } as RequestInit
+    const response = fetch(url, init)
+    init.body = null
+    expect((await response).status).toBe(402)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(requests).toHaveLength(1)
+  })
+
+  test.each(['request', 'bytes', 'blob', 'mutable'])(
+    'checks attached MCP credentials before retrying %s bodies',
+    async (kind) => {
+      const { createCredential, fetch, requests } = setup([url])
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'tools/call',
+          params: { _meta: { 'org.paymentauth/credential': { malformed: true } } },
+        }),
+      )
+      const headers =
+        kind === 'mutable'
+          ? { accept: 'application/json, text/event-stream' }
+          : { accept: 'application/json' }
+      const response =
+        kind === 'request'
+          ? fetch(new Request(url, { headers, method: 'POST', body: bytes }), { body: null })
+          : fetch(url, {
+              headers,
+              method: 'POST',
+              body: kind === 'blob' ? new Blob([bytes]) : bytes,
+            })
+      if (kind === 'mutable') bytes.fill(32)
+      expect((await response).status).toBe(402)
+      expect(requests).toHaveLength(1)
+      expect(createCredential).not.toHaveBeenCalled()
+    },
+  )
+
   test.each([
     { method: 'POST', responseUrl: url },
     { method: 'PUT', responseUrl: url },

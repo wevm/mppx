@@ -2028,7 +2028,12 @@ export default defineConfig({ methods: [alpha] })
     respond: (
       credential: Credential.Credential | undefined,
       index: number,
-    ) => { challenges?: Challenge.Challenge[]; paid?: string; truncated?: boolean },
+    ) => {
+      challenges?: Challenge.Challenge[]
+      paid?: string
+      truncated?: boolean
+      invalid?: boolean
+    },
   ) {
     const requests: RecordedRequest[] = []
     const httpServer = await Http.createServer(async (req, res) => {
@@ -2064,7 +2069,9 @@ export default defineConfig({ methods: [alpha] })
       }
       res.end(
         JSON.stringify({
-          type: 'https://paymentauth.org/problems/credit_insufficient',
+          type: answer.invalid
+            ? 'https://paymentauth.org/problems/invalid-challenge'
+            : 'https://paymentauth.org/problems/credit_insufficient',
           title: 'Credit insufficient',
           status: 402,
         }),
@@ -2158,6 +2165,37 @@ export default defineConfig({ methods: [alpha] })
         expect(charge!.challenge.id).not.toBe(proof!.challenge.id)
       } finally {
         httpServer.close()
+      }
+    },
+  )
+
+  test.each(['Authorization', 'Payment-Authorization', 'retry'])(
+    'stops after a rejected credential: %s',
+    async (header) => {
+      const config = writeAlphaConfig()
+      const first = alphaChallenge()
+      const second = alphaChallenge({ amount: '1234' })
+      const attached = Credential.serialize({
+        challenge: alphaChallenge({ method: 'tempo' }),
+        payload: { type: 'hash', hash: '0x' + 'ab'.repeat(32) },
+      })
+      const { httpServer, requests } = await roundsServer((_, index) =>
+        header === 'retry' && index === 0
+          ? { challenges: [first] }
+          : { challenges: [second], invalid: header === 'retry' },
+      )
+      try {
+        const { exitCode, output } = await serve([
+          httpServer.url,
+          '--config',
+          config.configPath,
+          ...(header === 'retry' ? [] : ['-H', header + ': ' + attached]),
+        ])
+        expect(exitCode, output).toBe(75)
+        expect(requests).toHaveLength(header === 'retry' ? 2 : 1)
+      } finally {
+        httpServer.close()
+        config.cleanup()
       }
     },
   )

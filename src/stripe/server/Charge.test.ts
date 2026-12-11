@@ -777,6 +777,46 @@ describe('stripe.charge with client', () => {
     expect(body.detail).toContain('requires action')
   })
 
+  test.each(['client', 'fetch'])(
+    'returns invalid-challenge for a Stripe idempotency conflict via %s',
+    async (mode) => {
+      const { client, create } = createMockStripeClient()
+      create.mockRejectedValueOnce({ statusCode: 409, code: 'idempotency_key_in_use' })
+      if (mode === 'fetch')
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+          Response.json({ error: { code: 'idempotency_key_in_use' } }, { status: 409 }),
+        )
+      const server = Mppx.create({
+        methods: [
+          stripe.charge({
+            networkId: 'internal',
+            paymentMethodTypes: ['card'],
+            ...(mode === 'client' ? { client } : { secretKey }),
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const handle = server.charge({ amount: '1', currency: 'usd', decimals: 2 })
+      const first = await handle(new Request('https://example.com'))
+      if (first.status !== 402) throw new Error()
+      const credential = Credential.from({
+        challenge: Challenge.fromResponse(first.challenge),
+        payload: { spt: 'spt_test_token' },
+      })
+      const result = await handle(
+        new Request('https://example.com', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+      expect(result.status).toBe(402)
+      if (result.status !== 402) throw new Error()
+      expect(await result.challenge.json()).toMatchObject({
+        type: 'https://paymentauth.org/problems/invalid-challenge',
+      })
+    },
+  )
+
   test('behavior: rejects replayed credential', async () => {
     const { client } = createMockStripeClient()
 
