@@ -19,18 +19,6 @@ async function bundle(input: string, file: string) {
   const result = await build({
     input: path.resolve(root, input),
     external,
-    plugins: [
-      {
-        name: 'bundle-incur-stdio',
-        transform(code, id) {
-          if (!id.includes('/incur/') || !id.endsWith('/Mcp.js')) return
-          return code.replace(
-            /importModule\((['"])@modelcontextprotocol\/server\/stdio\1\)/g,
-            "import('@modelcontextprotocol/server')",
-          )
-        },
-      },
-    ],
     transform: {
       define: {
         __MPPX_CLI_VERSION__: JSON.stringify(packageJson.version),
