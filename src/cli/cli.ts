@@ -875,6 +875,18 @@ const cli = Cli.create('mppx', {
         }
 
         const { challenge, plugin, method: configMethod } = selected
+        // A paid HEAD has no problem body to distinguish a replay rejection
+        // from a new offer. Only resend an existing credential, never sign again.
+        if (
+          round > 0 &&
+          challengeRequest.init.method?.toUpperCase() === 'HEAD' &&
+          (lastSent?.key !== answeredChallengeKey(challenge) ||
+            (configMethod && isTempoSessionChallenge(challenge)))
+        ) {
+          if (c.options.fail)
+            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+        }
         const isX402Challenge = x402_ChallengeBrand.is(challenge)
         const credentialTarget = isX402Challenge
           ? resolveX402CredentialTarget(

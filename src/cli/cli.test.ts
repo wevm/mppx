@@ -2343,6 +2343,34 @@ export default defineConfig({ methods: [push] })
     },
   )
 
+  test.each([false, true])(
+    'paid HEAD only resends its original credential (same offer: %s)',
+    async (same) => {
+      const config = writeAlphaConfig()
+      const first = alphaChallenge()
+      const next = same ? first : alphaChallenge({ amount: '1234' })
+      const { httpServer, requests } = await roundsServer((_, index) =>
+        index === 0 ? { challenges: [first] } : { challenges: [next], invalid: true },
+      )
+      try {
+        const { exitCode, output } = await serve([
+          httpServer.url,
+          '--config',
+          config.configPath,
+          '-X',
+          'HEAD',
+        ])
+        expect(exitCode, output).toBe(75)
+        expect(requests.every((request) => request.method === 'HEAD')).toBe(true)
+        expect(credentialIds(requests)).toEqual(same ? [first.id, first.id, first.id] : [first.id])
+        expect(new Set(requests.slice(1).map((request) => request.authorization)).size).toBe(1)
+      } finally {
+        httpServer.close()
+        config.cleanup()
+      }
+    },
+  )
+
   test('resends the same credential when the answered challenge is offered again', async () => {
     const config = writeAlphaConfig()
     const challenge = alphaChallenge()
