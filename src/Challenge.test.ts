@@ -698,18 +698,21 @@ describe('serialize', () => {
     expect(() => new Headers({ 'WWW-Authenticate': header })).not.toThrow()
   })
 
-  test('error: rejects CRLF in quoted-string values', () => {
-    const challenge = Challenge.from({
-      id: 'abc123',
-      realm: 'api.example.com',
-      method: 'tempo',
-      intent: 'charge',
-      request: { amount: '1000000' },
-      description: 'Line one\r\nLine two',
-    })
+  test.each(['\r\n', '\x00', '\x1b', '\x7f'])(
+    'error: rejects controls in quoted-string values (%j)',
+    (control) => {
+      const challenge = Challenge.from({
+        id: 'abc123',
+        realm: 'api.example.com',
+        method: 'tempo',
+        intent: 'charge',
+        request: { amount: '1000000' },
+        description: `Line one${control}Line two`,
+      })
 
-    expect(() => Challenge.serialize(challenge)).toThrow('Invalid quoted-string value.')
-  })
+      expect(() => Challenge.serialize(challenge)).toThrow('Invalid quoted-string value.')
+    },
+  )
 })
 
 describe('serialize: credential header', () => {
@@ -987,6 +990,30 @@ describe('deserialize', () => {
     expect(() => Challenge.deserialize(header)).toThrow('Malformed auth-param.')
   })
 
+  test.each([
+    'Payment\tid=a, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment \tid=a, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a, realm=api, method=tempo, intent=charge, request="e30="',
+    'Payment id=a, realm="a\x1bb", method=tempo, intent=charge, request=e30',
+    'Payment id=a, realm="a\\\x7fb", method=tempo, intent=charge, request=e30',
+  ])('rejects malformed Payment syntax (%s)', (value) => {
+    expect(() => Challenge.deserialize(value)).toThrow()
+  })
+
+  test('accepts optional whitespace before an empty leading list element', () => {
+    const header = 'Payment \t , id=a, realm=api, method=tempo, intent=charge, request=e30'
+    expect(Challenge.deserialize(header).id).toBe('a')
+    expect(Challenge.deserializeList(header)).toHaveLength(1)
+  })
+
+  test('allows horizontal tabs inside a quoted value and around commas', () => {
+    expect(
+      Challenge.deserialize(
+        'Payment  id=a,\trealm="a\tb", method=tempo, intent=charge, request=e30',
+      ).realm,
+    ).toBe('a\tb')
+  })
+
   test('behavior: parses token values and OWS around commas', () => {
     const challenge = Challenge.deserialize(
       'Payment id=a ,realm=api.example.com ,  method=tempo,intent=charge , request=e30 ',
@@ -1189,7 +1216,7 @@ describe('deserializeList', () => {
     const firstHeader = Challenge.serialize(baseChallenge)
     const header =
       `Bearer error_description="use Payment challenge", ${firstHeader}, ` +
-      `Digest realm="fallback Payment realm", ${secondHeader.replace(/^Payment /, 'pAyMeNt\t')}`
+      `Digest realm="fallback Payment realm", ${secondHeader.replace(/^Payment /, 'pAyMeNt  ')}`
 
     expect(Challenge.deserializeList(header).map(({ id }) => id)).toEqual(['first', 'second'])
   })
