@@ -567,23 +567,28 @@ export function charge<const parameters extends charge.Parameters>(
       methodDetails?.feePayer === true &&
       requestAllowsFeePayer &&
       !!(Account.is(request.feePayer) ? request.feePayer : feePayer || remoteFeePayer)
-    // A transaction this server already broadcast for this challenge, with an unknown outcome,
-    // is recovered on retry under the rules it was first sent with, which may not have needed
-    // the attribution memo.
-    const boundMemoRequired =
+    // Only a retry of this server's exact broadcast for this challenge can use the earlier
+    // primary memo rules. A sponsored envelope does not yet have its final transaction hash.
+    const ownBroadcast =
       !isFeePayerTx &&
-      !(await isOwnBroadcast(
+      (await isOwnBroadcast(
         store,
         keccak256(await Transaction.serialize(Transaction.deserialize(serializedTransaction))),
         challenge.id,
       ))
+    const boundMemoRequired = !isFeePayerTx && !ownBroadcast
     // A Challenge with a body digest binds the body only through a transaction that names it, so
     // the primary transfer must carry this challenge's attribution memo.
     const isBound =
       credential.challenge.digest === undefined
         ? undefined
         : boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
-    const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
+    const transfers = getExpectedTransfers({
+      amount,
+      isBound,
+      methodDetails: ownBroadcast ? { splits: methodDetails?.splits } : methodDetails,
+      recipient,
+    })
     const { settlementSenders, fundingCurrency } = validatePaymentRoute(
       transaction.calls ?? [],
       context,

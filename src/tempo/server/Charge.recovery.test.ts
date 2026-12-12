@@ -691,6 +691,31 @@ test('an unsponsored pull without the challenge-bound attribution memo is never 
   expect(sends()).toBe(0)
   expect(onPaymentSuccess).not.toHaveBeenCalled()
 })
+test.each(['own', 'other challenge', 'expired', 'other transaction'] as const)(
+  'explicit memo on a prior broadcast: %s',
+  async (record) => {
+    const { broadcast, challengeId, sends, signature, state, store } = await setup({
+      error: alreadyKnown,
+      serverMemo: `0x${'ab'.repeat(32)}`,
+      sponsored: false,
+    })
+    const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+    const recordedHash = record === 'other transaction' ? keccak256('0x') : hash
+    await store.put(`mppx:charge:broadcast:${recordedHash}`, {
+      challengeId: record === 'other challenge' ? 'another-challenge' : challengeId,
+      expires: Date.now() + (record === 'expired' ? -1 : 60_000),
+      type: 'mppx:broadcast',
+    })
+    state.outcome = 'pending'
+    if (record === 'own')
+      await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: hash })
+    else {
+      await expect(broadcast()).rejects.toThrow('no matching payment call')
+      expect(sends()).toBe(0)
+    }
+  },
+)
+
 test('an unbound pull this server already broadcast for the challenge is recovered on retry', async () => {
   // A transaction sent without the attribution memo before it was required, whose outcome was
   // unknown, is still recovered from this server's own broadcast record for the challenge.
