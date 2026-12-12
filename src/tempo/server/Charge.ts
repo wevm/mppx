@@ -583,10 +583,13 @@ export function charge<const parameters extends charge.Parameters>(
       credential.challenge.digest === undefined
         ? undefined
         : boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
+    // The route rebuilds its local request without the signed Challenge's primary memo.
+    const offered = credential.challenge.request.methodDetails as { memo?: unknown } | undefined
     const transfers = getExpectedTransfers({
       amount,
       isBound,
-      methodDetails: ownBroadcast ? { splits: methodDetails?.splits } : methodDetails,
+      memo: ownBroadcast ? undefined : offered?.memo,
+      methodDetails,
       recipient,
     })
     const { settlementSenders, fundingCurrency } = validatePaymentRoute(
@@ -1634,12 +1637,11 @@ type ExpectedTransfer = {
 function getExpectedTransfers(parameters: {
   amount: string
   isBound?: ((memo: `0x${string}`) => boolean) | undefined
-  methodDetails:
-    | { memo?: string | undefined; splits?: readonly Charge_internal.Split[] | undefined }
-    | undefined
+  memo?: unknown
+  methodDetails: { splits?: readonly Charge_internal.Split[] | undefined } | undefined
   recipient: `0x${string}`
 }): ExpectedTransfer[] {
-  const memo = parameters.methodDetails?.memo
+  const { memo } = parameters
   if (memo !== undefined && (typeof memo !== 'string' || !Hash.validate(memo)))
     throw new MismatchError('Invalid primary transfer memo.', {})
   if (memo && parameters.isBound && !parameters.isBound(memo))

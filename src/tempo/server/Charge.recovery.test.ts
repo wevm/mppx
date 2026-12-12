@@ -281,7 +281,8 @@ async function setup(parameters: {
       server.broadcastCredential(credential, options),
     challenge,
     challengeId: challenge.id,
-    validate: () => server.validateCredential(credential),
+    validate: (options?: Parameters<typeof server.validateCredential>[1]) =>
+      server.validateCredential(credential, options),
     /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
     async pay(url = 'https://example.com', init?: RequestInit, authorization = credential) {
       const result = await route(
@@ -314,10 +315,15 @@ test.each(['matching', 'different', 'missing'])(
       plainTransfer: kind === 'missing',
       serverMemo: `0x${(kind === 'different' ? 'cd' : 'ab').repeat(32)}`,
     })
-    if (kind === 'matching')
-      await expect(payment.validate()).resolves.toMatchObject({ intent: 'charge' })
-    else await expect(payment.validate()).rejects.toThrow('no matching payment call')
+    for (const options of [undefined, { request: { amount: '1', decimals: 6 } }]) {
+      if (kind === 'matching')
+        await expect(payment.validate(options)).resolves.toMatchObject({ intent: 'charge' })
+      else await expect(payment.validate(options)).rejects.toThrow('no matching payment call')
+    }
     expect(payment.sends()).toBe(0)
+    const response = await payment.pay()
+    expect(response.status).toBe(kind === 'matching' ? 200 : 402)
+    expect(payment.sends()).toBe(kind === 'matching' ? 1 : 0)
   },
 )
 
