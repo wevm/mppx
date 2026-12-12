@@ -1,5 +1,11 @@
 # mppx
 
+## 0.22.14
+
+### Patch Changes
+
+- 984289a: Matched the primary transfer against the memo specified in a Tempo charge request.
+
 ## 0.22.13
 
 ### Patch Changes
