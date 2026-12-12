@@ -567,23 +567,31 @@ export function charge<const parameters extends charge.Parameters>(
       methodDetails?.feePayer === true &&
       requestAllowsFeePayer &&
       !!(Account.is(request.feePayer) ? request.feePayer : feePayer || remoteFeePayer)
-    // A transaction this server already broadcast for this challenge, with an unknown outcome,
-    // is recovered on retry under the rules it was first sent with, which may not have needed
-    // the attribution memo.
-    const boundMemoRequired =
+    // Only a retry of this server's exact broadcast for this challenge can use the earlier
+    // primary memo rules. A sponsored envelope does not yet have its final transaction hash.
+    const ownBroadcast =
       !isFeePayerTx &&
-      !(await isOwnBroadcast(
+      (await isOwnBroadcast(
         store,
         keccak256(await Transaction.serialize(Transaction.deserialize(serializedTransaction))),
         challenge.id,
       ))
+    const boundMemoRequired = !isFeePayerTx && !ownBroadcast
     // A Challenge with a body digest binds the body only through a transaction that names it, so
     // the primary transfer must carry this challenge's attribution memo.
     const isBound =
       credential.challenge.digest === undefined
         ? undefined
         : boundMemoMatcher({ challengeId: challenge.id, realm: challenge.realm })
-    const transfers = getExpectedTransfers({ amount, isBound, methodDetails, recipient })
+    // The route rebuilds its local request without the signed Challenge's primary memo.
+    const offered = credential.challenge.request.methodDetails as { memo?: unknown } | undefined
+    const transfers = getExpectedTransfers({
+      amount,
+      isBound,
+      memo: ownBroadcast ? undefined : offered?.memo,
+      methodDetails,
+      recipient,
+    })
     const { settlementSenders, fundingCurrency } = validatePaymentRoute(
       transaction.calls ?? [],
       context,
@@ -1629,19 +1637,23 @@ type ExpectedTransfer = {
 function getExpectedTransfers(parameters: {
   amount: string
   isBound?: ((memo: `0x${string}`) => boolean) | undefined
+  memo?: unknown
   methodDetails: { splits?: readonly Charge_internal.Split[] | undefined } | undefined
   recipient: `0x${string}`
 }): ExpectedTransfer[] {
+  const { memo } = parameters
+  if (memo !== undefined && (typeof memo !== 'string' || !Hash.validate(memo)))
+    throw new MismatchError('Invalid primary transfer memo.', {})
+  if (memo && parameters.isBound && !parameters.isBound(memo))
+    throw new MismatchError('Payment verification failed: memo is not bound to this challenge.', {})
   return Charge_internal.getTransfers({
     amount: parameters.amount,
-    methodDetails: {
-      splits: parameters.methodDetails?.splits,
-    },
+    methodDetails: { memo, splits: parameters.methodDetails?.splits },
     recipient: parameters.recipient,
   }).map((transfer, index) => {
     const { isBound } = parameters
     // Matching checks requireBound first; allowAnyMemo keeps the fee-payer route check accepting it.
-    if (index === 0 && isBound)
+    if (index === 0 && isBound && !transfer.memo)
       return { ...transfer, allowAnyMemo: true, isBound, requireBound: true }
     return {
       ...transfer,
