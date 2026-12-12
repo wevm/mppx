@@ -697,10 +697,10 @@ test('an unsponsored pull without the challenge-bound attribution memo is never 
   expect(sends()).toBe(0)
   expect(onPaymentSuccess).not.toHaveBeenCalled()
 })
-test.each(['own', 'other challenge', 'expired', 'other transaction'] as const)(
+test.each(['own', 'own through HTTP', 'other challenge', 'expired', 'other transaction'] as const)(
   'explicit memo on a prior broadcast: %s',
   async (record) => {
-    const { broadcast, challengeId, sends, signature, state, store } = await setup({
+    const { broadcast, challengeId, pay, sends, signature, state, store } = await setup({
       error: alreadyKnown,
       serverMemo: `0x${'ab'.repeat(32)}`,
       sponsored: false,
@@ -713,7 +713,13 @@ test.each(['own', 'other challenge', 'expired', 'other transaction'] as const)(
       type: 'mppx:broadcast',
     })
     state.outcome = 'pending'
-    if (record === 'own')
+    if (record === 'own through HTTP') {
+      const response = await pay()
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Payment-Receipt')).toBeTruthy()
+      expect(await store.get(`mppx:charge:broadcast:${hash}`)).toBeNull()
+      expect(sends()).toBe(1)
+    } else if (record === 'own')
       await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: hash })
     else {
       await expect(broadcast()).rejects.toThrow('no matching payment call')
