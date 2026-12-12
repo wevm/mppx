@@ -992,11 +992,18 @@ describe('deserialize', () => {
 
   test.each([
     'Payment\tid=a, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment \tid=a, realm=api, method=tempo, intent=charge, request=e30',
     'Payment id=a, realm=api, method=tempo, intent=charge, request="e30="',
     'Payment id=a, realm="a\x1bb", method=tempo, intent=charge, request=e30',
     'Payment id=a, realm="a\\\x7fb", method=tempo, intent=charge, request=e30',
   ])('rejects malformed Payment syntax (%s)', (value) => {
     expect(() => Challenge.deserialize(value)).toThrow()
+  })
+
+  test('accepts optional whitespace before an empty leading list element', () => {
+    const header = 'Payment \t , id=a, realm=api, method=tempo, intent=charge, request=e30'
+    expect(Challenge.deserialize(header).id).toBe('a')
+    expect(Challenge.deserializeList(header)).toHaveLength(1)
   })
 
   test('allows horizontal tabs inside a quoted value and around commas', () => {

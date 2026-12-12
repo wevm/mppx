@@ -538,7 +538,9 @@ function extractPaymentAuthParams(header: string): string | null {
   let paramsStart = start + token.length
   if (header[paramsStart] !== ' ') throw new Error('Invalid Payment scheme separator.')
   while (header[paramsStart] === ' ') paramsStart++
-  if (header[paramsStart] === '\t') throw new Error('Invalid Payment scheme separator.')
+  // A tab can be OWS before an empty list member's comma, but not a scheme separator.
+  if (header[paramsStart] === '\t' && !/^[ \t]*,/.test(header.slice(paramsStart)))
+    throw new Error('Invalid Payment scheme separator.')
   return header.slice(paramsStart)
 }
 
