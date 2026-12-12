@@ -420,13 +420,18 @@ export function assertRealm(realm: string): void {
     throw new Error('Invalid realm: characters above U+00FF cannot be sent in a header.')
 }
 
+/** RFC 9110 allows horizontal tab but no other control characters in quoted strings. */
+function assertQuotedCharacter(code: number) {
+  if ((code < 32 && code !== 9) || code === 127) throw new Error('Invalid quoted-string value.')
+}
+
 /** @internal */
 function authParam(
   name: string,
   value: string,
   options: { escapeUnicode?: boolean | undefined } = {},
 ): string {
-  if (/[\r\n]/.test(value)) throw new Error('Invalid quoted-string value.')
+  for (let i = 0; i < value.length; i++) assertQuotedCharacter(value.charCodeAt(i))
   const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   // Header values must be ByteStrings (code points ≤ 0xFF). Receivers read a
   // backslash as quoted-pair (`\\u2014` is the text `u2014`), so other
@@ -470,6 +475,7 @@ export function deserialize<const methods extends readonly Method.Method[] | und
   const { request, opaque, header, ...rest } = result
   if (!request) throw new Error('Missing request parameter.')
   if (request.length > maxRequestParameterLength) throw new Error('Request parameter too large.')
+  if (!/^[A-Za-z0-9_-]+$/.test(request)) throw new Error('Invalid request encoding.')
   if (rest.method !== undefined) assertMethod(rest.method)
   // Validate the raw value before `from` treats `Authorization` as the omitted default: a
   // received challenge may only select `Payment-Authorization`.
@@ -530,7 +536,9 @@ function extractPaymentAuthParams(header: string): string | null {
   if (start === undefined) return null
 
   let paramsStart = start + token.length
-  while (paramsStart < header.length && /\s/.test(header[paramsStart] ?? '')) paramsStart++
+  if (header[paramsStart] !== ' ') throw new Error('Invalid Payment scheme separator.')
+  while (header[paramsStart] === ' ') paramsStart++
+  if (header[paramsStart] === '\t') throw new Error('Invalid Payment scheme separator.')
   return header.slice(paramsStart)
 }
 
@@ -602,6 +610,8 @@ function readQuotedAuthParamValue(
   while (i < input.length) {
     const char = input[i]!
     i++
+
+    assertQuotedCharacter(char.charCodeAt(0))
 
     if (escaped) {
       // quoted-pair (RFC 9110): drop the backslash and keep the next character

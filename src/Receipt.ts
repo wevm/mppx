@@ -1,5 +1,6 @@
 import { Base64 } from 'ox'
 
+import * as Challenge from './Challenge.js'
 import * as Constants from './Constants.js'
 import * as z from './zod.js'
 
@@ -79,8 +80,10 @@ export type Receipt = z.infer<typeof BaseSchema>
  * ```
  */
 export function deserialize(encoded: string): Receipt {
-  const json = Base64.toString(encoded)
-  return from(JSON.parse(json))
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('Invalid receipt encoding.')
+  const receipt = from(JSON.parse(Base64.toString(encoded)))
+  Challenge.assertMethod(receipt.method)
+  return receipt
 }
 
 /**

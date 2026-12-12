@@ -98,10 +98,21 @@ describe('serialize', () => {
 })
 
 describe('deserialize', () => {
+  test.each(['Tempo', 'tempo2', 'a:b'])('rejects invalid method %s', (method) => {
+    const encoded = Receipt.serialize({
+      method,
+      reference: 'ref',
+      status: 'success',
+      timestamp: '2025-01-21T12:00:00.000Z',
+    })
+    expect(() => Receipt.deserialize(encoded)).toThrow()
+  })
+
   test('behavior: deserializes base64url to receipt', () => {
     const encoded =
       'eyJtZXRob2QiOiJ0ZW1wbyIsInJlZmVyZW5jZSI6IjB4MTIzNCIsInN0YXR1cyI6InN1Y2Nlc3MiLCJ0aW1lc3RhbXAiOiIyMDI1LTAxLTIxVDEyOjAwOjAwLjAwMFoifQ'
 
+    expect(() => Receipt.deserialize(encoded + '==')).toThrow()
     const receipt = Receipt.deserialize(encoded)
 
     expect(receipt).toMatchInlineSnapshot(`
