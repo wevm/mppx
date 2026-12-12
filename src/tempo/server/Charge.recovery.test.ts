@@ -82,6 +82,8 @@ async function setup(parameters: {
   error?: unknown
   /** The route's payment-stage identity check. */
   identity?: Identity.PaymentCheck | undefined
+  serverMemo?: `0x${string}` | undefined
+  plainTransfer?: boolean | undefined
   sponsorBudgetStore?: Store.AtomicStore | undefined
   sponsored: boolean
   store?: Store.AtomicStore | undefined
@@ -225,9 +227,22 @@ async function setup(parameters: {
   const issued = Challenge.fromResponse(challengeResponse.challenge)
   const { id: _, ...fields } = issued
   const challenge =
-    body === undefined
+    body === undefined && parameters.serverMemo === undefined
       ? issued
-      : Challenge.from({ ...fields, digest: BodyDigest.compute(body), secretKey })
+      : Challenge.from({
+          ...fields,
+          ...(body !== undefined ? { digest: BodyDigest.compute(body) } : {}),
+          request: parameters.serverMemo
+            ? {
+                ...issued.request,
+                methodDetails: {
+                  ...(issued.request.methodDetails as object),
+                  memo: parameters.serverMemo,
+                },
+              }
+            : issued.request,
+          secretKey,
+        })
   memo = bound
     ? Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
     : `0x${'ab'.repeat(32)}`
@@ -236,11 +251,17 @@ async function setup(parameters: {
     calls: [
       {
         to: currency,
-        data: encodeFunctionData({
-          abi: Abis.tip20,
-          functionName: 'transferWithMemo',
-          args: [recipient, 1_000_000n, memo],
-        }),
+        data: parameters.plainTransfer
+          ? encodeFunctionData({
+              abi: Abis.tip20,
+              functionName: 'transfer',
+              args: [recipient, 1_000_000n],
+            })
+          : encodeFunctionData({
+              abi: Abis.tip20,
+              functionName: 'transferWithMemo',
+              args: [recipient, 1_000_000n, memo],
+            }),
       },
     ],
     gas: 100_000n,
@@ -260,6 +281,8 @@ async function setup(parameters: {
       server.broadcastCredential(credential, options),
     challenge,
     challengeId: challenge.id,
+    validate: (options?: Parameters<typeof server.validateCredential>[1]) =>
+      server.validateCredential(credential, options),
     /** Sends the credential to the route, which answers `ok` with the receipt once paid. */
     async pay(url = 'https://example.com', init?: RequestInit, authorization = credential) {
       const result = await route(
@@ -282,6 +305,38 @@ async function setup(parameters: {
     syncParams: () => syncParams,
   }
 }
+
+test.each(['matching', 'different', 'missing'])(
+  'sponsored transfer with a %s server memo',
+  async (kind) => {
+    const payment = await setup({
+      sponsored: true,
+      bound: false,
+      plainTransfer: kind === 'missing',
+      serverMemo: `0x${(kind === 'different' ? 'cd' : 'ab').repeat(32)}`,
+    })
+    for (const options of [undefined, { request: { amount: '1', decimals: 6 } }]) {
+      if (kind === 'matching')
+        await expect(payment.validate(options)).resolves.toMatchObject({ intent: 'charge' })
+      else await expect(payment.validate(options)).rejects.toThrow('no matching payment call')
+    }
+    expect(payment.sends()).toBe(0)
+    const response = await payment.pay()
+    expect(response.status).toBe(kind === 'matching' ? 200 : 402)
+    expect(payment.sends()).toBe(kind === 'matching' ? 1 : 0)
+  },
+)
+
+test('an explicit memo cannot replace the attribution memo for a body digest', async () => {
+  const payment = await setup({
+    body: 'payment',
+    sponsored: true,
+    bound: false,
+    serverMemo: `0x${'ab'.repeat(32)}`,
+  })
+  await expect(payment.validate()).rejects.toThrow('memo is not bound to this challenge')
+  expect(payment.sends()).toBe(0)
+})
 
 async function expectReplayed(promise: Promise<unknown>) {
   const replay = await promise.catch((error: unknown) => error)
@@ -642,6 +697,37 @@ test('an unsponsored pull without the challenge-bound attribution memo is never 
   expect(sends()).toBe(0)
   expect(onPaymentSuccess).not.toHaveBeenCalled()
 })
+test.each(['own', 'own through HTTP', 'other challenge', 'expired', 'other transaction'] as const)(
+  'explicit memo on a prior broadcast: %s',
+  async (record) => {
+    const { broadcast, challengeId, pay, sends, signature, state, store } = await setup({
+      error: alreadyKnown,
+      serverMemo: `0x${'ab'.repeat(32)}`,
+      sponsored: false,
+    })
+    const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+    const recordedHash = record === 'other transaction' ? keccak256('0x') : hash
+    await store.put(`mppx:charge:broadcast:${recordedHash}`, {
+      challengeId: record === 'other challenge' ? 'another-challenge' : challengeId,
+      expires: Date.now() + (record === 'expired' ? -1 : 60_000),
+      type: 'mppx:broadcast',
+    })
+    state.outcome = 'pending'
+    if (record === 'own through HTTP') {
+      const response = await pay()
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Payment-Receipt')).toBeTruthy()
+      expect(await store.get(`mppx:charge:broadcast:${hash}`)).toBeNull()
+      expect(sends()).toBe(1)
+    } else if (record === 'own')
+      await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: hash })
+    else {
+      await expect(broadcast()).rejects.toThrow('no matching payment call')
+      expect(sends()).toBe(0)
+    }
+  },
+)
+
 test('an unbound pull this server already broadcast for the challenge is recovered on retry', async () => {
   // A transaction sent without the attribution memo before it was required, whose outcome was
   // unknown, is still recovered from this server's own broadcast record for the challenge.
