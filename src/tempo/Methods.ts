@@ -14,13 +14,22 @@ export const chargeModes = ['push', 'pull'] as const
 export type ChargeMode = (typeof chargeModes)[number]
 export type SubscriptionPeriodCountInput = string | number | bigint
 
-// Zone IDs the payee accepts withdrawals from, or true for any Zone on the challenge's chain.
-const chargeZones = z.optional(
-  z.union([
-    z.literal(true),
-    z.array(z.number().check(z.refine(Zone.isId, 'Invalid Zone ID'))).check(z.minLength(1)),
-  ]),
-)
+// Shared by the decimal charge builder and the atomic wire request.
+const chargeOptions = {
+  machineTokenEnabled: z.optional(z.boolean()),
+  supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
+  // A list of accepted Zone IDs, or true for any Zone on the challenge's chain.
+  zones: z.optional(
+    z.union([
+      z.literal(true),
+      z.array(z.number().check(z.refine(Zone.isId, 'Invalid Zone ID'))).check(z.minLength(1)),
+    ]),
+  ),
+}
+
+function chargeSplits<schema extends z.ZodMiniType>(split: schema) {
+  return z.optional(z.array(split).check(z.minLength(1), z.maxLength(10)))
+}
 
 const transferAddress = z.pipe(
   z.address(),
@@ -44,20 +53,14 @@ const chargeTransfer = z.looseObject({
     z.looseObject({
       chainId: z.optional(z.int().check(z.positive())),
       feePayer: z.optional(z.boolean()),
-      machineTokenEnabled: z.optional(z.boolean()),
-      zones: chargeZones,
+      ...chargeOptions,
       memo: z.optional(z.hash()),
-      supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
-      splits: z.optional(
-        z
-          .array(
-            z.looseObject({
-              amount: atomicAmount,
-              recipient: transferAddress,
-              memo: z.optional(z.hash()),
-            }),
-          )
-          .check(z.minLength(1), z.maxLength(10)),
+      splits: chargeSplits(
+        z.looseObject({
+          amount: atomicAmount,
+          recipient: transferAddress,
+          memo: z.optional(z.hash()),
+        }),
       ),
     }),
   ),
@@ -197,7 +200,7 @@ export const charge = Method.from({
     request: z.pipe(
       z
         .object({
-          machineTokenEnabled: z.optional(z.boolean()),
+          ...chargeOptions,
           amount: z.amount(),
           chainId: z.optional(z.number()),
           currency: z.string(),
@@ -212,9 +215,7 @@ export const charge = Method.from({
           ),
           memo: z.optional(z.never()),
           recipient: z.optional(z.string()),
-          splits: z.optional(z.array(split).check(z.minLength(1), z.maxLength(10))),
-          supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
-          zones: chargeZones,
+          splits: chargeSplits(split),
         })
         .check(
           z.refine(({ amount, decimals, splits }) => {
