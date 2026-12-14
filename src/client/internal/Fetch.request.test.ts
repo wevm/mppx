@@ -141,6 +141,27 @@ describe('Fetch.from: Request payment retries', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
+  test('refuses an uninspectable Mcp-Method request whatever its Content-Type', async () => {
+    const send = vi.fn(async () => new Response('ok'))
+    const fetch = Fetch.from({
+      methods: [{ name: 'test', intent: 'charge', createCredential: async () => 'credential' }],
+      authorize: async () => {
+        throw new Error('unexpected payment')
+      },
+      fetch: send as typeof globalThis.fetch,
+    })
+    const request = new Request(url, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Mcp-Method': 'tools/call',
+      },
+      method: 'POST',
+      body: Uint8Array.of(0xff, 0xfe, 0x00, 0x01),
+    })
+    await expect(fetch(request)).rejects.toThrow('Cannot check this MCP request')
+    expect(send).not.toHaveBeenCalled()
+  })
+
   test('checks elapsed time even when empty chunks starve timers', async () => {
     const { fetch, createCredential } = setup([url])
     const stream = new ReadableStream({

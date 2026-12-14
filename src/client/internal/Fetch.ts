@@ -466,8 +466,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       // A canceled request is never sent, even when its body was cut short to stop reading it.
       signal?.throwIfAborted()
       if (
-        isMcpRequest(initialHeaders) &&
-        mayBeJsonBody(initialHeaders) &&
+        // `Mcp-Method` marks the request as MCP whatever its Content-Type says.
+        (initialHeaders.has('mcp-method') ||
+          (isMcpRequest(initialHeaders) && mayBeJsonBody(initialHeaders))) &&
         input instanceof Request &&
         init?.body == null &&
         input.body &&
@@ -1555,7 +1556,9 @@ function isMcpRequest(headers: Headers): boolean {
 
 /**
  * Whether the request body may be JSON, so it could carry an MCP tool call: no Content-Type, a
- * JSON one or a text one (a string body defaults to `text/plain`). A body declared as another type (such as `application/octet-stream`) is not MCP.
+ * JSON one or a text one (a string body defaults to `text/plain`). A request that only accepts
+ * MCP responses but declares another body type (such as `application/octet-stream`) is an
+ * ordinary upload.
  */
 function mayBeJsonBody(headers: Headers): boolean {
   const type = headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
