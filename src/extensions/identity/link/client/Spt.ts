@@ -74,7 +74,9 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
     const id = request.id
     // The approval window starts once the user has the link. A token approved after the challenge
     // expires can't pay it.
-    const deadline = Math.min(Date.now() + timeout, terms.expiresAt * 1_000)
+    // `expiresAt` is floored to whole seconds; the challenge carries the exact expiry.
+    const expires = Date.parse(terms.challenge.expires ?? '') || terms.expiresAt * 1_000
+    const deadline = Math.min(Date.now() + timeout, expires)
     let shown: string | undefined
     while (pending(request)) {
       const action = request.status_details?.requires_action?.next_action
@@ -115,12 +117,12 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
       const token = approved?.shared_payment_token?.id
       if (token) {
         // A late timer or a slow read can end after the challenge expires; its token can't pay it.
-        if (Date.now() >= terms.expiresAt * 1_000)
+        if (Date.now() >= expires)
           throw new Error(`Link spend request ${id} wasn't approved before the challenge expired.`)
         return token
       }
       const delay = tokenRetryDelays[attempt]
-      if (delay === undefined || Date.now() + delay >= terms.expiresAt * 1_000)
+      if (delay === undefined || Date.now() + delay >= expires)
         throw new Error(`Link spend request ${id} has no Shared Payment Token.`)
       await sleep(delay)
     }
@@ -253,7 +255,11 @@ export declare namespace spt {
     readonly networkId: string
     /** When the challenge expires, in Unix seconds. */
     readonly expiresAt: number
-    readonly challenge: { readonly id: string }
+    readonly challenge: {
+      readonly id: string
+      /** When the challenge expires, as an ISO 8601 timestamp with milliseconds. */
+      readonly expires?: string | undefined
+    }
   }
 
   /** The fields of a Link spend request the callback reads. */

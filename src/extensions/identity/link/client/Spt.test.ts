@@ -407,6 +407,42 @@ describe('Link.Client.spt', () => {
         "Link spend request lsrq_agent wasn't approved before the challenge expired.",
       )
     })
+
+    describe('a challenge that expires in a fractional second', () => {
+      // `expiresAt` floors the challenge's expiry to whole seconds; the exact expiry decides.
+      function fractional(readAt: (expiresAt: number, expires: number) => number) {
+        const expiresAt = Math.floor(Date.now() / 1000) + 2
+        const expires = expiresAt * 1_000 + 900
+        const link: Link.Client.spt.Config['link'] = {
+          spendRequests: {
+            create: async () => ({ id: 'lsrq_new', status: 'created' }),
+            requestApproval: async () => ({ approval_url: 'https://app.link.com/approve' }),
+            async retrieve(_id, options) {
+              if (options) {
+                const wait = readAt(expiresAt, expires) - Date.now()
+                await new Promise((resolve) => setTimeout(resolve, Math.max(wait, 0)))
+              }
+              return approved()
+            },
+          },
+        }
+        return Link.Client.spt({ link, spendRequestId: 'lsrq_agent' })({
+          ...terms,
+          challenge: { ...terms.challenge, expires: new Date(expires).toISOString() },
+          expiresAt,
+        })
+      }
+
+      test('accepts a token read after the floored second but before the challenge expires', async () => {
+        await expect(fractional((expiresAt) => expiresAt * 1_000 + 300)).resolves.toBe('spt_123')
+      })
+
+      test('refuses a token read after the challenge expires', async () => {
+        await expect(fractional((_, expires) => expires + 100)).rejects.toThrow(
+          "Link spend request lsrq_agent wasn't approved before the challenge expired.",
+        )
+      })
+    })
   })
 })
 
