@@ -1029,6 +1029,7 @@ async function submitSubscriptionPayment(parameters: {
                 {
                   chainId: resolvedChainId,
                   gas: (prepared.gas ?? 0n) + 5_000n,
+                  keyAuthorization: baseTransaction.keyAuthorization,
                   maxFeePerGas: prepared.maxFeePerGas,
                 },
                 feePayerPolicy,
