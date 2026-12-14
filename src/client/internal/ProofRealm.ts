@@ -55,8 +55,14 @@ export function assertWithoutOrigin(
  */
 export function isProof(challenge: Challenge.Challenge): boolean {
   if (challenge.method !== 'tempo' || challenge.intent !== 'charge') return false
+  return isProofAmount(challenge.request.amount)
+}
+
+/** Classify ordinary decimal amounts without constructing an unbounded bigint. */
+export function isProofAmount(amount: unknown): boolean {
+  if (typeof amount === 'string' && /^\d+$/.test(amount)) return /^0+$/.test(amount)
   try {
-    return BigInt(challenge.request.amount as never) === 0n
+    return BigInt(amount as never) === 0n
   } catch {
     return false
   }

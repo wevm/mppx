@@ -473,3 +473,22 @@ describe('parseChargeTransfer', () => {
     expect(() => Methods.parseChargeTransfer({ ...transfer, ...fields })).toThrow()
   })
 })
+
+test('transfer bounds apply to numeric values rather than padding', () => {
+  const recipient = '0x1111111111111111111111111111111111111111'
+  const amount = '0'.repeat(100) + '2'
+  const transfer = { currency: recipient, recipient, amount }
+  const splits = [{ recipient, amount: '0'.repeat(100) + '1' }]
+  expect(Methods.parseChargeTransfer({ ...transfer, methodDetails: { splits } }).amount).toBe(
+    amount,
+  )
+  expect(() =>
+    Methods.parseChargeTransfer({ ...transfer, amount: '0'.repeat(100) + (1n << 256n).toString() }),
+  ).toThrow()
+  expect(() =>
+    Methods.parseChargeTransfer({ ...transfer, methodDetails: { splits: [] } }),
+  ).toThrow()
+  expect(() =>
+    Methods.parseChargeTransfer({ ...transfer, methodDetails: { zones: '11' } }),
+  ).toThrow()
+})

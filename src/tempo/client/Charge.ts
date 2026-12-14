@@ -23,6 +23,7 @@ import { tempo as tempo_chain } from 'viem/tempo/chains'
 
 import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
+import { isProofAmount } from '../../client/internal/ProofRealm.js'
 import * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Credential from '../../Credential.js'
 import * as Currency from '../../Currency.js'
@@ -632,11 +633,6 @@ export function charge(parameters: charge.Parameters = {}) {
     { constraints: SpendHooks.Constraints | undefined; promise: Promise<string> }
   >()
   const createCredential: typeof method.createCredential = async (options) => {
-    // Validate once before signing or joining a signing. Offer selection stays lazy,
-    // and zero-amount proofs do not encode a transfer.
-    const { request } = options.challenge
-    if (typeof request.amount !== 'string' || !/^0+$/.test(request.amount))
-      Methods.parseChargeTransfer(request)
     // Enforce client policy on every call, including ones joining a signing.
     assertChallengePolicy(parameters, caps, options.challenge.request)
     const account = options.context?.account ?? parameters.account
@@ -1722,6 +1718,10 @@ function assertChallengePolicy(
   fee?: bigint | undefined,
 ) {
   const { methodDetails, recipient } = request
+
+  // Selection, spending authorization and signing must agree on payable offers.
+  // Zero-amount proofs have no transfer and use the realm guard's classification.
+  if (!isProofAmount(request.amount)) Methods.parseChargeTransfer(request)
 
   // Chain pinning: reject a challenge whose chain ID conflicts with the pinned one.
   const challengeChainId = methodDetails?.chainId

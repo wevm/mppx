@@ -14,14 +14,24 @@ export const chargeModes = ['push', 'pull'] as const
 export type ChargeMode = (typeof chargeModes)[number]
 export type SubscriptionPeriodCountInput = string | number | bigint
 
+// Zone IDs the payee accepts withdrawals from, or true for any Zone on the challenge's chain.
+const chargeZones = z.optional(
+  z.union([
+    z.literal(true),
+    z.array(z.number().check(z.refine(Zone.isId, 'Invalid Zone ID'))).check(z.minLength(1)),
+  ]),
+)
+
 const transferAddress = z.pipe(
   z.address(),
   z.transform((value) => value as Address),
 )
 const atomicAmount = z.string().check(
   z.refine((value) => {
-    if (!/^\d{1,78}$/.test(value)) return false
-    const amount = BigInt(value)
+    // Bound conversion by significant digits; keep the original wire value.
+    const digits = value.replace(/^0+/, '')
+    if (!/^\d{1,78}$/.test(digits)) return false
+    const amount = BigInt(digits)
     return amount > 0n && amount < 1n << 256n
   }),
 )
@@ -35,6 +45,7 @@ const chargeTransfer = z.looseObject({
       chainId: z.optional(z.int().check(z.positive())),
       feePayer: z.optional(z.boolean()),
       machineTokenEnabled: z.optional(z.boolean()),
+      zones: chargeZones,
       memo: z.optional(z.hash()),
       supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
       splits: z.optional(
@@ -46,7 +57,7 @@ const chargeTransfer = z.looseObject({
               memo: z.optional(z.hash()),
             }),
           )
-          .check(z.maxLength(10)),
+          .check(z.minLength(1), z.maxLength(10)),
       ),
     }),
   ),
@@ -203,15 +214,7 @@ export const charge = Method.from({
           recipient: z.optional(z.string()),
           splits: z.optional(z.array(split).check(z.minLength(1), z.maxLength(10))),
           supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
-          // Zone IDs the payee accepts withdrawals from, or true for any Zone on the challenge's chain.
-          zones: z.optional(
-            z.union([
-              z.literal(true),
-              z
-                .array(z.number().check(z.refine(Zone.isId, 'Invalid Zone ID')))
-                .check(z.minLength(1)),
-            ]),
-          ),
+          zones: chargeZones,
         })
         .check(
           z.refine(({ amount, decimals, splits }) => {
