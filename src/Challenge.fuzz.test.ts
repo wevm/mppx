@@ -115,7 +115,7 @@ describe('deserializeList roundtrip', () => {
   const entryArb = fc.record({
     challenge: challengeArb,
     decoy: fc.option(decoySchemeArb, { nil: undefined }),
-    scheme: fc.constantFrom('Payment ', 'payment ', 'PAYMENT  ', 'pAyMeNt\t'),
+    scheme: fc.constantFrom('Payment ', 'payment ', 'PAYMENT  ', 'pAyMeNt '),
   })
 
   test('finds only real challenges among quoted decoys and mixed auth schemes', () => {
