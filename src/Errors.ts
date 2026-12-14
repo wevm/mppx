@@ -754,6 +754,15 @@ export declare namespace PaymentLimitExceededError {
 }
 
 /**
+ * A payment method can't offer a charge for this request, such as a Stripe crypto charge whose
+ * quoted amount is under 0.01. A route made with `compose()` drops only that offer and serves the
+ * others. A route with one method fails the request with this error.
+ */
+export class OfferUnavailableError extends Error {
+  override readonly name = 'OfferUnavailableError'
+}
+
+/**
  * No credential was provided but payment is required.
  */
 export class PaymentRequiredError extends PaymentError {

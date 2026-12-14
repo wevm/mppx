@@ -1,3 +1,4 @@
+import * as Errors from '../../Errors.js'
 import * as EvmAssets from '../../evm/Assets.js'
 import { charge as evmCharge } from '../../evm/server/Charge.js'
 import type * as Method from '../../Method.js'
@@ -562,6 +563,24 @@ function createPaymentSuccessHandler(
 }
 
 /**
+ * Refuses a crypto charge Stripe can't record. `canOffer` drops such offers from a composed route
+ * before they're built, but a route with one method doesn't run it, so without this check a
+ * sub-cent charge is offered, paid and never recorded. Runs on each request's resolved amount,
+ * so it never sees an offer `canOffer` already dropped. When a `request` hook quotes under
+ * 0.01, a composed route drops only this offer (see `Errors.OfferUnavailableError`). A
+ * zero-amount proof moves no funds and is allowed.
+ */
+function assertRecordableAmount(request: unknown) {
+  const amount = (request as { amount?: unknown } | undefined)?.amount
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
+  const raw = BigInt(amount)
+  if (raw > 0n && raw < 10_000n)
+    throw new Errors.OfferUnavailableError(
+      `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
+    )
+}
+
+/**
  * Extends a rail's server-only input with Stripe PaymentIntent options while
  * keeping its canonical request unchanged. The schema strips the options
  * before challenge serialization, and delegated lifecycle hooks receive the
@@ -599,6 +618,11 @@ function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
     async request(context: Method.RequestContext<Method.AnyServer>) {
       const { paymentIntentOptions, ...request } = context.request
       const resolved = baseRequest ? await baseRequest({ ...context, request }) : request
+      let parsed: unknown
+      try {
+        parsed = baseSchema.parse(resolved)
+      } catch {}
+      assertRecordableAmount(parsed)
       // Keep the server-only value in requestInput for the success hook. The
       // schema transform above still excludes it from the signed challenge.
       return { ...resolved, paymentIntentOptions }

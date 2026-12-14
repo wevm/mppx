@@ -1,4 +1,4 @@
-import { Challenge, Credential } from 'mppx'
+import { Challenge, Credential, Errors } from 'mppx'
 import { Mppx, stripe } from 'mppx/server'
 import { describe, expect, test, vi } from 'vp/test'
 
@@ -1109,4 +1109,120 @@ describe('Stripe session settlement recording', () => {
       session.mockRestore()
     }
   })
+})
+
+describe('stripe.create() minimum amount', () => {
+  // canOffer only runs in compose(), so a route with one method needs its own check.
+  const depositAddress = '0x1111111111111111111111111111111111111111'
+
+  function createBase() {
+    const mp = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+    })
+    return mp.base.charge({
+      recipient: depositAddress as stripe.DepositAddress<'base'>,
+      x402: {
+        facilitator: {
+          verify: async () => ({ isValid: true }),
+          settle: async () => ({}),
+        } as any,
+      },
+    })
+  }
+
+  function createRoute(amount: string) {
+    const mppx = Mppx.create({
+      methods: [createBase()],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    return { byIntent: mppx.charge({ amount }), byMethod: mppx.evm.charge({ amount }) }
+  }
+
+  test('refuses an amount under 1 cent on a route with one method', async () => {
+    const { byIntent, byMethod } = createRoute('0.001')
+    await expect(byIntent(new Request('https://example.com/paid'))).rejects.toThrow(
+      "Stripe can't record a crypto charge under 0.01",
+    )
+    await expect(byMethod(new Request('https://example.com/paid'))).rejects.toThrow(
+      Errors.OfferUnavailableError,
+    )
+  })
+
+  test('still offers 1 cent', async () => {
+    const { byIntent, byMethod } = createRoute('0.01')
+    expect((await byIntent(new Request('https://example.com/paid'))).status).toBe(402)
+    expect((await byMethod(new Request('https://example.com/paid'))).status).toBe(402)
+  })
+
+  test('still offers a zero-amount proof', async () => {
+    const { byMethod } = createRoute('0')
+    expect((await byMethod(new Request('https://example.com/paid'))).status).toBe(402)
+  })
+
+  test('a composed route drops only the sub-cent Stripe offer', async () => {
+    const base = createBase()
+    const rail = createOtherRail()
+    const mppx = Mppx.create({
+      methods: [base, rail],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const handle = mppx.compose([base, { amount: '0.001' }], [rail, { amount: '1' }])
+    const result = await handle(new Request('https://example.com/paid'))
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const challenges = Challenge.fromResponseList(result.challenge)
+    expect(challenges.map((challenge) => challenge.method)).toEqual(['solana'])
+  })
+
+  test('a composed route drops only a Stripe offer whose quote is under 1 cent', async () => {
+    const base = createBase()
+    // A request hook that quotes under 0.01 after canOffer approved the configured amount.
+    const quoted = {
+      ...base,
+      request: (context: any) =>
+        base.request!({ ...context, request: { ...context.request, amount: '0.005' } }),
+    } as typeof base
+    const rail = createOtherRail()
+    const mppx = Mppx.create({
+      methods: [quoted, rail],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const handle = mppx.compose([quoted, { amount: '1' }], [rail, { amount: '1' }])
+    const result = await handle(new Request('https://example.com/paid'))
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const challenges = Challenge.fromResponseList(result.challenge)
+    expect(challenges.map((challenge) => challenge.method)).toEqual(['solana'])
+
+    // With no other offer left, the route fails as a route with one method does.
+    const alone = mppx.compose([quoted, { amount: '1' }])
+    await expect(alone(new Request('https://example.com/paid'))).rejects.toThrow(
+      Errors.OfferUnavailableError,
+    )
+  })
+
+  function createOtherRail() {
+    return Method.toServer(
+      Method.from({
+        name: 'solana',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async verify() {
+          return {
+            method: 'solana',
+            reference: 'ref',
+            status: 'success',
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+  }
 })
