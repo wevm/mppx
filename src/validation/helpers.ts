@@ -67,7 +67,7 @@ export async function fetchWithTimeout(
     const options = {
       [skipPayment]: true,
       ...init,
-      redirect: 'error' as const,
+      redirect: init.redirect === 'manual' ? ('manual' as const) : ('error' as const),
       signal: controller.signal,
     }
     return identity
