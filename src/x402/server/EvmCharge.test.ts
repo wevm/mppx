@@ -1,10 +1,11 @@
-import { type Receipt, Store } from 'mppx'
+import { Challenge, Method, type Receipt, Store, z } from 'mppx'
 import { Types as evm_Types } from 'mppx/evm'
 import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
 import { Header as x402_Header, Types as x402_Types, type PaymentPayload } from 'mppx/x402'
 import { privateKeyToAccount } from 'viem/accounts'
-import { describe, expect, test } from 'vp/test'
+import { describe, expect, expectTypeOf, test } from 'vp/test'
+import * as Http from '~test/Http.js'
 
 import * as RouteBinding from '../internal/RouteBinding.js'
 import * as TempoSettlement from '../internal/TempoSettlement.js'
@@ -1360,7 +1361,140 @@ describe('x402 evm charge with settle: after-handler', () => {
 
     const result = await route(await paidRequest(route))
     if (result.status !== 200) throw new Error()
-    await expect(result.withReceipt()).rejects.toThrow()
+    expect(() => (result.withReceipt as () => unknown)()).toThrow(
+      'withReceipt() requires a response argument',
+    )
     expect(reached).toEqual(['verify'])
+  })
+
+  test('one Credential runs the handler once', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    // A concurrent copy can't run the handler while the first is in flight.
+    expect((await route(paid.clone())).status).toBe(402)
+    expect((await first.withReceipt(Response.json({ ok: true }))).status).toBe(200)
+    // Nor can a copy sent after it settled.
+    expect((await route(paid.clone())).status).toBe(402)
+    expect(reached.filter((step) => step === 'settle')).toEqual(['settle'])
+  })
+
+  test('a failed handler frees the Credential for a retry', async () => {
+    const { mppx } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    await first.withReceipt(new Response('boom', { status: 500 }))
+    const retry = await route(paid.clone())
+    expect(retry.status).toBe(200)
+  })
+
+  test('cancels the handler body when settlement fails', async () => {
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            facilitator: {
+              ...createFacilitator().facilitator,
+              async settle(_payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) {
+                return {
+                  errorReason: 'transaction_failed',
+                  network: requirements.network,
+                  success: false,
+                  transaction: '',
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    let cancelled = false
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true
+      },
+    })
+    expect((await result.withReceipt(new Response(body))).status).toBe(402)
+    expect(cancelled).toBe(true)
+  })
+
+  test('compose() and Mppx.toNodeListener refuse it', async () => {
+    const { mppx } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    expect(() =>
+      mppx.compose(['evm/charge', { amount: '0.25', settle: 'after-handler' }] as never),
+    ).toThrow("compose() doesn't support routes with settle: 'after-handler' yet.")
+
+    const listener = Mppx.toNodeListener(route as never)
+    let error: unknown
+    const server = await Http.createServer(async (req, res) => {
+      try {
+        await listener(req, res)
+      } catch (e) {
+        error = e
+      }
+      if (!res.headersSent) res.end()
+    })
+    try {
+      const challenge = readChallenge(await fetch(server.url))
+      const paid = request(
+        server.url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      )
+      await fetch(server.url, { headers: paid.headers })
+      expect(String(error)).toContain("Mppx.toNodeListener doesn't support settle: 'after-handler'")
+    } finally {
+      server.close()
+    }
+  })
+
+  test("leaves a Method's own settle input in its request", async () => {
+    const custom = Method.toServer(
+      Method.from({
+        name: 'custom',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string(), settle: z.string() }),
+        },
+      }),
+      {
+        async verify() {
+          return {
+            method: 'custom',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+    const mppx = Mppx.create({ methods: [custom], secretKey })
+    const result = await mppx.custom.charge({ amount: '1', settle: 'after-handler' })(request(url))
+    if (result.status !== 402) throw new Error()
+    expect(Challenge.fromResponse(result.challenge).request.settle).toBe('after-handler')
+  })
+
+  test('types withReceipt as async', async () => {
+    const { mppx } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    expectTypeOf(result.withReceipt).returns.toEqualTypeOf<Promise<Response>>()
   })
 })

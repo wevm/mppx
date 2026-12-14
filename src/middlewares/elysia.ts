@@ -96,6 +96,11 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     if (managementResponse) return managementResponse
     const supportsStreamingReceipts = Mppx_core.supportsStreamingReceipts(result)
     if (legacyRegistration) {
+      if (Mppx_core.settlesAfterHandler(result))
+        return new Response(
+          "settle: 'after-handler' requires paired beforeHandle and afterHandle registration.",
+          { status: 500 },
+        )
       if (supportsStreamingReceipts)
         return new Response(
           'Streaming payment hooks require paired beforeHandle and afterHandle registration.',
