@@ -209,16 +209,17 @@ export function from(provers: readonly Types.Prover[]): Client {
       if (Credential.extractPaymentScheme(value) !== null) protectedHeaders.add(name.toLowerCase())
     for (const [name, value] of headers)
       if (!protectedHeaders.has(name.toLowerCase())) merged.set(name, value)
-    let sent = new Request(source, {
-      headers: merged,
-      redirect: request.redirect === 'follow' ? 'error' : request.redirect,
-    })
+    const redirect = request.redirect === 'follow' ? 'error' : request.redirect
+    let sent = new Request(source, { headers: merged, redirect })
     try {
       for (const prover of scoped) sent = await prover.prove(sent, attempt)
     } catch (error) {
       discard(sent)
       throw error
     }
+    // A prover may rebuild the Request with the default 'follow', which would send its proof and
+    // the body to wherever the server redirects, plain HTTP included.
+    if (sent.redirect !== redirect) sent = new Request(sent, { redirect })
     if (proceed && !proceed()) {
       discard(sent)
       return undefined
