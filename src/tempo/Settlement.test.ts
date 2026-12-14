@@ -73,7 +73,7 @@ test('a missing receipt leaves the hash pending without resubmission', async () 
     return null
   })
   const client = createClient({ transport: custom({ request }, { retryCount: 0 }) })
-  expect(await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 50 })).toEqual({
+  expect(await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 50 })).toMatchObject({
     status: 'unknown',
     hash,
   })
@@ -135,4 +135,82 @@ test('tracks the final fee payer signature', async () => {
     method: 'eth_getTransactionReceipt',
     params: [finalHash],
   })
+})
+
+test.each([-32601, -32602, -32003])(
+  'reports explicit RPC refusal %i without polling',
+  async (code) => {
+    const request = vi.fn(async () => {
+      throw { code, message: 'Request rejected' }
+    })
+    const client = createClient({ transport: custom({ request }, { retryCount: 0 }) })
+    expect(await Settlement.broadcast(client, { prepare })).toMatchObject({
+      status: 'rejected',
+      hash,
+      cause: { code },
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  },
+)
+
+const confirmed = { status: '0x1', transactionHash: hash, logs: [], blockNumber: '0x1' }
+test('recovers an unusable send receipt by exact hash', async () => {
+  const client = createClient({
+    transport: custom({
+      request: async ({ method }) =>
+        method === 'eth_sendRawTransactionSync'
+          ? { ...confirmed, transactionHash: other }
+          : confirmed,
+    }),
+  })
+  expect(await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 500 })).toMatchObject(
+    { status: 'success', hash },
+  )
+})
+
+test('a late send can confirm while recovery is pending, without starting more lookups', async () => {
+  vi.useFakeTimers()
+  try {
+    const request = vi.fn(async ({ method }) => {
+      const send = method === 'eth_sendRawTransactionSync'
+      await new Promise((resolve) => setTimeout(resolve, send ? 85 : 150))
+      return send ? confirmed : null
+    })
+    const client = createClient({
+      pollingInterval: 5,
+      transport: custom({ request }, { retryCount: 0 }),
+    })
+    const result = Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 100 })
+    await vi.advanceTimersByTimeAsync(90)
+    expect(await result).toMatchObject({ status: 'success', hash })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('wall clock jumps do not extend recovery or leave a watcher', async () => {
+  vi.useFakeTimers()
+  try {
+    const request = vi.fn(async ({ method }) => {
+      if (method === 'eth_sendRawTransactionSync') {
+        vi.setSystemTime(Date.now() - 60_000)
+        throw new Error('Disconnected')
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      return null
+    })
+    const client = createClient({
+      pollingInterval: 5,
+      transport: custom({ request }, { retryCount: 0 }),
+    })
+    const result = Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 100 })
+    await vi.advanceTimersByTimeAsync(101)
+    expect(await result).toMatchObject({ status: 'unknown', hash })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })

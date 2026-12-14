@@ -19,6 +19,7 @@ import {
   sendRawTransactionSync,
   signTransaction,
   verifyTypedData,
+  waitForTransactionReceipt,
   call as viem_call,
 } from 'viem/actions'
 import { Abis, Actions, Transaction } from 'viem/tempo'
@@ -47,7 +48,7 @@ import type * as z from '../../zod.js'
 import * as Attribution from '../Attribution.js'
 import * as Account from '../internal/account.js'
 import * as TempoAddress from '../internal/address.js'
-import { recoverReceipt, withDeadline } from '../internal/broadcast.js'
+import { isAmbiguousBroadcastError } from '../internal/broadcast.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
@@ -1187,7 +1188,23 @@ export function charge<const parameters extends charge.Parameters>(
                 duplicateElsewhere =
                   isDuplicateBroadcastError(broadcastError) &&
                   !(await isOwnBroadcast(store, finalHash, challenge.id))
-                const recovered = await recoverReceipt(client, finalHash, deadline, validUntil)
+                // The node may have accepted the transaction, so poll for its receipt.
+                const timeout = Math.min(deadline, validUntil) - Date.now()
+                let recovered: TransactionReceipt | undefined
+                if (timeout > 0)
+                  recovered = await waitForTransactionReceipt(client, {
+                    checkReplacement: false,
+                    hash: finalHash,
+                    timeout,
+                  }).catch(() => undefined)
+                // When the validity cap ends polling, a transaction mined just before
+                // `validBefore` may only now be visible, so look it up exactly once more.
+                if (!recovered && validUntil < deadline)
+                  recovered = await withDeadline(
+                    getTransactionReceipt(client, { hash: finalHash }),
+                    Math.max(deadline, Date.now() + client.pollingInterval),
+                    broadcastError,
+                  ).catch(() => undefined)
                 if (!recovered)
                   throw new BroadcastOutcomeUnknownError({
                     cause: broadcastError,
@@ -2294,45 +2311,6 @@ async function isActiveAccessKey(
 /** The most splits a charge request may carry (`req-tempo-charge-042`). */
 const maxSplits = 10
 
-const ambiguousErrorNames = new Set([
-  'AbortError',
-  'SocketClosedError',
-  'TimeoutError',
-  'WaitForTransactionReceiptTimeoutError',
-])
-
-/**
- * Whether a failed synchronous broadcast may still have reached the mempool,
- * so its receipt is worth polling for. Every other error is a definitive
- * rejection (e.g. method not found, invalid params, insufficient funds).
- *
- * Ambiguous outcomes, matched anywhere in the `cause` chain:
- * - Timeouts and aborts: errors named `TimeoutError` or `AbortError`, or the
- *   local confirmation deadline (`WaitForTransactionReceiptTimeoutError`).
- * - Lost connections: `SocketClosedError`, or an `HttpRequestError` with no
- *   status (network failure) or a 5xx status.
- * - JSON-RPC code `4`: the EIP-7966 timeout for a pooled, unconfirmed transaction.
- * - Messages containing the words "already known" or "known transaction": already
- *   pooled ("unknown transaction type" does not match).
- * - Tempo's `ExpiringNonceReplay`: an expiring-nonce transaction with this hash was
- *   already accepted, such as when a transport retries a send the node took.
- */
-function isAmbiguousBroadcastError(error: unknown): boolean {
-  for (let cause = error; cause; cause = (cause as { cause?: unknown }).cause) {
-    if (typeof cause !== 'object') return false
-    const { code, message, name, status } = cause as Record<string, unknown>
-    if (name === 'HttpRequestError') return status === undefined || Number(status) >= 500
-    if (ambiguousErrorNames.has(name as string)) return true
-    if (code === 4) return true
-    if (
-      typeof message === 'string' &&
-      /\balready ?known\b|\bknown transaction\b|\bExpiringNonceReplay\b/i.test(message)
-    )
-      return true
-  }
-  return false
-}
-
 /**
  * Whether a failed synchronous broadcast says the node already holds the
  * transaction ("already known", "known transaction" or Tempo's
@@ -2349,6 +2327,25 @@ function isDuplicateBroadcastError(error: unknown): boolean {
       return true
   }
   return false
+}
+
+/** Rejects with `error` if `promise` has not settled by `deadline` (epoch ms). */
+async function withDeadline<value>(
+  promise: Promise<value>,
+  deadline: number,
+  error: unknown,
+): Promise<value> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(error), deadline - Date.now())
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** @internal */

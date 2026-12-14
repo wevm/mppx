@@ -1,13 +1,14 @@
 import { TxEnvelopeTempo } from 'ox/tempo'
 import { type Client, type Hash, type Hex, type TransactionReceipt, keccak256 } from 'viem'
-import { sendRawTransactionSync } from 'viem/actions'
+import { getTransactionReceipt, sendRawTransactionSync } from 'viem/actions'
 
-import { recoverReceipt, withDeadline } from './internal/broadcast.js'
+import { isAmbiguousBroadcastError } from './internal/broadcast.js'
 
-/** Only a failed preparation or a confirmed revert rules out a transfer. */
+/** A node rejection describes this submission only, not any earlier attempts. */
 export type Outcome =
   | { status: 'notSubmitted'; cause: unknown }
-  | { status: 'unknown'; hash: Hash }
+  | { status: 'rejected'; hash: Hash; cause: unknown }
+  | { status: 'unknown'; hash: Hash; cause?: unknown }
   | { status: 'success' | 'reverted'; hash: Hash; receipt: TransactionReceipt }
 
 /**
@@ -45,28 +46,73 @@ export async function broadcast(
     return { status: 'notSubmitted', cause }
   }
 
-  const start = Date.now()
+  // The RPC timeout starts recovery, not a second submission. Keep listening
+  // to the send until the same relative timer ends both paths.
   const sendTimeout = Math.floor((timeout * 2) / 3)
-  let receipt: TransactionReceipt | undefined
-  try {
-    receipt = await withDeadline(
-      sendRawTransactionSync(client, {
-        serializedTransaction,
-        throwOnReceiptRevert: false,
-        timeout: sendTimeout,
-      }),
-      start + sendTimeout,
-      new Error('Transaction confirmation timed out'),
+  return new Promise<Outcome>((resolve) => {
+    let done = false
+    let cause: unknown
+    let polling = false
+    const deadline = setTimeout(
+      () => finish({ status: 'unknown', hash, ...(cause !== undefined && { cause }) }),
+      timeout,
     )
-  } catch {
-    // A transport failure cannot tell us whether the node accepted the transaction.
-    receipt = await recoverReceipt(client, hash, start + timeout).catch(() => undefined)
-  }
-  if (
-    typeof receipt?.transactionHash !== 'string' ||
-    receipt.transactionHash.toLowerCase() !== hash ||
-    (receipt.status !== 'success' && receipt.status !== 'reverted')
+    let timer = setTimeout(recover, sendTimeout)
+
+    function finish(outcome: Outcome) {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      clearTimeout(deadline)
+      resolve(outcome)
+    }
+
+    function accept(receipt: TransactionReceipt | undefined) {
+      if (
+        typeof receipt?.transactionHash !== 'string' ||
+        receipt.transactionHash.toLowerCase() !== hash ||
+        (receipt.status !== 'success' && receipt.status !== 'reverted')
+      )
+        return false
+      finish({ status: receipt.status, hash, receipt })
+      return true
+    }
+
+    // Single lookups avoid creating a block watcher that outlives the caller.
+    async function recover() {
+      if (done || polling) return
+      clearTimeout(timer)
+      polling = true
+      const receipt = await getTransactionReceipt(client, { hash }).catch(() => undefined)
+      polling = false
+      if (!done && !accept(receipt)) timer = setTimeout(recover, client.pollingInterval)
+    }
+
+    void sendRawTransactionSync(client, {
+      serializedTransaction,
+      throwOnReceiptRevert: false,
+      timeout: sendTimeout,
+    }).then(
+      (receipt) => {
+        if (!accept(receipt)) void recover()
+      },
+      (error: unknown) => {
+        if (isRejection(error)) return finish({ status: 'rejected', hash, cause: error })
+        cause = error
+        void recover()
+      },
+    )
+  })
+}
+
+// Only explicit JSON-RPC request errors are conclusive. Transport failures,
+// generic node errors and duplicate submissions still need receipt lookup.
+function isRejection(error: unknown) {
+  if (!error || typeof error !== 'object' || !('code' in error)) return false
+  const { code } = error
+  // JSON-RPC invalid request/method/params and EIP-1474 rejected/unsupported.
+  return (
+    (code === -32600 || code === -32601 || code === -32602 || code === -32003 || code === -32004) &&
+    !isAmbiguousBroadcastError(error)
   )
-    return { status: 'unknown', hash }
-  return { status: receipt.status, hash, receipt }
 }
