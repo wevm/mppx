@@ -13,6 +13,10 @@ updates:
       default-days: 7
     open-pull-requests-limit: 10
     groups:
+      # The examples and adapters must compile against one x402 core.
+      x402:
+        patterns: ['@x402/*']
+        update-types: [minor, patch]
       npm-production:
         dependency-type: production
         update-types: [minor, patch]
