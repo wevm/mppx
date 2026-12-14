@@ -34,8 +34,6 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
   const interval = config.pollInterval ?? 2_000
   const timeout = config.timeout ?? 30 * 60 * 1_000
   return async (terms) => {
-    // A token approved after the challenge expires can't pay it.
-    const deadline = Math.min(Date.now() + timeout, terms.expiresAt * 1_000)
     let request: spt.SpendRequest
     if (config.spendRequestId !== undefined) {
       const existing = await config.link.spendRequests.retrieve(config.spendRequestId)
@@ -54,7 +52,14 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
         network_id: terms.networkId,
         ...(config.paymentMethod !== undefined && { payment_details: config.paymentMethod }),
         ...(config.test !== undefined && { test: config.test }),
-        ...config.create,
+        // Only these keys, so nothing replaces the fields bound to the challenge.
+        ...(config.create?.approve !== undefined && { approve: config.create.approve }),
+        ...(config.create?.request_approval !== undefined && {
+          request_approval: config.create.request_approval,
+        }),
+        ...(config.create?.use_approval_policy !== undefined && {
+          use_approval_policy: config.create.use_approval_policy,
+        }),
       })
       if (pending(request)) {
         // With `request_approval`, Link requests approval as it creates the spend request.
@@ -65,6 +70,9 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
       }
     }
     const id = request.id
+    // The approval window starts once the user has the link. A token approved after the challenge
+    // expires can't pay it.
+    const deadline = Math.min(Date.now() + timeout, terms.expiresAt * 1_000)
     let shown: string | undefined
     while (pending(request)) {
       const action = request.status_details?.requires_action?.next_action
@@ -77,7 +85,12 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
           spendRequestId: id,
         }
         if (config.onAction) await config.onAction(parameters)
-        else await config.onApproval?.({ approvalUrl: action.action_url, spendRequestId: id })
+        else if (config.onApproval)
+          await config.onApproval({ approvalUrl: action.action_url, spendRequestId: id })
+        else
+          throw new Error(
+            `Link spend request ${id} needs the user to take a step (${action.display_message}) at ${action.action_url}. Pass onAction or onApproval to receive it.`,
+          )
       }
       if (Date.now() >= deadline)
         throw new Error(`Link spend request ${id} wasn't approved before the challenge expired.`)
@@ -163,7 +176,11 @@ export declare namespace spt {
       | undefined
     /** Receives the link the user opens to approve the purchase. */
     readonly onApproval: OnApproval
+    /** Link payment method to pay with. Defaults to the user's default. */
+    readonly paymentMethod?: string | undefined
     readonly spendRequestId?: undefined
+    /** Creates a test token that doesn't charge the payment method. */
+    readonly test?: boolean | undefined
   }
 
   /** Options to pay with a spend request the caller already created, usually approved. */
@@ -172,15 +189,18 @@ export declare namespace spt {
     readonly create?: undefined
     /**
      * Receives the URL of a step the user must take, when there is no `onAction`. The callback
-     * never requests approval for an existing spend request.
+     * never requests approval for an existing spend request. Without either callback, such a step
+     * fails the payment with its URL.
      */
     readonly onApproval?: OnApproval | undefined
+    readonly paymentMethod?: undefined
     /**
      * ID of the spend request to pay with instead of creating one. Its credential type must be
      * `shared_payment_token`, and its amount, currency and Business Network profile must match the
      * challenge. A pending request is polled until the user decides.
      */
     readonly spendRequestId: string
+    readonly test?: undefined
   }
 
   /** Receives an approval link and the spend request it approves. */
@@ -204,10 +224,6 @@ export declare namespace spt {
           spendRequestId: string
         }) => MaybePromise<void>)
       | undefined
-    /** Link payment method to pay with. Defaults to the user's default. */
-    readonly paymentMethod?: string | undefined
-    /** Creates a test token that doesn't charge the payment method. */
-    readonly test?: boolean | undefined
     /** Milliseconds between status checks. @default 2000 */
     readonly pollInterval?: number | undefined
     /**

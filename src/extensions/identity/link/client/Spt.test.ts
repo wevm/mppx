@@ -258,6 +258,24 @@ describe('Link.Client.spt', () => {
     })
   })
 
+  test('starts the approval timeout after onApproval returns', async () => {
+    const { link } = fakeLink(['created', 'pending_approval', 'approved'])
+    const onApproval = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 20)))
+    const spt = Link.Client.spt({ link, context, onApproval, pollInterval: 0, timeout: 10 })
+    await expect(spt(terms)).resolves.toBe('spt_123')
+  })
+
+  test('create extras never replace the challenge-bound fields', async () => {
+    const { link, calls } = fakeLink(['approved'])
+    const create = { amount: 1, approve: true, network_id: 'profile_other' } as never
+    await Link.Client.spt({ link, context, create, onApproval: vi.fn() })(terms)
+    expect(calls.create[0]).toMatchObject({
+      amount: 100,
+      approve: true,
+      network_id: 'profile_test_123',
+    })
+  })
+
   describe('spendRequestId', () => {
     function existingLink(states: Link.Client.spt.SpendRequest[]) {
       const create = vi.fn(async () => ({ id: 'lsrq_new', status: 'created' }))
@@ -302,6 +320,29 @@ describe('Link.Client.spt', () => {
       expect(create).not.toHaveBeenCalled()
       expect(requestApproval).not.toHaveBeenCalled()
       expect(onApproval).not.toHaveBeenCalled()
+    })
+
+    test('fails with the step URL when a step needs the user and no callback receives it', async () => {
+      const { link } = existingLink([
+        {
+          ...approved(),
+          status: 'requires_action',
+          status_details: {
+            requires_action: {
+              next_action: {
+                action_url: 'https://hooks.stripe.com/3ds',
+                display_message: 'Verify with your bank',
+                resolution: 'auto_resume',
+              },
+            },
+          },
+        },
+      ])
+      await expect(
+        Link.Client.spt({ link, pollInterval: 0, spendRequestId: 'lsrq_agent' })(terms),
+      ).rejects.toThrow(
+        'Link spend request lsrq_agent needs the user to take a step (Verify with your bank) at https://hooks.stripe.com/3ds.',
+      )
     })
 
     test('refuses a spend request that does not exist', async () => {
