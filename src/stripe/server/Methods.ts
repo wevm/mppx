@@ -560,6 +560,23 @@ function createPaymentSuccessHandler(
 }
 
 /**
+ * Refuses a crypto charge Stripe can't record. `canOffer` drops such offers from a composed route
+ * before they're built, but a route with one method doesn't run it, so without this check a
+ * sub-cent charge is offered, paid and never recorded. Runs on each request's resolved amount,
+ * so it never sees an offer `canOffer` already dropped. A zero-amount proof moves no funds and
+ * is allowed.
+ */
+function assertRecordableAmount(request: unknown) {
+  const amount = (request as { amount?: unknown } | undefined)?.amount
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
+  const raw = BigInt(amount)
+  if (raw > 0n && raw < 10_000n)
+    throw new Error(
+      `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
+    )
+}
+
+/**
  * Extends a rail's server-only input with Stripe PaymentIntent options while
  * keeping its canonical request unchanged. The schema strips the options
  * before challenge serialization, and delegated lifecycle hooks receive the
@@ -567,20 +584,6 @@ function createPaymentSuccessHandler(
  * the wrapper resolves the options immediately before the terminal operation
  * and retains the result in `requestInput` for payment-success recording.
  */
-/**
- * Refuses a crypto charge Stripe can't record. `canOffer` already drops such offers from a
- * composed route, but a route with one method doesn't run it, so without this check a sub-cent
- * charge is offered, paid and never recorded. Runs when the route is defined for a fixed amount.
- */
-function assertRecordableAmount(request: unknown) {
-  const amount = (request as { amount?: unknown } | undefined)?.amount
-  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
-  if (BigInt(amount) < 10_000n)
-    throw new Error(
-      `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
-    )
-}
-
 function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
   const baseSchema = method.schema.request
   const baseRequest = method.request
@@ -604,15 +607,18 @@ function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
           const { paymentIntentOptions, ...request } = input
           z.optional(PaymentIntent.InputSchema).parse(paymentIntentOptions)
           // Only the base schema's output is included in the challenge.
-          const parsed = baseSchema.parse(request)
-          assertRecordableAmount(parsed)
-          return parsed
+          return baseSchema.parse(request)
         }),
       ),
     },
     async request(context: Method.RequestContext<Method.AnyServer>) {
       const { paymentIntentOptions, ...request } = context.request
       const resolved = baseRequest ? await baseRequest({ ...context, request }) : request
+      let parsed: unknown
+      try {
+        parsed = baseSchema.parse(resolved)
+      } catch {}
+      assertRecordableAmount(parsed)
       // Keep the server-only value in requestInput for the success hook. The
       // schema transform above still excludes it from the signed challenge.
       return { ...resolved, paymentIntentOptions }
