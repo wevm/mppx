@@ -1,3 +1,4 @@
+import { TxEnvelopeTempo } from 'ox/tempo'
 import { type Client, type Hash, type Hex, type TransactionReceipt, keccak256 } from 'viem'
 import { sendRawTransactionSync } from 'viem/actions'
 
@@ -10,7 +11,7 @@ export type Outcome =
   | { status: 'success' | 'reverted'; hash: Hash; receipt: TransactionReceipt }
 
 /**
- * Broadcasts a signed transaction once. The prepare callback must only build and
+ * Broadcasts a signed Tempo transaction once. The prepare callback must only build and
  * sign, never broadcast. Return the final bytes, including any fee payer signature.
  * On an unknown outcome, reconcile the returned hash before attempting another
  * payment. Success confirms execution, not that the calls match a Challenge.
@@ -30,7 +31,15 @@ export async function broadcast(
   let serializedTransaction: Hex
   let hash: Hash
   try {
-    serializedTransaction = await options.prepare()
+    const signed = await options.prepare()
+    if (!signed.startsWith(TxEnvelopeTempo.serializedType))
+      throw new Error('Expected a signed Tempo transaction.')
+    const transaction = TxEnvelopeTempo.deserialize(signed as TxEnvelopeTempo.Serialized)
+    if (!transaction.signature || transaction.feePayerSignature === null)
+      throw new Error('Expected a fully signed Tempo transaction.')
+    // Nodes normalize signature recovery IDs before indexing a transaction.
+    // Send and track the same canonical bytes, even for externally signed input.
+    serializedTransaction = TxEnvelopeTempo.serialize(transaction)
     hash = keccak256(serializedTransaction)
   } catch (cause) {
     return { status: 'notSubmitted', cause }
