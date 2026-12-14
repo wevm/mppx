@@ -243,3 +243,12 @@ test('additional() with custom rail (solana) works via compose', async () => {
 
   expectTypeOf(result.status).toEqualTypeOf<200 | 402>()
 })
+
+test('Stripe rails accept a deposit address as a plain string', () => {
+  const mp = createStripe({ client: {} as any, networkId: 'profile_x', livemode: false })
+  const address: string = '0x0000000000000000000000000000000000000001'
+
+  mp.base.charge({ recipient: address, x402: { facilitator: 'https://x402.org/facilitator' } })
+  mp.tempo.charge({ recipient: address })
+  mp.tempo.session({ recipient: address })
+})

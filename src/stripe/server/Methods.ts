@@ -238,15 +238,17 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     throw new Error('stripe.create() requires a shared atomic `store` for replay protection.')
   let tempoStore = store
   /**
-   * The Tempo replay store, resolved on first use so rails that don't need one never ask. Live
-   * mode never falls back to memory: a replica the environment checks can't recognize would
-   * otherwise accept a Credential another replica already accepted.
+   * The Tempo replay store, resolved on first use so rails that don't need one never ask. Only a
+   * test-mode method on Tempo testnet falls back to memory. Anything that can take real money
+   * (live mode, or a test-mode method pointed at another chain) needs a shared store: a replica
+   * the environment checks can't recognize would otherwise accept a Credential another replica
+   * already accepted.
    */
-  const replayStore = () => {
+  const replayStore = (chainId: number | undefined) => {
     if (tempoStore) return tempoStore
-    if (livemode)
+    if (livemode || chainId !== tempoDefaults.chainId.testnet)
       throw new Error(
-        'stripe.create() needs a shared atomic `store` for Tempo charges and sessions in live mode, such as `Store.redis()` or `Store.postgres()`. Pass `store: Store.memory()` to accept replay protection scoped to this instance.',
+        `stripe.create() needs a shared atomic \`store\` for Tempo charges and sessions ${livemode ? 'in live mode' : `on chain ${chainId ?? 'from the client'}`}, such as \`Store.redis()\` or \`Store.postgres()\`. Pass \`store: Store.memory()\` to accept replay protection scoped to this instance.`,
       )
     tempoStore = fallbackStore('stripe.create')
     return tempoStore
@@ -311,7 +313,12 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
         ...rest,
-        store: replayStore(),
+        store: replayStore(
+          (rest as { chainId?: number }).chainId ??
+            (!livemode && (rest as { testnet?: boolean }).testnet !== false
+              ? tempoDefaults.chainId.testnet
+              : undefined),
+        ),
       }) as Method.AnyServer,
     )
   }
@@ -334,7 +341,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       ...(!livemode && { chainId: tempoDefaults.chainId.testnet }),
       ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
       ...rest,
-      store: replayStore(),
+      store: replayStore(rest.chainId ?? (livemode ? undefined : tempoDefaults.chainId.testnet)),
       canOffer: canOffer
         ? async (context) => cryptoCanOffer(context) && (await canOffer(context))
         : cryptoCanOffer,

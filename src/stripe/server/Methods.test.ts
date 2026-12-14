@@ -6,6 +6,7 @@ import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
 import type { AnyServer } from '../../Method.js'
 import * as Store from '../../Store.js'
+import * as TempoCharge from '../../tempo/server/Charge.js'
 import * as TempoSession from '../../tempo/session/server/Session.js'
 import * as z from '../../zod.js'
 import type { StripeClient } from '../internal/types.js'
@@ -113,9 +114,29 @@ describe('stripe.create() defaultMethods', () => {
       }
     })
 
+    test('a test-mode Tempo method on another chain throws', () => {
+      vi.stubEnv('NODE_ENV', 'test')
+      try {
+        const mp = stripe(parameters())
+        const recipient = tempoAddress as stripe.DepositAddress<'tempo'>
+        expect(() => mp.tempo.charge({ recipient, chainId: 4217 } as never)).toThrow(
+          /needs a shared atomic `store`.*on chain 4217/,
+        )
+        expect(() => mp.tempo.charge({ recipient, testnet: false } as never)).toThrow(
+          /needs a shared atomic `store`/,
+        )
+        expect(() => mp.tempo.session({ recipient, chainId: 4217 } as never)).toThrow(
+          /on chain 4217/,
+        )
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
     test('Tempo methods share one in-memory store outside production', () => {
       vi.stubEnv('NODE_ENV', 'test')
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const charge = vi.spyOn(TempoCharge, 'charge')
       const session = vi
         .spyOn(TempoSession, 'session')
         .mockImplementation(() => ({ name: 'tempo', intent: 'session' }) as never)
@@ -128,7 +149,9 @@ describe('stripe.create() defaultMethods', () => {
         const [first, second] = session.mock.calls.map((call) => call[0]!.store)
         expect(first).toBeDefined()
         expect(second).toBe(first)
+        expect(charge.mock.calls[0]![0]!.store).toBe(first)
       } finally {
+        charge.mockRestore()
         session.mockRestore()
         warnSpy.mockRestore()
         vi.unstubAllEnvs()
