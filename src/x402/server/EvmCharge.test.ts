@@ -731,7 +731,8 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     expect(result.status).toBe(200)
     expect(settled[0]!.payTo).toBe(depositAddress)
     expect(settled[0]!.extra?.tempoSettlement).toBe(tempoPayout)
-    expect(supportedCalls()).toBe(1)
+    // Once for payTo at startup, once to check the network before the first offer.
+    expect(supportedCalls()).toBe(2)
   })
 
   test('facilitator settle extensions reach the Receipt and PAYMENT-RESPONSE', async () => {
@@ -1172,5 +1173,62 @@ describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () =>
     expect(result.status).toBe(200)
     if (!('authorization' in payloads.settle[0]!.payload)) throw new Error()
     expect(payloads.settle[0]!.payload.tempoSettlementSalt).toBe(routeNonce)
+  })
+})
+
+describe('x402 evm charge facilitator network check', () => {
+  const url = 'https://example.com/paid'
+
+  function createRoute(supported: () => Promise<x402_Types.SupportedResponse>) {
+    const calls = { supported: 0 }
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            facilitator: {
+              ...createFacilitator().facilitator,
+              async supported() {
+                calls.supported++
+                return supported()
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    return { calls, route: mppx.evm.charge({ amount: '0.25' }) }
+  }
+
+  test('refuses to offer a network the facilitator does not support', async () => {
+    const { route } = createRoute(async () => ({
+      kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }],
+    }))
+
+    await expect(route(request(url))).rejects.toThrow(
+      "The x402 facilitator does not support exact payments on eip155:84532, so this route can't be paid. It supports: eip155:8453.",
+    )
+  })
+
+  test('offers a supported network and asks the facilitator once', async () => {
+    const { calls, route } = createRoute(async () => ({
+      kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }],
+    }))
+
+    expect((await route(request(url))).status).toBe(402)
+    expect((await route(request(url))).status).toBe(402)
+    expect(calls.supported).toBe(1)
+  })
+
+  test('still offers when GET /supported fails, and asks again next time', async () => {
+    const { calls, route } = createRoute(async () => {
+      throw new Error('facilitator unavailable')
+    })
+
+    expect((await route(request(url))).status).toBe(402)
+    expect((await route(request(url))).status).toBe(402)
+    expect(calls.supported).toBe(2)
   })
 })

@@ -153,6 +153,7 @@ export function resolveOptions(parameters: {
 
 /** Creates the x402 wire path for an EVM charge method. */
 export function createPath(config: ResolvedOptions): Path {
+  const supportsNetwork = facilitatorSupportCheck(config)
   return {
     credentialHeaders: [x402_Types.paymentSignatureHeader],
     getCredential(request) {
@@ -298,12 +299,13 @@ export function createPath(config: ResolvedOptions): Path {
       )
     },
 
-    respondChallenge(options, response) {
+    async respondChallenge(options, response) {
       if (!response) throw new Error('x402 path requires a base challenge response.')
       // A rejection without a Challenge (403, or 400 for more than one credential) gets no offer.
       if (!response.headers.has('WWW-Authenticate')) return response
       const headers = new Headers(response.headers)
       const request = options.challenge.request as Types.ChargeRequest
+      await supportsNetwork(toPaymentRequirements(request, config).network)
       headers.set(
         x402_Types.paymentRequiredHeader,
         x402_Header.encodePaymentRequired({
@@ -356,6 +358,37 @@ export function createPath(config: ResolvedOptions): Path {
         statusText: response.statusText,
       })
     },
+  }
+}
+
+/**
+ * Checks, before the first offer on each network, that the facilitator lists `exact` payments on
+ * it in `GET /supported`. Otherwise a misconfigured server, such as a mainnet charge on a testnet
+ * facilitator, would offer payments that fail only after the buyer has signed. A facilitator
+ * client without `supported()` is not checked, and a failed `GET /supported` is retried on the
+ * next offer instead of blocking payments.
+ */
+function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => Promise<void> {
+  const checked = new Map<string, Promise<string[] | undefined>>()
+  return async (network) => {
+    const supported = config.facilitator?.supported
+    if (!supported) return
+    let kinds = checked.get(network)
+    if (!kinds) {
+      kinds = supported.call(config.facilitator).then(
+        ({ kinds }) => kinds.filter((kind) => kind.scheme === 'exact').map((kind) => kind.network),
+        () => {
+          checked.delete(network)
+          return undefined
+        },
+      )
+      checked.set(network, kinds)
+    }
+    const networks = await kinds
+    if (networks && !networks.includes(network))
+      throw new Error(
+        `The x402 facilitator does not support exact payments on ${network}, so this route can't be paid. It supports: ${networks.join(', ') || 'none'}.`,
+      )
   }
 }
 
