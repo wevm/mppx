@@ -109,6 +109,7 @@ async function serve(argv: string[]) {
     const { Cli } = await import('incur')
     const cli = Cli.create('mppx', {})
     cli.command(validate)
+    if (argv[0] === 'inspect') cli.command((await import('./validate/inspect.js')).default)
     await cli.serve(argv, {
       stdout(s: string) {
         output += s
@@ -1686,5 +1687,51 @@ describe('validateStream: custom payment validator', () => {
     const { paymentSuccessLabel } = await import('../validation/index.js')
     const event = await paymentEvent(async () => [{ severity: 'pass', label: paymentSuccessLabel }])
     expect(event.succeeded).toBe(true)
+  })
+})
+
+test('inspect: prepares one Moderato Credential and replays the exact bytes only after a valid Receipt', async () => {
+  const { Actions } = await import('viem/tempo')
+  const fund = vi.mocked(Actions.faucet.fund)
+  fund.mockClear()
+  const offer = makeChallenge({ header: 'Payment-Authorization' })
+  const credentials: string[] = []
+  const server = await testServer((req, res) => {
+    const value = req.headers['payment-authorization']
+    if (typeof value === 'string') credentials.push(value)
+    if (credentials.length === 1) {
+      res.writeHead(200, {
+        'Payment-Receipt': Receipt.serialize({
+          method: 'tempo',
+          status: 'success',
+          reference: '0x' + '12'.repeat(32),
+          timestamp: new Date().toISOString(),
+        }),
+      })
+    } else {
+      res.writeHead(402, {
+        'WWW-Authenticate': Challenge.serialize({
+          ...offer,
+          id: credentials.length ? 'next' : offer.id,
+        }),
+      })
+    }
+    res.end()
+  })
+  const { output } = await serve(['inspect', server.url, '--pay-testnet', '--replay', '-j'])
+  expect(fund).toHaveBeenCalledOnce()
+  expect(credentials).toHaveLength(2)
+  expect(credentials[0]).toBe(credentials[1])
+  expect(output).not.toContain(credentials[0]!)
+  expect(output).not.toContain('12'.repeat(32))
+  expect(JSON.parse(output)).toMatchObject({
+    outcome: 'replay rejected',
+    payment: 'testnet Receipt parsed',
+    timeline: [
+      { status: 402 },
+      { probe: 'prepare testnet payment' },
+      { status: 200, receipt: true },
+      { status: 402 },
+    ],
   })
 })
