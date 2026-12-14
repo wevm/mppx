@@ -6,14 +6,12 @@ import { isAmbiguousBroadcastError } from './internal/broadcast.js'
 
 /** A node rejection describes this submission only, not any earlier attempts. */
 export type Outcome =
-  | { status: 'notSubmitted'; cause: unknown }
   | { status: 'rejected'; hash: Hash; cause: unknown }
   | { status: 'unknown'; hash: Hash; cause?: unknown }
   | { status: 'success' | 'reverted'; hash: Hash; receipt: TransactionReceipt }
 
 /**
- * Makes one send call for a signed Tempo transaction. The prepare callback must only build and
- * sign, never broadcast. Return the final bytes, including any fee payer signature.
+ * Broadcasts a fully signed Tempo transaction. Invalid inputs throw before submission.
  * Only direct HTTP and WebSocket transports report explicit rejections.
  * Other transports may hide an earlier attempt behind the final RPC error.
  * On an unknown outcome, reconcile the returned hash before attempting another
@@ -22,31 +20,24 @@ export type Outcome =
 export async function broadcast(
   client: Client,
   options: {
-    /** Produces signed bytes without submitting them. */
-    prepare: () => Promise<Hex>
+    /** Final signed bytes, including any fee payer signature. */
+    serializedTransaction: Hex
     /** Total confirmation budget in milliseconds, including recovery. Defaults to 30 seconds. */
-    confirmationTimeoutMs?: number
+    timeout?: number
   },
 ): Promise<Outcome> {
-  const timeout = options.confirmationTimeoutMs ?? 30_000
+  const timeout = options.timeout ?? 30_000
   if (!Number.isSafeInteger(timeout) || timeout < 2 || timeout > 2_147_483_647)
     throw new RangeError('Invalid confirmation timeout')
-  let serializedTransaction: Hex
-  let hash: Hash
-  try {
-    const signed = await options.prepare()
-    if (!signed.startsWith(TxEnvelopeTempo.serializedType))
-      throw new Error('Expected a signed Tempo transaction.')
-    const transaction = TxEnvelopeTempo.deserialize(signed as TxEnvelopeTempo.Serialized)
-    if (!transaction.signature || transaction.feePayerSignature === null)
-      throw new Error('Expected a fully signed Tempo transaction.')
-    // Nodes normalize signature recovery IDs before indexing a transaction.
-    // Send and track the same canonical bytes, even for externally signed input.
-    serializedTransaction = TxEnvelopeTempo.serialize(transaction)
-    hash = keccak256(serializedTransaction)
-  } catch (cause) {
-    return { status: 'notSubmitted', cause }
-  }
+  const signed = options.serializedTransaction
+  if (!signed.startsWith(TxEnvelopeTempo.serializedType))
+    throw new Error('Expected a fully signed Tempo transaction.')
+  const transaction = TxEnvelopeTempo.deserialize(signed as TxEnvelopeTempo.Serialized)
+  if (!transaction.signature || transaction.feePayerSignature === null)
+    throw new Error('Expected a fully signed Tempo transaction.')
+  // Nodes normalize recovery IDs. Send and track the same canonical bytes.
+  const serializedTransaction = TxEnvelopeTempo.serialize(transaction)
+  const hash = keccak256(serializedTransaction)
 
   // The RPC timeout starts recovery, not a second submission. Keep listening
   // to the send until the same relative timer ends both paths.

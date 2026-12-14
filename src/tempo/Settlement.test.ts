@@ -14,10 +14,11 @@ const transaction = {
   maxFeePerGas: 1_000_000_000n,
   maxPriorityFeePerGas: 1_000_000_000n,
 } as const
-const signed = await account.signTransaction(transaction, { serializer: Transaction.serialize })
-const hash = keccak256(signed)
+const serializedTransaction = await account.signTransaction(transaction, {
+  serializer: Transaction.serialize,
+})
+const hash = keccak256(serializedTransaction)
 const other = keccak256('0x5678')
-const prepare = async () => signed
 
 function setup(status: string, transactionHash = hash, recover = false) {
   const request = vi.fn(async ({ method }) => {
@@ -29,19 +30,11 @@ function setup(status: string, transactionHash = hash, recover = false) {
   return { client, request }
 }
 
-test('preparation failure does not submit', async () => {
+test('invalid confirmation budgets fail before submission', async () => {
   const { client, request } = setup('0x1')
-  const cause = new Error('Unable to sign')
-  expect(
-    await Settlement.broadcast(client, {
-      prepare: async () => {
-        throw cause
-      },
-    }),
-  ).toEqual({
-    status: 'notSubmitted',
-    cause,
-  })
+  await expect(Settlement.broadcast(client, { serializedTransaction, timeout: 0 })).rejects.toThrow(
+    RangeError,
+  )
   expect(request).not.toHaveBeenCalled()
 })
 
@@ -54,7 +47,7 @@ for (const recover of [false, true]) {
   ] as const)('receipt %s %s with recovery ' + recover, async (status, tx, expected) => {
     const { client, request } = setup(status, tx, recover)
     expect(
-      await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 500 }),
+      await Settlement.broadcast(client, { serializedTransaction, timeout: 500 }),
     ).toMatchObject({
       status: expected,
       hash,
@@ -73,7 +66,7 @@ test('a missing receipt leaves the hash pending without resubmission', async () 
     return null
   })
   const client = createClient({ transport: custom({ request }, { retryCount: 0 }) })
-  expect(await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 50 })).toMatchObject({
+  expect(await Settlement.broadcast(client, { serializedTransaction, timeout: 50 })).toMatchObject({
     status: 'unknown',
     hash,
   })
@@ -83,36 +76,32 @@ test('a missing receipt leaves the hash pending without resubmission', async () 
 })
 
 test('recovers by the canonical hash when the signer returns a parity byte', async () => {
-  expect(signed.slice(-2)).toMatch(/^1[bc]$/)
-  const alternate = `${signed.slice(0, -2)}${signed.endsWith('1b') ? '00' : '01'}` as const
+  expect(serializedTransaction.slice(-2)).toMatch(/^1[bc]$/)
+  const alternate =
+    `${serializedTransaction.slice(0, -2)}${serializedTransaction.endsWith('1b') ? '00' : '01'}` as const
   const { client, request } = setup('0x1', hash, true)
   const result = await Settlement.broadcast(client, {
-    prepare: async () => alternate as `0x${string}`,
-    confirmationTimeoutMs: 500,
+    serializedTransaction: alternate as `0x${string}`,
+    timeout: 500,
   })
   expect(result).toMatchObject({ status: 'success', hash })
-  expect(request.mock.calls[0]?.[0].params[0]).toBe(signed)
+  expect(request.mock.calls[0]?.[0].params[0]).toBe(serializedTransaction)
   expect(request.mock.calls.map(([call]) => call)).toContainEqual({
     method: 'eth_getTransactionReceipt',
     params: [hash],
   })
 })
 
-test('invalid envelopes are rejected before submission', async () => {
-  const { client, request } = setup('0x1')
-  const result = await Settlement.broadcast(client, { prepare: async () => '0x1234' })
-  expect(result.status).toBe('notSubmitted')
-  expect(request).not.toHaveBeenCalled()
-})
-
-test('does not submit until the fee payer has signed', async () => {
-  const pending = await account.signTransaction(
+test.each([
+  '0x1234',
+  await account.signTransaction(
     { ...transaction, feePayer: true },
     { serializer: Transaction.serialize },
-  )
+  ),
+] as const)('does not submit invalid or incompletely signed bytes (%#)', async (bytes) => {
   const { client, request } = setup('0x1')
-  expect((await Settlement.broadcast(client, { prepare: async () => pending })).status).toBe(
-    'notSubmitted',
+  await expect(Settlement.broadcast(client, { serializedTransaction: bytes })).rejects.toThrow(
+    'fully signed',
   )
   expect(request).not.toHaveBeenCalled()
 })
@@ -127,8 +116,8 @@ test('tracks the final fee payer signature', async () => {
   const { client, request } = setup('0x1', finalHash, true)
   expect(
     await Settlement.broadcast(client, {
-      prepare: async () => complete,
-      confirmationTimeoutMs: 500,
+      serializedTransaction: complete,
+      timeout: 500,
     }),
   ).toMatchObject({ status: 'success', hash: finalHash })
   expect(request.mock.calls.map(([call]) => call)).toContainEqual({
@@ -150,7 +139,7 @@ test.each([-32601, -32602, -32003])(
     const client = createClient({
       transport: http('https://rpc.example.com', { fetchFn: request }),
     })
-    expect(await Settlement.broadcast(client, { prepare })).toMatchObject({
+    expect(await Settlement.broadcast(client, { serializedTransaction })).toMatchObject({
       status: 'rejected',
       hash,
       cause: { code },
@@ -169,7 +158,7 @@ test('recovers an unusable send receipt by exact hash', async () => {
           : confirmed,
     }),
   })
-  expect(await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 500 })).toMatchObject(
+  expect(await Settlement.broadcast(client, { serializedTransaction, timeout: 500 })).toMatchObject(
     { status: 'success', hash },
   )
 })
@@ -186,7 +175,7 @@ test('a late send can confirm while recovery is pending, without starting more l
       pollingInterval: 5,
       transport: custom({ request }, { retryCount: 0 }),
     })
-    const result = Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 100 })
+    const result = Settlement.broadcast(client, { serializedTransaction, timeout: 100 })
     await vi.advanceTimersByTimeAsync(90)
     expect(await result).toMatchObject({ status: 'success', hash })
     await vi.advanceTimersByTimeAsync(300)
@@ -211,7 +200,7 @@ test('wall clock jumps do not extend recovery or leave a watcher', async () => {
       pollingInterval: 5,
       transport: custom({ request }, { retryCount: 0 }),
     })
-    const result = Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 100 })
+    const result = Settlement.broadcast(client, { serializedTransaction, timeout: 100 })
     await vi.advanceTimersByTimeAsync(101)
     expect(await result).toMatchObject({ status: 'unknown', hash })
     await vi.advanceTimersByTimeAsync(300)
@@ -234,7 +223,7 @@ test('a fallback refusal cannot rule out inclusion by the first node', async () 
       retryCount: 0,
     }),
   })
-  const outcome = await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 500 })
+  const outcome = await Settlement.broadcast(client, { serializedTransaction, timeout: 500 })
   expect(second).toHaveBeenCalledTimes(1)
   expect(outcome).toMatchObject({ status: 'success', hash })
 })
