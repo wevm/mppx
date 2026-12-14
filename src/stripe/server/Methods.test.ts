@@ -1,5 +1,8 @@
 import { Challenge, Credential } from 'mppx'
+import { Types as evm_Types } from 'mppx/evm'
 import { Mppx, stripe } from 'mppx/server'
+import { Header as x402_Header, Types as x402_Types } from 'mppx/x402'
+import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, test, vi } from 'vp/test'
 
 import { sdkIdentifier } from '../../internal/version.js'
@@ -1108,5 +1111,104 @@ describe('Stripe session settlement recording', () => {
     } finally {
       session.mockRestore()
     }
+  })
+})
+
+describe('stripe.create() Base rail route binding', () => {
+  const account = privateKeyToAccount(`0x${'01'.repeat(32)}`)
+  const depositAddress = privateKeyToAccount(`0x${'42'.repeat(32)}`).address
+  const url = 'https://example.com/paid'
+
+  function createRoute(x402: { routeBinding?: 'required' | 'resource' } = {}) {
+    const reached: string[] = []
+    const facilitator = {
+      async verify() {
+        reached.push('verify')
+        return { isValid: true }
+      },
+      async settle(_payload: unknown, requirements: { network: string }) {
+        reached.push('settle')
+        return { network: requirements.network, success: true, transaction: `0x${'1'.repeat(64)}` }
+      },
+    }
+    const mp = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+    })
+    const mppx = Mppx.create({
+      methods: [
+        mp.base.charge({
+          recipient: depositAddress as stripe.DepositAddress<'base'>,
+          x402: { facilitator, ...x402 },
+        }),
+      ],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    return { reached, route: mppx.evm.charge({ amount: '0.25', scope: 'GET /paid' }) }
+  }
+
+  /** Pays the 402 the way a stock x402 wallet does: no mppx route-binding extension. */
+  async function stockX402Credential(challenged: Response) {
+    const required = x402_Header.decodePaymentRequired(
+      challenged.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    const accepted = required.accepts[0]!
+    const now = Math.floor(Date.now() / 1000)
+    const authorization = {
+      from: account.address,
+      nonce: `0x${'ab'.repeat(32)}` as const,
+      to: accepted.payTo as `0x${string}`,
+      validAfter: (now - 600).toString(),
+      validBefore: (now + accepted.maxTimeoutSeconds).toString(),
+      value: accepted.amount,
+    }
+    const signature = await account.signTypedData({
+      domain: evm_Types.authorizationDomain({
+        authorization: {
+          name: accepted.extra!.name as string,
+          version: accepted.extra!.version as string,
+        },
+        chainId: Number(accepted.network.slice('eip155:'.length)),
+        currency: accepted.asset as `0x${string}`,
+      }),
+      message: {
+        ...authorization,
+        validAfter: BigInt(authorization.validAfter),
+        validBefore: BigInt(authorization.validBefore),
+        value: BigInt(authorization.value),
+      },
+      primaryType: 'TransferWithAuthorization',
+      types: evm_Types.authorizationTypes,
+    })
+    return x402_Header.encodePaymentSignature({
+      accepted,
+      payload: { authorization, signature },
+      resource: required.resource,
+      x402Version: 2,
+    })
+  }
+
+  async function payOnce(x402?: { routeBinding?: 'required' | 'resource' }) {
+    const { reached, route } = createRoute(x402)
+    const challenged = await route(new Request(url))
+    if (challenged.status !== 402) throw new Error()
+    const credential = await stockX402Credential(challenged.challenge)
+    const result = await route(
+      new Request(url, { headers: { [x402_Types.paymentSignatureHeader]: credential } }),
+    )
+    return { reached, status: result.status }
+  }
+
+  test('a scoped Base charge is payable by a stock x402 client by default', async () => {
+    const { reached, status } = await payOnce()
+    expect(status).toBe(200)
+    expect(reached).toEqual(['verify', 'settle'])
+  })
+
+  test("`routeBinding: 'required'` still keeps the route mppx-only", async () => {
+    const { reached, status } = await payOnce({ routeBinding: 'required' })
+    expect(status).toBe(402)
+    expect(reached).toEqual([])
   })
 })
