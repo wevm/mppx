@@ -22,7 +22,7 @@ import type * as Types from '../Types.js'
  *
  * @example
  * ```ts
- * const tempoId = TempoId.Server.create({ clientId: 'app_…', store })
+ * const tempoId = TempoId.Server.create({ audience: 'https://api.example', clientId: 'app_…', store })
  * const mppx = Mppx.create({ methods: [tempo({ … })], requiresAuth: true, secretKey })
  *
  * mppx.charge({ amount: '0.01', identity: { payment: tempoId.paymentCheck } })
@@ -36,6 +36,7 @@ import type * as Types from '../Types.js'
  *   allow: (user) =>
  *     user.emailVerified === true &&
  *     user.email?.endsWith('@example.com') === true,
+ *   audience: 'https://api.example',
  *   clientId: 'app_…',
  * })
  * ```
@@ -43,7 +44,13 @@ import type * as Types from '../Types.js'
 export function create(config: create.Config): TempoId {
   const { chainId = 4217, store } = config
   const issuer = new URL(config.issuer ?? Constants.issuer).origin
-  const audience = config.audience ?? issuer
+  const audience = config.audience
+  if (
+    !audience?.trim() ||
+    audience.replace(/\/+$/, '') === issuer ||
+    audience === `${issuer}/oauth2/userinfo`
+  )
+    throw new TypeError('An API-specific audience is required.')
   // Absent, any app's token passes; `allow` can still decide by `clientId`.
   const clientIds = config.clientId === undefined ? undefined : [config.clientId].flat()
   const keys = Jwt.keys(issuer, unwrapFetch(config.fetch ?? globalThis.fetch))
@@ -288,8 +295,8 @@ export declare namespace create {
     readonly clientId?: string | readonly string[] | undefined
     /** Accepts each DPoP proof once. Without it, a proof can be replayed for five minutes. */
     readonly store?: Store.AtomicStore | undefined
-    /** The audience tokens must name. @default the issuer's origin */
-    readonly audience?: string | undefined
+    /** The API-specific audience tokens must name. */
+    readonly audience: string
     /** Tempo ID's origin. @default 'https://id.tempo.xyz' */
     readonly issuer?: string | undefined
     /** Fetch used for Tempo ID's keys. */

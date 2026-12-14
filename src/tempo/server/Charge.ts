@@ -285,7 +285,7 @@ export function charge<const parameters extends charge.Parameters>(
       machineRoute?.transfers ??
       assertTransferCalls(calls, {
         currency,
-        exactCount: isFeePayerTx,
+        exactCount: isFeePayerTx || transfers.length > 1,
         transfers,
       })
     assertChallengeBoundCallMemo(matchedCalls, {
@@ -1228,6 +1228,14 @@ export function charge<const parameters extends charge.Parameters>(
                 realm: challenge.realm,
                 required: boundMemoRequired,
               })
+              if (!isFeePayerTx && transfers.length > 1) {
+                const bound = boundMemoMatcher({
+                  challengeId: challenge.id,
+                  realm: challenge.realm,
+                })
+                if (matchedLogs.some((log) => log.kind !== 'memo' || !bound(log.args.memo)))
+                  assertNoOtherChallenge(receipt, { currency, isBound: bound })
+              }
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({
                   reason: 'Broadcast transaction hash does not match the signed transaction',

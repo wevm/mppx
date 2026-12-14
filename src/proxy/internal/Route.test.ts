@@ -78,7 +78,7 @@ describe('decode', () => {
   test('behavior: percent-decodes each path segment', () => {
     expect(Route.decode('/articles/%73earch')).toBe('/articles/search')
     expect(Route.decode('/articles/a%20b')).toBe('/articles/a b')
-    expect(Route.decode('/articles/%2573')).toBe('/articles/%73')
+    expect(Route.decode('/articles/%2573')).toBeNull()
     expect(Route.decode('/v1/models')).toBe('/v1/models')
   })
 
