@@ -170,7 +170,7 @@ describe('requireHttps', () => {
   test.each(paths)('%s: refuses plain HTTP before creating a Credential', async (_, pay) => {
     const s = setup()
     await expect(pay(s, 'http://example.test/paid')).rejects.toThrow(
-      /^Refusing to send a payment credential to (http|ws):\/\/example\.test: HTTPS is required\.$/,
+      /^Refusing to send a payment (credential|request) to (http|ws):\/\/example\.test: HTTPS is required\.$/,
     )
     expect(s.createCredential).not.toHaveBeenCalled()
   })
@@ -283,17 +283,44 @@ describe('requireHttps', () => {
     expect(s.createCredential).not.toHaveBeenCalled()
   })
 
-  test('prepareRequest refuses a Challenge reached through a plain HTTP redirect', async () => {
+  test('prepareRequest sends nothing to a plain HTTP URL, paid or not', async () => {
+    const s = setup()
+    const fetch = vi.fn(async () => new Response('free')) as unknown as typeof globalThis.fetch
+    const mppx = Mppx.create({ fetch, methods: s.methods, polyfill: false, requireHttps: true })
+    await expect(
+      mppx.prepareRequest('http://example.test/start', {
+        body: '{"secret":true}',
+        headers: { Authorization: 'Bearer token' },
+        method: 'POST',
+      }),
+    ).rejects.toThrow(
+      'Refusing to send a payment request to http://example.test: HTTPS is required.',
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    expect(s.createCredential).not.toHaveBeenCalled()
+  })
+
+  test('prepareRequest refuses a redirect to plain HTTP before following it', async () => {
     const s = setup()
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       if (new URL(new Request(input).url).pathname === '/start')
-        return new Response(null, { status: 302, headers: { Location: 'https://payee.test/paid' } })
+        return new Response(null, { status: 302, headers: { Location: 'http://payee.test/paid' } })
       return new Response(null, { status: 402, headers: challengeHeaders })
     }) as unknown as typeof globalThis.fetch
     const mppx = Mppx.create({ fetch, methods: s.methods, polyfill: false, requireHttps: true })
-    await expect(mppx.prepareRequest('http://example.test/start')).rejects.toThrow(
-      'Refusing to send a payment credential to http://example.test: HTTPS is required.',
+    await expect(mppx.prepareRequest('http://localhost:3000/start')).rejects.toThrow(
+      'Refusing to send a payment request to http://payee.test: HTTPS is required.',
     )
+    expect(fetch).toHaveBeenCalledTimes(1)
     expect(s.createCredential).not.toHaveBeenCalled()
+  })
+
+  test('prepareRequest still sends plain HTTP without requireHttps', async () => {
+    const s = setup()
+    const fetch = vi.fn(async () => new Response('free')) as unknown as typeof globalThis.fetch
+    const mppx = Mppx.create({ fetch, methods: s.methods, polyfill: false, requireHttps: false })
+    const prepared = await mppx.prepareRequest('http://example.test/start')
+    expect(prepared.payment).toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

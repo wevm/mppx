@@ -509,6 +509,7 @@ export function create<
       input,
       maxRedirects,
       identity: identityClient,
+      requireHttps,
     })
     const requestInit = requestToInit(preparedHttp.replayRequest, preparedHttp.body)
     if (
@@ -726,10 +727,11 @@ export declare namespace create {
     polyfill?: boolean | undefined
     /**
      * Throws instead of paying when the Credential would go to a plain `http:` URL, in `fetch`
-     * and `prepareRequest`, or when `prepareRequest` reached the Challenge through a redirect
-     * from one. `preparePayment` and `createCredential` throw when the Response's URL, or the
-     * `request` option's, is plain `http:`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`)
-     * stay allowed.
+     * and `prepareRequest`. `prepareRequest` also refuses a plain `http:` URL, or a redirect to
+     * one, before sending it, so the unpaid request never goes out in the clear.
+     * `preparePayment` and `createCredential` throw when the Response's URL, or the `request`
+     * option's, is plain `http:`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay
+     * allowed.
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined
@@ -774,6 +776,8 @@ async function prepareHttpRequest(parameters: {
   input: RequestInfo | URL
   maxRedirects: number
   identity: IdentityClient.Client | undefined
+  /** Refuses each plain `http:` hop before sending it, not only once a Challenge arrives. */
+  requireHttps: boolean
 }): Promise<{
   body: BodyInit | undefined
   /** Retry headers the final attempt carried, which the paid attempt carries too. */
@@ -783,8 +787,16 @@ async function prepareHttpRequest(parameters: {
   response: Response
   redirects: readonly PreparedRequest.Redirect[]
 }> {
-  const { acceptPayment, acceptPaymentPolicy, fetch, identity, init, input, maxRedirects } =
-    parameters
+  const {
+    acceptPayment,
+    acceptPaymentPolicy,
+    fetch,
+    identity,
+    init,
+    input,
+    maxRedirects,
+    requireHttps,
+  } = parameters
   if (!Number.isInteger(maxRedirects) || maxRedirects < 0)
     throw new TypeError('maxRedirects must be a non-negative integer.')
 
@@ -799,6 +811,8 @@ async function prepareHttpRequest(parameters: {
   const redirects: PreparedRequest.Redirect[] = []
 
   for (;;) {
+    // A plain-HTTP hop would carry the caller's headers and body in the clear, paid or not.
+    if (requireHttps) Https.assertSecureUrl(request.url, 'a payment request')
     request = withAcceptPayment(request, acceptPayment, explicitAcceptPayment, acceptPaymentPolicy)
     const {
       request: sentRequest,
@@ -839,6 +853,13 @@ async function prepareHttpRequest(parameters: {
 
     const from = new URL(request.url)
     const to = new URL(location, from)
+    if (requireHttps)
+      try {
+        Https.assertSecureUrl(to, 'a payment request')
+      } catch (error) {
+        await response.body?.cancel()
+        throw error
+      }
     if (from.protocol === 'https:' && to.protocol !== 'https:') {
       await response.body?.cancel()
       throw new Error(`Payment request refused HTTPS downgrade redirect to ${to.href}`)
