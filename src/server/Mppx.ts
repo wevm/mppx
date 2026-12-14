@@ -3530,13 +3530,27 @@ function composeHandlers(
     // can safely claim the request without racing each other.
     // An identity rejection from one offer does not hide the others: it is returned only
     // when no offer issued a payment challenge.
+    // An offer that can't be made for this request (OfferUnavailableError) is dropped, and the
+    // others still go out. The error is thrown only when no offer is left.
     const results: MethodFn.Response<Transport.Http>[] = []
+    const offeredHandlers: (typeof handlers)[number][] = []
+    let unavailable: Errors.OfferUnavailableError | undefined
     for (const handler of selectedHandlers) {
-      const result = transportResults.get(handler) ?? (await call(handler))
+      let result = transportResults.get(handler)
+      if (!result)
+        try {
+          result = await call(handler)
+        } catch (error) {
+          if (!(error instanceof Errors.OfferUnavailableError)) throw error
+          unavailable = error
+          continue
+        }
       if (result.status === 200) return result
       if (result.challenge.status !== 402 && !result.rejection) return result
       results.push(result)
+      offeredHandlers.push(handler)
     }
+    if (unavailable && results.length === 0) throw unavailable
     const offers = results.filter((result) => result.status === 402 && !result.rejection)
     if (offers.length === 0 && results[0]) return results[0]
 
@@ -3547,7 +3561,7 @@ function composeHandlers(
         result: Extract<MethodFn.Response<Transport.Http>, { status: 402 }>
       }[] = []
 
-      for (let i = 0; i < selectedHandlers.length; i++) {
+      for (let i = 0; i < offeredHandlers.length; i++) {
         const result = results[i]
         if (result?.status !== 402) continue
         // Identity rejections may carry non-Payment challenges (e.g. Bearer); they are not offers.
@@ -3558,7 +3572,7 @@ function composeHandlers(
         if (!wwwAuth) continue
 
         entries.push({
-          handler: selectedHandlers[i] as ConfiguredHandler,
+          handler: offeredHandlers[i] as ConfiguredHandler,
           challenge: Challenge.deserialize(wwwAuth),
           result,
         })
