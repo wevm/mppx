@@ -2764,3 +2764,19 @@ describe('pre-signing simulation', () => {
     ).rejects.toBeInstanceOf(Errors.InsufficientBalanceError)
   })
 })
+
+test.each(['currency', 'recipient'])(
+  'rejects an invalid %s before resolving a client',
+  async (field) => {
+    const getClient = vi.fn(() => {
+      throw new Error('Unexpected client resolution')
+    })
+    const method = charge({ account, getClient })
+    const challenge = createChallenge({ amount: '1' })
+    const malformed = { ...challenge, request: { ...challenge.request, [field]: '0x12' } }
+    await expect(method.createCredential({ challenge: malformed, context: {} })).rejects.toThrow(
+      'Invalid Tempo charge transfer',
+    )
+    expect(getClient).not.toHaveBeenCalled()
+  },
+)

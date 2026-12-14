@@ -632,6 +632,11 @@ export function charge(parameters: charge.Parameters = {}) {
     { constraints: SpendHooks.Constraints | undefined; promise: Promise<string> }
   >()
   const createCredential: typeof method.createCredential = async (options) => {
+    // Validate once before signing or joining a signing. Offer selection stays lazy,
+    // and zero-amount proofs do not encode a transfer.
+    const { request } = options.challenge
+    if (typeof request.amount !== 'string' || !/^0+$/.test(request.amount))
+      Methods.parseChargeTransfer(request)
     // Enforce client policy on every call, including ones joining a signing.
     assertChallengePolicy(parameters, caps, options.challenge.request)
     const account = options.context?.account ?? parameters.account

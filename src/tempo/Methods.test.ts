@@ -445,3 +445,31 @@ describe('subscription', () => {
     expect(result.success).toBe(true)
   })
 })
+
+describe('parseChargeTransfer', () => {
+  const recipient = '0xAbCd000000000000000000000000000000000000'
+  const transfer = { amount: '100', currency: recipient, recipient }
+  test('keeps atomic units, casing and extensions intact', () => {
+    const request = {
+      ...transfer,
+      extra: true,
+      methodDetails: { chainId: 4217, extra: 'yes', splits: [{ amount: '030', recipient }] },
+    }
+    expect(Methods.parseChargeTransfer(request)).toEqual(request)
+  })
+  test.each([
+    { currency: 'invalid' },
+    { recipient: '0x01' },
+    { recipient: undefined },
+    { amount: '0' },
+    { amount: '1.0' },
+    { amount: '-1' },
+    { amount: (1n << 256n).toString() },
+    { methodDetails: { chainId: -1 } },
+    { methodDetails: { splits: [{ amount: '10', recipient: '0x' }] } },
+    { methodDetails: { splits: [{ amount: '100', recipient }] } },
+    { methodDetails: { splits: [{ amount: '0', recipient }] } },
+  ])('rejects %j', (fields) => {
+    expect(() => Methods.parseChargeTransfer({ ...transfer, ...fields })).toThrow()
+  })
+})

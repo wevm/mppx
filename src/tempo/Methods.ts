@@ -4,6 +4,7 @@ import { parseUnits } from 'viem'
 import * as Constants from '../Constants.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
+import { getTransfers } from './internal/charge.js'
 import * as Zone from './internal/zone.js'
 import type { SessionSnapshot } from './session/client/Runtime.js'
 import type * as PrecompileChannel from './session/precompile/Channel.js'
@@ -12,6 +13,59 @@ import type { SubscriptionPeriodUnit } from './subscription/Types.js'
 export const chargeModes = ['push', 'pull'] as const
 export type ChargeMode = (typeof chargeModes)[number]
 export type SubscriptionPeriodCountInput = string | number | bigint
+
+const transferAddress = z.pipe(
+  z.address(),
+  z.transform((value) => value as Address),
+)
+const atomicAmount = z.string().check(
+  z.refine((value) => {
+    if (!/^\d{1,78}$/.test(value)) return false
+    const amount = BigInt(value)
+    return amount > 0n && amount < 1n << 256n
+  }),
+)
+
+const chargeTransfer = z.looseObject({
+  amount: atomicAmount,
+  currency: transferAddress,
+  recipient: transferAddress,
+  methodDetails: z.optional(
+    z.looseObject({
+      chainId: z.optional(z.int().check(z.positive())),
+      feePayer: z.optional(z.boolean()),
+      machineTokenEnabled: z.optional(z.boolean()),
+      memo: z.optional(z.hash()),
+      supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
+      splits: z.optional(
+        z
+          .array(
+            z.looseObject({
+              amount: atomicAmount,
+              recipient: transferAddress,
+              memo: z.optional(z.hash()),
+            }),
+          )
+          .check(z.maxLength(10)),
+      ),
+    }),
+  ),
+})
+
+/**
+ * Validates a nonzero Tempo charge from a decoded Challenge, in atomic units.
+ * Unlike the server's charge builder, this does not scale amounts or normalize
+ * addresses. Check chain, currency, recipients and supported features against
+ * your policy, and echo the original Challenge in the Credential.
+ */
+export function parseChargeTransfer(request: unknown) {
+  const result = chargeTransfer.safeParse(request)
+  if (!result.success) throw new Error('Invalid Tempo charge transfer.')
+  const { data } = result
+  // Apply the same split-total rule as transaction construction.
+  if (data.methodDetails?.splits) getTransfers({ ...data, methodDetails: data.methodDetails })
+  return data
+}
 
 const split = z.object({
   amount: z.amount(),
