@@ -1017,6 +1017,7 @@ export function charge<const parameters extends charge.Parameters>(
                             {
                               chainId: chainId ?? client.chain!.id,
                               gas: transaction.gas,
+                              keyAuthorization: transaction.keyAuthorization,
                               maxFeePerGas: transaction.maxFeePerGas,
                             },
                             transactionFeePayerPolicy,

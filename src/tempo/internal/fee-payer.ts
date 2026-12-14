@@ -514,13 +514,13 @@ export async function preflightSponsorship<sponsorship extends PreflightSponsors
  * signed copy never exceeds a cap the real transaction is held to.
  */
 export function sponsoredSimulationGas(
-  transaction: Pick<SponsoredTransaction, 'chainId' | 'gas' | 'maxFeePerGas'>,
+  transaction: Pick<SponsoredTransaction, 'chainId' | 'gas' | 'maxFeePerGas' | 'keyAuthorization'>,
   policyOverrides?: Partial<Policy> | undefined,
 ): bigint {
   const { chainId, gas, maxFeePerGas } = transaction
   if (gas === undefined)
     throw new FeePayerValidationError('fee-sponsored transaction must declare gas', {})
-  const policy = getPolicy(Number(chainId), policyOverrides)
+  const policy = getPolicy(Number(chainId), policyOverrides, transaction.keyAuthorization != null)
   let cap = policy.maxGas
   if (maxFeePerGas !== undefined && maxFeePerGas > 0n) {
     const feeCap = policy.maxTotalFee / maxFeePerGas
@@ -544,6 +544,7 @@ export function sponsoredSimulationGas(
 export function sponsoredPreflightGas(
   transaction: {
     chainId: number | bigint
+    keyAuthorization?: unknown
     gas: bigint | undefined
     maxFeePerGas: bigint | undefined
   },
@@ -554,6 +555,7 @@ export function sponsoredPreflightGas(
     return sponsoredSimulationGas(
       {
         chainId: Number(transaction.chainId),
+        keyAuthorization: transaction.keyAuthorization,
         gas: transaction.gas,
         maxFeePerGas: transaction.maxFeePerGas,
       } as never,
@@ -628,12 +630,16 @@ const policyByChainId = {
   },
 } as const satisfies Record<defaults.ChainId, Policy>
 
-function getPolicy(chainId: number, overrides: Partial<Policy> | undefined): Policy {
+function getPolicy(
+  chainId: number,
+  overrides: Partial<Policy> = {},
+  hasKeyAuthorization: boolean,
+): Policy {
   const base = policyByChainId[chainId as defaults.ChainId] ?? defaultPolicy
-  if (!overrides) return base
+  // Installing a scoped access key writes its limits and permissions on first use.
 
   return {
-    maxGas: overrides.maxGas ?? base.maxGas,
+    maxGas: overrides.maxGas ?? (hasKeyAuthorization ? 8_000_000n : base.maxGas),
     maxFeePerGas: overrides.maxFeePerGas ?? base.maxFeePerGas,
     maxPriorityFeePerGas: overrides.maxPriorityFeePerGas ?? base.maxPriorityFeePerGas,
     maxTotalFee: overrides.maxTotalFee ?? base.maxTotalFee,
@@ -895,7 +901,7 @@ export function assertTransactionPolicy(parameters: {
     policy: policyOverrides,
     transaction,
   } = parameters
-  const policy = getPolicy(chainId, policyOverrides)
+  const policy = getPolicy(chainId, policyOverrides, transaction.keyAuthorization != null)
   const {
     chainId: transactionChainId,
     gas,

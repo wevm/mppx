@@ -1911,7 +1911,7 @@ describe('prepareSponsoredTransaction', () => {
     ).toThrow('maxPriorityFeePerGas exceeds sponsor policy')
   })
 
-  test('preserves keyAuthorization', () => {
+  test('allows more gas for inline key authorization unless the sponsor sets a cap', () => {
     const keyAuthorization = {
       address: bogus,
       chainId: 42431,
@@ -1921,15 +1921,25 @@ describe('prepareSponsoredTransaction', () => {
       yParity: 0,
     }
 
-    const sponsored = prepareSponsoredTransaction({
-      account: sponsor,
-      chainId: 42431,
-      details,
-      allowedFeeTokens: [bogus],
-      transaction: { ...baseTransaction, keyAuthorization } as any,
-    }) as { keyAuthorization?: unknown }
+    const transaction = { ...baseTransaction, keyAuthorization, gas: 4_922_387n } as any
+    const prepare = (gas: bigint, maxGas?: bigint) =>
+      prepareSponsoredTransaction({
+        account: sponsor,
+        chainId: 42431,
+        details,
+        allowedFeeTokens: [bogus],
+        policy: maxGas === undefined ? {} : { maxGas },
+        transaction: { ...transaction, gas },
+      })
 
-    expect(sponsored.keyAuthorization).toEqual(keyAuthorization)
+    expect(prepare(transaction.gas)).toMatchObject({ keyAuthorization })
+    expect(sponsoredSimulationGas(transaction)).toBe(4_932_387n)
+    expect(sponsoredPreflightGas({ ...transaction, gas: 8_000_000n })).toBe(8_000_000n)
+    expect(() => prepare(8_000_001n)).toThrow('gas exceeds sponsor policy')
+    expect(() => prepare(transaction.gas, 2_000_000n)).toThrow('gas exceeds sponsor policy')
+    expect(() => sponsoredSimulationGas({ ...transaction, keyAuthorization: undefined })).toThrow(
+      'gas exceeds sponsor policy',
+    )
   })
 
   test('error: rejects unknown top-level fields from the sponsored transaction', () => {
