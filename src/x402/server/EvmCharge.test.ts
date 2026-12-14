@@ -1174,3 +1174,105 @@ describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () =>
     expect(payloads.settle[0]!.payload.tempoSettlementSalt).toBe(routeNonce)
   })
 })
+
+describe('x402 evm charge with settle: after-handler', () => {
+  const url = 'https://example.com/paid'
+
+  async function paidRequest(route: (input: Request) => Promise<any>) {
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    return request(
+      url,
+      await thirdPartyCredential({ accepted: challenge.accepts[0]!, resource: challenge.resource }),
+    )
+  }
+
+  test('settles only when the handler succeeds', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    expect(result.status).toBe(200)
+    if (result.status !== 200) throw new Error()
+    expect(reached).toEqual(['verify'])
+
+    const response = await result.withReceipt(Response.json({ ok: true }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('payment-receipt')).toBeTruthy()
+    expect(reached).toEqual(['verify', 'verify', 'settle'])
+  })
+
+  test('charges nothing when the handler fails', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    const response = await result.withReceipt(new Response('boom', { status: 500 }))
+
+    expect(response.status).toBe(500)
+    expect(response.headers.get('payment-receipt')).toBeNull()
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('answers a 402 when settlement fails after the handler', async () => {
+    const reached: string[] = []
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            facilitator: {
+              async verify() {
+                reached.push('verify')
+                return { isValid: true }
+              },
+              async settle(_payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) {
+                reached.push('settle')
+                return {
+                  errorReason: 'transaction_failed',
+                  network: requirements.network,
+                  success: false,
+                  transaction: '',
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    const response = await result.withReceipt(Response.json({ ok: true }))
+
+    expect(response.status).toBe(402)
+    expect(reached).toEqual(['verify', 'verify', 'settle'])
+  })
+
+  test('settles once when withReceipt is called twice', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    await result.withReceipt(Response.json({ ok: true }))
+    await result.withReceipt(Response.json({ ok: true }))
+
+    expect(reached.filter((step) => step === 'settle')).toEqual(['settle'])
+  })
+
+  test('withReceipt() without a response does not settle', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    await expect(result.withReceipt()).rejects.toThrow()
+    expect(reached).toEqual(['verify'])
+  })
+})

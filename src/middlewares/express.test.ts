@@ -379,3 +379,35 @@ describe('payment', () => {
     server.close()
   })
 })
+
+describe('settle: after-handler', () => {
+  test('attaches a receipt after a successful handler', async () => {
+    const { fetch, mppx } = createChargeHarness(false)
+    const app = express()
+    app.get('/', mppx.charge({ amount: '1', settle: 'after-handler' }), (_req, res) => {
+      res.json({ fortune: 'You will be rich' })
+    })
+
+    const server = await createServer(app)
+    const response = await fetch(server.url)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ fortune: 'You will be rich' })
+    expect(Receipt.fromResponse(response).status).toBe('success')
+    server.close()
+  })
+
+  test('sends a failing handler response without settling', async () => {
+    const { fetch, mppx } = createChargeHarness(false)
+    const app = express()
+    app.get('/', mppx.charge({ amount: '1', settle: 'after-handler' }), (_req, res) => {
+      res.status(500).send('boom')
+    })
+
+    const server = await createServer(app)
+    const response = await fetch(server.url)
+    expect(response.status).toBe(500)
+    expect(await response.text()).toBe('boom')
+    expect(response.headers.get('Payment-Receipt')).toBeNull()
+    server.close()
+  })
+})

@@ -1229,6 +1229,17 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     // request input, which stays in the request.
     const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
     if (digest !== undefined) delete rest.digest
+    // `settle` is the route option only with one of its values; anything else stays in the request.
+    const settleOption =
+      rest.settle === 'after-handler' || rest.settle === 'before-handler' ? rest.settle : undefined
+    if (settleOption !== undefined) delete rest.settle
+    const settleAfterHandler = settleOption === 'after-handler'
+    if (settleAfterHandler && !(broadcast && validate))
+      throw new TypeError(
+        `${method.name}/${method.intent} can't settle after the handler: it has no separate validate and broadcast.`,
+      )
+    if (settleAfterHandler && (transport.name === 'mcp' || transport.name === 'mcp-sdk'))
+      throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -1878,25 +1889,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return recovered ? replay(recovered) : rejectExpiry(expired)
       }
 
-      // User-provided verification (e.g., check signature, submit tx, verify payment).
-      // If verification fails, re-issue the challenge so the client can retry.
-      let receiptData: Receipt.Receipt
-      let validation: Method.Validation | undefined
-      try {
-        if (broadcast && validate)
-          validation = await validate({
-            credential: parsedCredential,
-            envelope,
-            operation: 'broadcast',
-            request,
-          } as never)
-        const broadcastCredential = broadcast ?? verify
-        receiptData = await broadcastCredential({
-          credential: parsedCredential,
-          envelope,
-          request,
-        } as never)
-      } catch (e) {
+      // Answers a failed verification: re-issue the challenge so the client can retry.
+      const fail = async (e: unknown): Promise<MethodFn.Response> => {
         // A duplicate of a Credential whose payment already settled for this request gets that
         // payment's Receipt once instead of the replay error, or the expiry error when its
         // Challenge expired while it was being verified.
@@ -1959,44 +1953,96 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      // If the method's `respond` hook returns a Response, it means this
-      // request is a management action (e.g. channel open, voucher POST)
-      // and the user's route handler should NOT run. `withReceipt()` will
-      // return the management response directly. If undefined, `withReceipt()`
-      // expects the caller to pass the user handler's response instead.
-      const managementResponse = respond
-        ? await respond({
+      // User-provided verification (e.g., check signature, submit tx, verify payment).
+      const settle = async (): Promise<MethodFn.Response> => {
+        let receiptData: Receipt.Receipt
+        let validation: Method.Validation | undefined
+        try {
+          if (broadcast && validate)
+            validation = await validate({
+              credential: parsedCredential,
+              envelope,
+              operation: 'broadcast',
+              request,
+            } as never)
+          const broadcastCredential = broadcast ?? verify
+          receiptData = await broadcastCredential({
+            credential: parsedCredential,
+            envelope,
+            request,
+          } as never)
+        } catch (e) {
+          return fail(e)
+        }
+
+        // If the method's `respond` hook returns a Response, it means this
+        // request is a management action (e.g. channel open, voucher POST)
+        // and the user's route handler should NOT run. `withReceipt()` will
+        // return the management response directly. If undefined, `withReceipt()`
+        // expects the caller to pass the user handler's response instead.
+        const managementResponse = respond
+          ? await respond({
+              credential: parsedCredential,
+              envelope,
+              input,
+              receipt: receiptData,
+              request,
+            } as never)
+          : undefined
+
+        await events.emit(
+          'payment.success',
+          createPaymentSuccessContext({
+            capturedRequest,
+            challenge: credential.challenge,
             credential: parsedCredential,
             envelope,
             input,
+            method,
+            payer: validation?.payer,
             receipt: receiptData,
-            request,
-          } as never)
-        : undefined
+            request: parsedRequest,
+            requestInput: request,
+          }) as never,
+          method,
+        )
 
-      await events.emit(
-        'payment.success',
-        createPaymentSuccessContext({
-          capturedRequest,
-          challenge: credential.challenge,
+        return success(receiptData, {
+          challengeId: credential.challenge.id,
+          credentialForReceipt: parsedCredential,
+          envelopeForReceipt: envelope,
+          managementResponse,
+        })
+      }
+
+      if (!settleAfterHandler) return settle()
+
+      // settle: 'after-handler': check the Credential now without spending it, and settle only
+      // when the handler's response is a success, so a failing handler charges nothing.
+      try {
+        await validate!({
           credential: parsedCredential,
           envelope,
-          input,
-          method,
-          payer: validation?.payer,
-          receipt: receiptData,
-          request: parsedRequest,
-          requestInput: request,
-        }) as never,
-        method,
-      )
-
-      return success(receiptData, {
-        challengeId: credential.challenge.id,
-        credentialForReceipt: parsedCredential,
-        envelopeForReceipt: envelope,
-        managementResponse,
-      })
+          operation: 'validate',
+          request,
+        } as never)
+      } catch (e) {
+        return fail(e)
+      }
+      let settled: Promise<MethodFn.Response> | undefined
+      return {
+        status: 200,
+        challenge,
+        identity: IdentityServer.results(identityState),
+        async withReceipt(response?: unknown) {
+          if (!response) throw new MissingReceiptResponseError()
+          if ((response as globalThis.Response).status >= 400) return response
+          settled ??= settle()
+          const result = await settled
+          if (result.status === 402) return result.challenge
+          return result.withReceipt(response as never)
+        },
+      } as unknown as MethodFn.Response
     }
 
     return Object.assign(handler, { _internal: internal })
@@ -3006,6 +3052,18 @@ declare namespace MethodFn {
     meta?: Record<string, string> | undefined
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
+    /**
+     * When the payment settles. `'before-handler'` (the default) settles before the route's
+     * handler runs. `'after-handler'` checks the Credential first without spending it, runs the
+     * handler, and settles in `withReceipt()` only if the handler's response status is under 400,
+     * as `@x402/hono` does: a failing handler charges nothing. If settlement then fails, the
+     * handler's response is replaced with a 402. Needs a method with separate `validate` and
+     * `broadcast` (such as `evm`, `tempo` and `stripe` charges), and the HTTP transport. It only
+     * holds back payments the server submits, such as x402/EVM authorizations and Tempo
+     * `transaction` Credentials; a Tempo `hash` Credential was already paid by the client.
+     * @default 'before-handler'
+     */
+    settle?: 'before-handler' | 'after-handler' | undefined
   } & RouteDigest<z.input<method['schema']['request']>> &
     Method.WithDefaults<z.input<method['schema']['request']>, defaults>
 
