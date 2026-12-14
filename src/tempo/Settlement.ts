@@ -2,18 +2,15 @@ import { TxEnvelopeTempo } from 'ox/tempo'
 import { type Client, type Hash, type Hex, type TransactionReceipt, keccak256 } from 'viem'
 import { getTransactionReceipt, sendRawTransactionSync } from 'viem/actions'
 
-import { isAmbiguousBroadcastError } from './internal/broadcast.js'
-
-/** A node rejection describes this submission only, not any earlier attempts. */
+/** Only a matching receipt confirms the transaction's execution status. */
 export type Outcome =
-  | { status: 'rejected'; hash: Hash; cause: unknown }
   | { status: 'unknown'; hash: Hash; cause?: unknown }
   | { status: 'success' | 'reverted'; hash: Hash; receipt: TransactionReceipt }
 
 /**
  * Broadcasts a fully signed Tempo transaction. Invalid inputs throw before submission.
- * Only direct HTTP and WebSocket transports report explicit rejections.
- * Other transports may hide an earlier attempt behind the final RPC error.
+ * A transport can retry internally, so even a final RPC refusal cannot rule
+ * out an earlier submission. Keep the error as context, not proof of failure.
  * On an unknown outcome, reconcile the returned hash before attempting another
  * payment. Success confirms execution, not that the calls match a Challenge.
  */
@@ -91,25 +88,9 @@ export async function broadcast(
       },
       (error: unknown) => {
         if (done) return
-        if (isRejection(client, error)) return finish({ status: 'rejected', hash, cause: error })
         cause = error
         void recover()
       },
     )
   })
-}
-
-// Only explicit JSON-RPC request errors are conclusive. Transport failures,
-// generic node errors and duplicate submissions still need receipt lookup.
-function isRejection(client: Client, error: unknown) {
-  // A fallback or custom provider can try several nodes and expose only the
-  // last rejection. An earlier node may have accepted the same signed bytes.
-  if (client.transport.type !== 'http' && client.transport.type !== 'webSocket') return false
-  if (!error || typeof error !== 'object' || !('code' in error)) return false
-  const { code } = error
-  // JSON-RPC invalid request/method/params and EIP-1474 rejected/unsupported.
-  return (
-    (code === -32600 || code === -32601 || code === -32602 || code === -32003 || code === -32004) &&
-    !isAmbiguousBroadcastError(error)
-  )
 }

@@ -127,24 +127,29 @@ test('tracks the final fee payer signature', async () => {
 })
 
 test.each([-32601, -32602, -32003])(
-  'reports explicit RPC refusal %i without polling',
+  'recovers by hash even when the final HTTP attempt returns %i',
   async (code) => {
-    const request = vi.fn(async () =>
-      Response.json({
-        id: 1,
-        jsonrpc: '2.0',
-        error: { code, message: 'Request rejected' },
-      }),
-    )
+    const calls: string[] = []
     const client = createClient({
-      transport: http('https://rpc.example.com', { fetchFn: request }),
+      transport: http('https://rpc.example.com', {
+        fetchFn: async (_, init) => {
+          const { id, method, params } = JSON.parse(String(init?.body))
+          calls.push(method)
+          const response =
+            method === 'eth_getTransactionReceipt' && params[0] === hash
+              ? { result: confirmed }
+              : { error: { code, message: 'Request rejected' } }
+          return Response.json({ id, jsonrpc: '2.0', ...response })
+        },
+      }),
     })
-    expect(await Settlement.broadcast(client, { serializedTransaction })).toMatchObject({
-      status: 'rejected',
+    expect(
+      await Settlement.broadcast(client, { serializedTransaction, timeout: 500 }),
+    ).toMatchObject({
+      status: 'success',
       hash,
-      cause: { code },
     })
-    expect(request).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual(['eth_sendRawTransactionSync', 'eth_getTransactionReceipt'])
   },
 )
 
