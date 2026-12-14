@@ -21,6 +21,7 @@ type Step = {
 }
 
 const inspect = Cli.create('inspect', {
+  mcp: false,
   description:
     'Inspect payment offers without paying by default. Only Moderato test payments are supported.',
   args: z.object({ url: z.string().describe('Full URL of a paid endpoint (GET by default)') }),
