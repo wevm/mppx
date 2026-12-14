@@ -100,7 +100,8 @@ interface StripeMachinePayments<P extends stripe.Parameters = stripe.Parameters>
   tempo: {
     charge: (
       params: {
-        recipient: stripe.DepositAddress<'tempo'>
+        /** The account's Tempo deposit address: from `findOrCreateDepositAddress('tempo')`, `mppx stripe address` or an env var. */
+        recipient: stripe.DepositAddress<'tempo'> | string
         metadata?: Record<string, string>
       } & Partial<
         Omit<
@@ -110,16 +111,17 @@ interface StripeMachinePayments<P extends stripe.Parameters = stripe.Parameters>
       >,
     ) => TempoServer
     session: (
-      params: { recipient: stripe.DepositAddress<'tempo'> } & Omit<
-        tempoSession.Parameters,
-        'currency' | 'recipient' | 'store'
-      >,
+      params: {
+        /** The account's Tempo deposit address: from `findOrCreateDepositAddress('tempo')`, `mppx stripe address` or an env var. */
+        recipient: stripe.DepositAddress<'tempo'> | string
+      } & Omit<tempoSession.Parameters, 'currency' | 'recipient' | 'store'>,
     ) => TempoSessionServer
   }
   base: {
     charge: (
       params: {
-        recipient: stripe.DepositAddress<'base'>
+        /** The account's Base deposit address: from `findOrCreateDepositAddress('base')`, `mppx stripe address -n base` or an env var. */
+        recipient: stripe.DepositAddress<'base'> | string
         metadata?: Record<string, string>
       } & BaseConfig,
     ) => EvmServer
@@ -253,7 +255,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   }
 
   function makeTempoCharge(
-    params: { recipient: `0x${string}`; metadata?: Record<string, string> } & Partial<
+    params: { recipient: string; metadata?: Record<string, string> } & Partial<
       Omit<Parameters<typeof tempoCharge>[0], 'currency' | 'recipient' | 'store' | 'storeKeyPrefix'>
     >,
   ): Method.AnyServer {
@@ -281,7 +283,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     return withPaymentIntentInput(
       tempoCharge({
         currency: tempoCurrency,
-        recipient,
+        recipient: recipient as `0x${string}`,
         ...(!livemode && { testnet: true }),
         ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
         canOffer: cryptoCanOffer,
@@ -293,7 +295,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   }
 
   function makeTempoSession(
-    params: { recipient: `0x${string}` } & Omit<
+    params: { recipient: string } & Omit<
       tempoSession.Parameters,
       'currency' | 'recipient' | 'store'
     >,
@@ -306,7 +308,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     const { recipient, canOffer, onSessionSettlement, ...rest } = params
     return tempoSession({
       currency: tempoCurrency,
-      recipient,
+      recipient: recipient as `0x${string}`,
       ...(!livemode && { chainId: tempoDefaults.chainId.testnet }),
       ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
       ...rest,
@@ -326,7 +328,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   }
 
   function makeBaseCharge(
-    params: { recipient: `0x${string}`; metadata?: Record<string, string> } & BaseConfig,
+    params: { recipient: string; metadata?: Record<string, string> } & BaseConfig,
   ): Method.AnyServer {
     const { recipient, x402, metadata: callMetadata, ...rest } = params
     const handler = callMetadata
@@ -335,7 +337,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     return withPaymentIntentInput(
       evmCharge({
         currency: livemode ? EvmAssets.base.USDC : EvmAssets.baseSepolia.USDC,
-        recipient,
+        recipient: recipient as `0x${string}`,
         x402,
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
@@ -351,7 +353,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     tempo: (addresses) => {
       const address = addresses.get('tempo')
       if (!address) return null
-      return makeTempoCharge({ recipient: address as `0x${string}` })
+      return makeTempoCharge({ recipient: address })
     },
     spt: () => makeSptCharge(),
   }
@@ -364,13 +366,13 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       if (!config.base) return null
       const address = addresses.get('base')
       if (!address) return null
-      return makeBaseCharge({ recipient: address as `0x${string}`, ...config.base })
+      return makeBaseCharge({ recipient: address, ...config.base })
     },
     tempo: (addresses, config) => {
       if (!config.tempo?.session) return null
       const address = addresses.get('tempo')
       if (!address) return null
-      return makeTempoSession({ recipient: address as `0x${string}`, ...config.tempo.session })
+      return makeTempoSession({ recipient: address, ...config.tempo.session })
     },
   }
 
