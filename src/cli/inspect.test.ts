@@ -61,7 +61,10 @@ async function run(
   })
   vi.stubGlobal('fetch', fetch)
   vi.spyOn(utils, 'isAgentEnvironment').mockReturnValue(false)
-  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  const log = vi
+    .spyOn(console, 'log')
+    .mockImplementation(() => {})
+    .mockClear()
   const previous = process.exitCode
   try {
     process.exitCode = 0
@@ -74,8 +77,11 @@ async function run(
     const output = log.mock.calls.flat().join('\n')
     expect(output).not.toContain('private-')
     expect(output).not.toContain(tempo.request.recipient)
-    for (const [, options] of fetch.mock.calls)
-      expect(options).toMatchObject({ redirect: 'error', [skipPayment]: true })
+    for (const [target, options] of fetch.mock.calls)
+      expect(options).toMatchObject({
+        redirect: String(target) === 'https://example.test/openapi.json' ? 'error' : 'manual',
+        [skipPayment]: true,
+      })
     return { requests, output, code: process.exitCode }
   } finally {
     process.exitCode = previous
@@ -351,3 +357,211 @@ test.each([true, false])(
     expect(output).not.toContain('ab'.repeat(32))
   },
 )
+
+function needsUrl() {
+  return Response.json(
+    {
+      missing: ['url', 'api_key'],
+      input: { queryParams: { url: { type: 'string', example: 'https://private-host' } } },
+      message: 'private-message',
+    },
+    { status: 400 },
+  )
+}
+
+test('returns a stable missing parameter diagnostic without echoing upstream text', async () => {
+  const { output, code, requests } = await run(['--json'], needsUrl)
+  expect(code).toBe(1)
+  expect(requests).toHaveLength(1)
+  expect(JSON.parse(output)).toMatchObject({
+    code: 'missing_query_parameter',
+    parameter: 'url',
+    outcome: 'needs_input',
+    timeline: [{ diagnostic: { fields: [{ name: 'url', in: 'query', type: 'string' }] } }],
+  })
+  expect(output).not.toContain('api_key')
+})
+test.each([true, false])(
+  'only retries the original unpaid GET with a local example after confirmation: %s',
+  async (yes) => {
+    const confirm = vi.spyOn(utils, 'confirm').mockResolvedValueOnce(yes).mockResolvedValue(false)
+    vi.stubGlobal(
+      'process',
+      Object.create(process, {
+        stdin: { value: { isTTY: true } },
+        stdout: { value: { isTTY: true } },
+      }),
+    )
+    const { requests, output, code } = await run([], (req) =>
+      new URL(req.url).searchParams.has('url') ? challenge(tempo) : needsUrl(),
+    )
+    expect(confirm.mock.calls[0]?.[0]).toContain('url=https://example.com')
+    expect(requests).toHaveLength(yes ? 2 : 1)
+    expect(code).toBe(yes ? 0 : 1)
+    if (yes) {
+      expect(new URL(requests[1]!.url).searchParams.get('url')).toBe('https://example.com')
+      expect(requests[1]!.headers.has('Authorization')).toBe(false)
+      expect(output).toContain('0.01 pathUSD')
+    }
+  },
+)
+test('OpenAPI lookup requires opt-in, stays on the original origin, and ignores refs and examples', async () => {
+  const { requests, output } = await run(['--json', '--openapi'], (req) =>
+    new URL(req.url).pathname === '/openapi.json'
+      ? Response.json({
+          paths: {
+            '/private-path': {
+              get: {
+                parameters: [
+                  {
+                    in: 'query',
+                    name: 'domain',
+                    required: true,
+                    schema: { type: 'string', example: 'private-example' },
+                  },
+                  { $ref: 'https://private-host' },
+                ],
+              },
+            },
+          },
+        })
+      : new Response(null, { status: 400 }),
+  )
+  expect(requests).toHaveLength(2)
+  expect(requests[1]!.url).toBe('https://example.test/openapi.json')
+  expect(JSON.parse(output).parameter).toBe('domain')
+})
+test('oversized error bodies and terminal escapes do not become diagnostics', async () => {
+  for (const body of [
+    { missing: ['bad\x1b[2J', 'private-token'] },
+    { missing: ['url'], extra: 'a'.repeat(33000) },
+  ]) {
+    const { output } = await run(['--json'], () => Response.json(body, { status: 400 }))
+    expect(JSON.parse(output).code).toBe('invalid_input')
+  }
+})
+test('shows the redirect origin only, without following', async () => {
+  const { requests, output } = await run(['--json'], () =>
+    Response.redirect('https://example.org/private-path?token=private-token'),
+  )
+  expect(requests).toHaveLength(1)
+  expect(JSON.parse(output)).toMatchObject({
+    code: 'redirect',
+    timeline: [{ status: 302, diagnostic: { destination: 'https://example.org' } }],
+  })
+})
+test.each([
+  [200, 'access_granted'],
+  [401, 'authentication_required'],
+  [403, 'access_denied'],
+  [404, 'not_found'],
+  [429, 'rate_limited'],
+  [503, 'server_error'],
+] as const)('diagnoses HTTP %i without assuming a broken gate', async (status, expected) => {
+  const { code, output } = await run(['--json'], () => new Response(null, { status }))
+  expect(JSON.parse(output).code).toBe(expected)
+  expect(code).toBe(status === 200 ? 0 : 1)
+})
+test('unpaid 200 cannot pass explicit negative or paid checks', async () => {
+  for (const option of ['--failures', '--pay-testnet']) {
+    const { code, requests } = await run(['--json', option], () => new Response())
+    expect(code).toBe(1)
+    expect(requests).toHaveLength(1)
+  }
+})
+test('warns on a noncanonical charge realm but never relaxes signing', async () => {
+  const sign = vi.spyOn(payment, 'createTestnetCredential')
+  const ch = {
+    ...tempo,
+    realm: 'private-realm',
+    request: { ...tempo.request, methodDetails: { chainId: 42431 } },
+  }
+  const { output, code } = await run(['--json'], () => challenge(ch))
+  expect(code).toBe(0)
+  expect(JSON.parse(output)).toMatchObject({
+    outcome: 'inspected',
+    code: 'realm_mismatch',
+    offers: [{ errors: [], warnings: [expect.stringContaining('Realm differs')] }],
+  })
+  const paid = await run(['--json', '--pay-testnet'], () => challenge(ch))
+  expect(paid.code).toBe(1)
+  expect(sign).not.toHaveBeenCalled()
+})
+test('proof and session realms must match the host even when a parent domain is supplied', async () => {
+  for (const intent of ['charge', 'session']) {
+    const { code, output } = await run(
+      ['--json'],
+      () => challenge({ ...tempo, intent, request: { ...tempo.request, amount: '0' } }),
+      'https://sub.example.test',
+    )
+    expect(code).toBe(1)
+    expect(output).toContain('exact hostname')
+  }
+})
+test('recognizes USDC only on a matching chain and contract', async () => {
+  const ch = {
+    ...tempo,
+    method: 'evm',
+    request: {
+      ...tempo.request,
+      amount: '1000',
+      currency: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+      methodDetails: { chainId: 8453 },
+    },
+  }
+  const { output } = await run(['--json'], () =>
+    challenge(ch, {
+      ...ch,
+      id: 'other',
+      request: { ...ch.request, methodDetails: { chainId: 1 } },
+    }),
+  )
+  const offers = JSON.parse(output).offers
+  expect(offers[0]).toMatchObject({ price: '0.001 USDC', network: 'Base' })
+  expect(offers[1].price).toBeUndefined()
+})
+test('groups equal charges, not recipients with identical shortened addresses', async () => {
+  const other = { ...tempo, id: 'two', request: { ...tempo.request, currency: tokens.ousd } }
+  const serve = () =>
+    challenge(tempo, other, {
+      ...other,
+      id: 'three',
+      request: { ...other.request, recipient: '0x1234000000000000000000000000000000007890' },
+    })
+  const { output } = await run([], serve)
+  expect(output).toContain('Offers 1–2')
+  expect(output).toContain('Offer 3')
+  expect(output).toContain('pathUSD, OUSD')
+  const detail = await run(['--details'], serve)
+  expect(detail.output).toContain('Offer 2')
+  expect(detail.output).toContain(tempo.expires)
+})
+test('generated JavaScript keeps request data out of source', async () => {
+  const { output } = await run(['--code', '--json', '--body', '{"input":"private-body"}'])
+  const { snippet } = JSON.parse(output)
+  expect(snippet).toContain("method: 'POST'")
+  expect(snippet).toContain('process.env.BODY')
+})
+
+test('method discovery on 404 does not follow a different route', async () => {
+  const { output, requests } = await run(['--json', '--openapi'], (req) =>
+    new URL(req.url).pathname === '/openapi.json'
+      ? Response.json({ paths: { '/private-path': { post: {} } } })
+      : new Response(null, { status: 404 }),
+  )
+  expect(requests).toHaveLength(2)
+  expect(output).toContain('Documented methods for this path: POST')
+})
+test('an error body that never completes does not stall inspection', async () => {
+  const cancel = vi.fn()
+  const { output } = await run(
+    ['--json'],
+    () =>
+      new Response(new ReadableStream({ cancel }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  )
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(JSON.parse(output).code).toBe('invalid_input')
+})
