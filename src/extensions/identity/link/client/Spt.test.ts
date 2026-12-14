@@ -369,6 +369,44 @@ describe('Link.Client.spt', () => {
         `Link spend request lsrq_agent has ${field}, but the challenge asks for`,
       )
     })
+
+    test('checks the terms again on every read', async () => {
+      const { link } = existingLink([
+        { ...approved(), status: 'pending_approval' },
+        { ...approved(), amount: 200 },
+      ])
+      await expect(
+        Link.Client.spt({ link, pollInterval: 0, spendRequestId: 'lsrq_agent' })(terms),
+      ).rejects.toThrow('Link spend request lsrq_agent has amount 200, but the challenge asks for')
+    })
+
+    test('refuses a token read that is no longer approved', async () => {
+      const { link } = existingLink([approved(), { ...approved(), status: 'canceled' }])
+      await expect(Link.Client.spt({ link, spendRequestId: 'lsrq_agent' })(terms)).rejects.toThrow(
+        'Link spend request lsrq_agent is canceled, not approved.',
+      )
+    })
+
+    test('refuses a token that arrives after the challenge expires', async () => {
+      const expiresAt = Math.floor(Date.now() / 1000) + 1
+      const states = [approved()]
+      const link: Link.Client.spt.Config['link'] = {
+        spendRequests: {
+          create: async () => ({ id: 'lsrq_new', status: 'created' }),
+          requestApproval: async () => ({ approval_url: 'https://app.link.com/approve' }),
+          async retrieve(_id, options) {
+            // The token read answers after the challenge expires.
+            if (options) await new Promise((resolve) => setTimeout(resolve, 1_100))
+            return states[0]!
+          },
+        },
+      }
+      await expect(
+        Link.Client.spt({ link, spendRequestId: 'lsrq_agent' })({ ...terms, expiresAt }),
+      ).rejects.toThrow(
+        "Link spend request lsrq_agent wasn't approved before the challenge expired.",
+      )
+    })
   })
 })
 

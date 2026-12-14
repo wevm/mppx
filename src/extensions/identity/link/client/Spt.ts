@@ -35,11 +35,13 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
   const timeout = config.timeout ?? 30 * 60 * 1_000
   return async (terms) => {
     let request: spt.SpendRequest
+    // An existing request's terms are checked on every read, since only the caller created it.
+    const existing = config.spendRequestId !== undefined
     if (config.spendRequestId !== undefined) {
-      const existing = await config.link.spendRequests.retrieve(config.spendRequestId)
-      if (!existing) throw new Error(`Link spend request ${config.spendRequestId} doesn't exist.`)
-      check(existing, terms)
-      request = existing
+      const found = await config.link.spendRequests.retrieve(config.spendRequestId)
+      if (!found) throw new Error(`Link spend request ${config.spendRequestId} doesn't exist.`)
+      check(found, terms)
+      request = found
     } else {
       const context =
         typeof config.context === 'string' ? config.context : await config.context(terms)
@@ -96,6 +98,7 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
         throw new Error(`Link spend request ${id} wasn't approved before the challenge expired.`)
       await sleep(interval)
       request = (await config.link.spendRequests.retrieve(id)) ?? request
+      if (existing) check(request, terms)
     }
     if (request.status !== 'approved')
       throw new Error(`Link spend request ${id} is ${request.status}, not approved.`)
@@ -104,8 +107,18 @@ export function spt(config: spt.Config): (terms: spt.Terms) => Promise<string> {
       const approved = await config.link.spendRequests.retrieve(id, {
         include: ['shared_payment_token'],
       })
+      if (approved) {
+        if (approved.status !== 'approved')
+          throw new Error(`Link spend request ${id} is ${approved.status}, not approved.`)
+        if (existing) check(approved, terms)
+      }
       const token = approved?.shared_payment_token?.id
-      if (token) return token
+      if (token) {
+        // A late timer or a slow read can end after the challenge expires; its token can't pay it.
+        if (Date.now() >= terms.expiresAt * 1_000)
+          throw new Error(`Link spend request ${id} wasn't approved before the challenge expired.`)
+        return token
+      }
       const delay = tokenRetryDelays[attempt]
       if (delay === undefined || Date.now() + delay >= terms.expiresAt * 1_000)
         throw new Error(`Link spend request ${id} has no Shared Payment Token.`)
