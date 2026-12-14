@@ -17,6 +17,10 @@ updates:
       x402:
         patterns: ['@x402/*']
         update-types: [minor, patch]
+      # Changes to credential key rotation need their own compatibility review.
+      stripe-identity:
+        patterns: ['@stripe/agent-identity']
+        update-types: [minor, patch]
       npm-production:
         dependency-type: production
         update-types: [minor, patch]
