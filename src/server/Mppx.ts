@@ -637,10 +637,16 @@ export function create<
   }
 
   function createGroupedHandler(group: readonly Method.AnyServer[]) {
-    return (options: Record<string, unknown>) =>
-      composeConfigured(
+    return (options: Record<string, unknown>) => {
+      // Types can't tell one method from several here (`tempo({ currencies })` gives either).
+      if (options.settle === 'after-handler')
+        throw new TypeError(
+          `settle: 'after-handler' needs a route with one method, but ${group[0]!.intent}() offers ${group.length}: ${group.map((method) => `${method.name}/${method.intent}`).join(', ')}. Use one of them, such as mppx['${group[0]!.name}/${group[0]!.intent}'](), instead.`,
+        )
+      return composeConfigured(
         group.map((method) => methodHandlers.get(method)!(options)) as ConfiguredHandler[],
       )
+    }
   }
 
   for (const mi of methods) {
@@ -1197,10 +1203,13 @@ function requestSchemaHasKey(schema: unknown, key: string): boolean {
 }
 
 /**
- * Process-local claims on Challenges answered by `settle: 'after-handler'` routes, so one
- * Credential runs the paid handler once. A claim ends when it is released (nothing was charged)
- * or when its Challenge expires (default: 15 minutes).
+ * Process-local claims on Credentials answered by `settle: 'after-handler'` routes, so one
+ * Credential runs the paid handler once. Shared by every route in the process, since framework
+ * middleware defines its route again on each request. A claim ends when it is released (nothing
+ * was charged) or when its Challenge expires (default: 15 minutes).
  */
+const afterHandlerClaims = createCredentialClaims()
+
 function createCredentialClaims() {
   const claims = new Map<string, number>()
   return {
@@ -1329,7 +1338,12 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       )
     if (settleAfterHandler && (transport.name === 'mcp' || transport.name === 'mcp-sdk'))
       throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
-    const afterHandlerClaims = createCredentialClaims()
+    // A session's management Credentials (open, topUp, voucher, close) are answered before the
+    // handler, and its metering runs on the handler's stream, so only charges can wait for it.
+    if (settleAfterHandler && method.intent !== 'charge')
+      throw new TypeError(
+        `${method.name}/${method.intent} can't settle after the handler: settle: 'after-handler' supports charge routes only.`,
+      )
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -3197,11 +3211,12 @@ declare namespace MethodFn {
          * then returns a Promise, and resolves to a 402 if settlement fails. One Credential runs
          * the handler once.
          *
-         * Needs a method with separate `validate` and `broadcast`, such as `evm` and `tempo`
-         * charges (including Stripe's Base and Tempo rails, but not Stripe SPT charges), the HTTP
-         * transport, and an adapter that passes the handler's response to `withReceipt()`:
-         * Express, Hono, Next.js, Elysia's paired hooks, or your own code. `Mppx.toNodeListener`
-         * and `compose()` don't support it. It only holds back payments the server submits, such
+         * Needs a charge method with separate `validate` and `broadcast`, such as `evm` and
+         * `tempo` charges (including Stripe's Base and Tempo rails, but not Stripe SPT charges),
+         * the HTTP transport, and an adapter that passes the handler's response to
+         * `withReceipt()`: Express, Hono, Next.js, Elysia's paired hooks, or your own code.
+         * Sessions, `Mppx.toNodeListener`, `compose()` and an intent handler that offers
+         * several methods (such as `mppx.charge()` with two charge methods) don't support it. It only holds back payments the server submits, such
          * as x402/EVM authorizations and Tempo `transaction` Credentials; a Tempo `hash`
          * Credential was already paid by the client.
          * @default 'before-handler'

@@ -1273,8 +1273,17 @@ describe('x402 evm charge with settle: after-handler', () => {
     const challenge = readChallenge(challenged.challenge)
     return request(
       url,
-      await thirdPartyCredential({ accepted: challenge.accepts[0]!, resource: challenge.resource }),
+      await thirdPartyCredential({
+        accepted: challenge.accepts[0]!,
+        nonce: randomNonce(),
+        resource: challenge.resource,
+      }),
     )
+  }
+
+  // Claims are shared by every route in the process, so each test signs its own authorization.
+  function randomNonce() {
+    return `0x${Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('')}` as const
   }
 
   test('settles only when the handler succeeds', async () => {
@@ -1380,6 +1389,17 @@ describe('x402 evm charge with settle: after-handler', () => {
     // Nor can a copy sent after it settled.
     expect((await route(paid.clone())).status).toBe(402)
     expect(reached.filter((step) => step === 'settle')).toEqual(['settle'])
+  })
+
+  test('one Credential runs the handler once when middleware defines the route per request', async () => {
+    const { mppx } = createMppx()
+    // Hono, Express, Next.js and Elysia configure the route again on every request.
+    const define = () => mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(define())
+
+    const first = await define()(paid.clone())
+    if (first.status !== 200) throw new Error()
+    expect((await define()(paid.clone())).status).toBe(402)
   })
 
   test('a failed handler frees the Credential for a retry', async () => {
@@ -1488,6 +1508,81 @@ describe('x402 evm charge with settle: after-handler', () => {
     const result = await mppx.custom.charge({ amount: '1', settle: 'after-handler' })(request(url))
     if (result.status !== 402) throw new Error()
     expect(Challenge.fromResponse(result.challenge).request.settle).toBe('after-handler')
+  })
+
+  test('refuses sessions and intent handlers with several methods', () => {
+    const other = Method.toServer(
+      Method.from({
+        name: 'custom',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async verify() {
+          return {
+            method: 'custom',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+    const grouped = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: { facilitator: createFacilitator().facilitator },
+        }),
+        other,
+      ],
+      secretKey,
+    })
+    expect(() => grouped.charge({ amount: '1', settle: 'after-handler' })).toThrow(
+      "settle: 'after-handler' needs a route with one method, but charge() offers 2: evm/charge, custom/charge.",
+    )
+
+    const session = Method.toServer(
+      Method.from({
+        name: 'metered',
+        intent: 'session',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async validate() {
+          return {}
+        },
+        async broadcast() {
+          return {
+            method: 'metered',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+        async verify() {
+          return {
+            method: 'metered',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      } as never,
+    )
+    const metered = Mppx.create({ methods: [session], secretKey })
+    expect(() =>
+      metered.metered.session({ amount: '1', settle: 'after-handler' } as never),
+    ).toThrow(
+      "metered/session can't settle after the handler: settle: 'after-handler' supports charge routes only.",
+    )
   })
 
   test('types withReceipt as async', async () => {
