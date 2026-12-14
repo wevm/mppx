@@ -369,7 +369,7 @@ export function settleWithFacilitator(parameters: ResolvedOptions): SettleWithFa
     const settled = await facilitator.settle(paymentPayload, paymentRequirements)
     if (!settled.success)
       throw new VerificationFailedError({
-        reason: settled.errorMessage ?? settled.errorReason ?? 'EVM facilitator settlement failed',
+        reason: x402_Types.failureReason(settled.errorReason, 'EVM facilitator settlement failed'),
       })
 
     return {
@@ -390,7 +390,7 @@ export async function verifyWithFacilitator(
   const verified = await facilitator.verify(paymentPayload, paymentRequirements)
   if (!verified.isValid)
     throw new VerificationFailedError({
-      reason: verified.invalidMessage ?? verified.invalidReason ?? 'EVM facilitator verify failed',
+      reason: x402_Types.failureReason(verified.invalidReason, 'EVM facilitator verify failed'),
     })
 }
 

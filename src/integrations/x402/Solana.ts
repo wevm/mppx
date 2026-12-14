@@ -3,6 +3,7 @@ import type { PaymentPayload, PaymentRequired, PaymentRequirements } from '@x402
 
 import { VerificationFailedError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
+import * as Types from '../../internal/x402/Types.js'
 import * as Method from '../../Method.js'
 import * as Receipt from '../../Receipt.js'
 import * as Mppx from '../../server/Mppx.js'
@@ -157,7 +158,7 @@ async function settle(parameters: {
   )
   if (!verified.isValid)
     throw new VerificationFailedError({
-      reason: verified.invalidMessage ?? verified.invalidReason ?? 'x402 verification failed',
+      reason: Types.failureReason(verified.invalidReason, 'x402 verification failed'),
     })
   const settled = await parameters.server.settlePayment(
     paymentPayload,
@@ -167,7 +168,7 @@ async function settle(parameters: {
   )
   if (!settled.success)
     throw new VerificationFailedError({
-      reason: settled.errorMessage ?? settled.errorReason ?? 'x402 settlement failed',
+      reason: Types.failureReason(settled.errorReason, 'x402 settlement failed'),
     })
   return settled.transaction
 }
