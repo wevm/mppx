@@ -1269,7 +1269,7 @@ describe('x402 evm charge facilitator network check', () => {
 
   function createRoute(
     supported: () => Promise<x402_Types.SupportedResponse>,
-    options: { settle?: boolean } = {},
+    options: { settle?: boolean; siwx?: boolean } = {},
   ) {
     const calls = { supported: 0 }
     const mppx = Mppx.create({
@@ -1288,6 +1288,9 @@ describe('x402 evm charge facilitator network check', () => {
                 return supported()
               },
             },
+            ...(options.siwx && {
+              siwx: { grant: () => false, origin: 'https://example.com', store: Store.memory() },
+            }),
           },
         }),
       ],
@@ -1313,7 +1316,7 @@ describe('x402 evm charge facilitator network check', () => {
       }))
       expect(await offers(route)).toEqual({ mpp: true, x402: false })
       expect(error).toHaveBeenCalledWith(
-        'mppx: the x402 facilitator does not support exact payments on eip155:84532, so this route offers no x402 payment. It supports: eip155:8453.',
+        'mppx: the x402 facilitator does not support exact payments on eip155:84532, so routes on it offer no x402 payment. It supports: eip155:8453.',
       )
     } finally {
       error.mockRestore()
@@ -1363,30 +1366,54 @@ describe('x402 evm charge facilitator network check', () => {
     expect(calls.supported).toBe(1)
   })
 
-  test('still offers when GET /supported fails or is unreadable, and asks again next time', async () => {
-    let fail = true
-    const { calls, route } = createRoute(async () => {
-      if (fail) throw new Error('facilitator unavailable')
-      return {} as x402_Types.SupportedResponse
-    })
-
-    expect((await offers(route)).x402).toBe(true)
-    fail = false
-    expect((await offers(route)).x402).toBe(true)
-    expect((await offers(route)).x402).toBe(true)
-    expect(calls.supported).toBe(3)
-  })
-
-  test('still offers when GET /supported hangs', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  test('still offers when GET /supported fails or is unreadable, and asks again a minute later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     try {
-      const { route } = createRoute(() => new Promise(() => {}))
-      const result = offers(route)
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect((await result).x402).toBe(true)
+      let fail = true
+      const { calls, route } = createRoute(async () => {
+        if (fail) throw new Error('facilitator unavailable')
+        return {} as x402_Types.SupportedResponse
+      })
+
+      expect((await offers(route)).x402).toBe(true)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(1)
+      fail = false
+      vi.advanceTimersByTime(60_001)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(2)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  test('still offers when GET /supported hangs, and waits for it once a minute at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { calls, route } = createRoute(() => new Promise(() => {}))
+      const result = offers(route)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await result).x402).toBe(true)
+      // The next 402 goes out without waiting on the facilitator again.
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('keeps the x402 offer on a SIWX route, which carries the sign-in challenge', async () => {
+    const { calls, route } = createRoute(
+      async () => ({ kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }] }),
+      { siwx: true },
+    )
+    const result = await route(request(url))
+    if (result.status !== 402) throw new Error()
+    const required = x402_Header.decodePaymentRequired(
+      result.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(Object.keys(required.extensions ?? {})).toContain('sign-in-with-x')
+    expect(calls.supported).toBe(0)
   })
 
   test('skips the check when the route settles without the facilitator', async () => {

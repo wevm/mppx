@@ -313,8 +313,10 @@ export function createPath(
       if (!response.headers.has('WWW-Authenticate')) return response
       const headers = new Headers(response.headers)
       const request = options.challenge.request as Types.ChargeRequest
-      // Withhold only the x402 offer: the MPP offer and any composed offers still go out.
-      if (!(await supportsNetwork(toPaymentRequirements(request, config).network))) return response
+      // Withhold only the x402 offer: the MPP offer and any composed offers still go out. A route
+      // with SIWX keeps it, since this header is the only place its sign-in challenge goes.
+      if (!config.siwx && !(await supportsNetwork(toPaymentRequirements(request, config).network)))
+        return response
       headers.set(
         x402_Types.paymentRequiredHeader,
         x402_Header.encodePaymentRequired({
@@ -370,8 +372,11 @@ export function createPath(
   }
 }
 
-/** How long a `GET /supported` answer that omits a network is trusted before asking again. */
-const unsupportedNetworkTtlMs = 60_000
+/**
+ * How long a `GET /supported` answer that omits a network, or a check that failed, is remembered
+ * before asking again.
+ */
+const supportCheckTtlMs = 60_000
 /** How long to wait for `GET /supported` before offering without the check. */
 const supportedTimeoutMs = 5_000
 
@@ -379,13 +384,15 @@ const supportedTimeoutMs = 5_000
  * Checks, before offering x402 on a network, that the facilitator lists `exact` x402 v2 payments
  * on it in `GET /supported`. Otherwise a misconfigured server, such as a mainnet charge on a
  * testnet facilitator, would offer payments that fail only after the buyer has signed. An
- * unsupported network withholds the x402 offer and logs why; the answer is asked again after a
- * minute. A facilitator without `supported()`, or a `GET /supported` that fails, times out or
- * returns something unreadable, never blocks the offer and isn't remembered.
+ * unsupported network withholds the x402 offer and logs why. A facilitator without
+ * `supported()`, or a `GET /supported` that fails, times out or returns something unreadable,
+ * never blocks the offer. Both outcomes are remembered for a minute, so a facilitator outage
+ * costs at most one wait a minute rather than one on every 402.
  */
 function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => Promise<boolean> {
   const supportedNetworks = new Set<string>()
   const unsupportedUntil = new Map<string, number>()
+  const uncheckedUntil = new Map<string, number>()
   const pending = new Map<string, Promise<boolean>>()
 
   async function ask(network: string): Promise<boolean> {
@@ -398,7 +405,10 @@ function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => 
           timer = setTimeout(resolve, supportedTimeoutMs)
         }),
       ])
-      if (!response || !Array.isArray(response.kinds)) return true
+      if (!response || !Array.isArray(response.kinds)) {
+        uncheckedUntil.set(network, Date.now() + supportCheckTtlMs)
+        return true
+      }
       const networks = response.kinds
         .filter((kind) => kind?.scheme === 'exact' && kind.x402Version === 2)
         .map((kind) => kind.network)
@@ -406,12 +416,13 @@ function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => 
         supportedNetworks.add(network)
         return true
       }
-      unsupportedUntil.set(network, Date.now() + unsupportedNetworkTtlMs)
+      unsupportedUntil.set(network, Date.now() + supportCheckTtlMs)
       console.error(
-        `mppx: the x402 facilitator does not support exact payments on ${network}, so this route offers no x402 payment. It supports: ${networks.join(', ') || 'none'}.`,
+        `mppx: the x402 facilitator does not support exact payments on ${network}, so routes on it offer no x402 payment. It supports: ${networks.join(', ') || 'none'}.`,
       )
       return false
     } catch {
+      uncheckedUntil.set(network, Date.now() + supportCheckTtlMs)
       return true
     } finally {
       clearTimeout(timer)
@@ -421,6 +432,7 @@ function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => 
   return async (network) => {
     if (!config.facilitator?.supported || supportedNetworks.has(network)) return true
     if ((unsupportedUntil.get(network) ?? 0) > Date.now()) return false
+    if ((uncheckedUntil.get(network) ?? 0) > Date.now()) return true
     let answer = pending.get(network)
     if (!answer) {
       answer = ask(network).finally(() => pending.delete(network))
