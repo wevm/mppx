@@ -1,5 +1,17 @@
 # mppx
 
+## 0.22.15
+
+### Patch Changes
+
+- 8e44555: Kept the original charge and reported its outcome as unknown when a 402 response carried a `Payment-Receipt`.
+- 48097fb: Aligned Challenge parsing with the Payment header grammar.
+- 9ac7d91: Fixed CLI payment retries after a supplied credential or an invalid Challenge. Checked MCP credentials in JSON-only request bodies and retained the original bytes of mutable request buffers.
+
+  Returned an invalid Challenge for Stripe PaymentIntent idempotency conflicts so clients stop retrying.
+
+- 3d58281: Raised the default Tempo sponsorship gas limit to 8 million for transactions with inline key authorization. Other transactions retained the 2 million default.
+
 ## 0.22.14
 
 ### Patch Changes
