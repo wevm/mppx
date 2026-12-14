@@ -567,6 +567,20 @@ function createPaymentSuccessHandler(
  * the wrapper resolves the options immediately before the terminal operation
  * and retains the result in `requestInput` for payment-success recording.
  */
+/**
+ * Refuses a crypto charge Stripe can't record. `canOffer` already drops such offers from a
+ * composed route, but a route with one method doesn't run it, so without this check a sub-cent
+ * charge is offered, paid and never recorded. Runs when the route is defined for a fixed amount.
+ */
+function assertRecordableAmount(request: unknown) {
+  const amount = (request as { amount?: unknown } | undefined)?.amount
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
+  if (BigInt(amount) < 10_000n)
+    throw new Error(
+      `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
+    )
+}
+
 function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
   const baseSchema = method.schema.request
   const baseRequest = method.request
@@ -590,7 +604,9 @@ function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
           const { paymentIntentOptions, ...request } = input
           z.optional(PaymentIntent.InputSchema).parse(paymentIntentOptions)
           // Only the base schema's output is included in the challenge.
-          return baseSchema.parse(request)
+          const parsed = baseSchema.parse(request)
+          assertRecordableAmount(parsed)
+          return parsed
         }),
       ),
     },

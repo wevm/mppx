@@ -1110,3 +1110,41 @@ describe('Stripe session settlement recording', () => {
     }
   })
 })
+
+describe('stripe.create() minimum amount on a route with one method', () => {
+  // canOffer only runs in compose(), so a route with one method needs its own check.
+  const depositAddress = '0x1111111111111111111111111111111111111111'
+
+  function createRoute(amount: string) {
+    const mp = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+    })
+    const mppx = Mppx.create({
+      methods: [
+        mp.base.charge({
+          recipient: depositAddress as stripe.DepositAddress<'base'>,
+          x402: {
+            facilitator: {
+              verify: async () => ({ isValid: true }),
+              settle: async () => ({}),
+            } as any,
+          },
+        }),
+      ],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    return { byIntent: mppx.charge({ amount }), byMethod: mppx.evm.charge({ amount }) }
+  }
+
+  test('refuses an amount under 1 cent when the route is defined', () => {
+    expect(() => createRoute('0.001')).toThrow("Stripe can't record a crypto charge under 0.01")
+  })
+
+  test('still offers 1 cent', async () => {
+    const { byIntent, byMethod } = createRoute('0.01')
+    expect((await byIntent(new Request('https://example.com/paid'))).status).toBe(402)
+    expect((await byMethod(new Request('https://example.com/paid'))).status).toBe(402)
+  })
+})
