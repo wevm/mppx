@@ -2,4 +2,4 @@
 'mppx': patch
 ---
 
-Changed `evm.charge` with an x402 facilitator to check the facilitator's `GET /supported` before its first offer on a network, and to throw instead of offering when the facilitator doesn't list `exact` payments on it, such as a Base mainnet charge on a testnet facilitator. Facilitator clients without `supported()` aren't checked, and a failed `GET /supported` doesn't block payments.
+Changed `evm.charge` with an x402 facilitator to check the facilitator's `GET /supported` before offering x402 on a network. If the facilitator doesn't list `exact` x402 v2 payments on it, such as a Base mainnet charge on a testnet facilitator, the route withholds its x402 offer, keeps its other offers and logs why, and asks again a minute later. Routes with a custom `settle`, facilitator clients without `supported()`, and a `GET /supported` that fails, times out after 5 seconds or is unreadable aren't blocked.

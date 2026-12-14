@@ -4,7 +4,7 @@ import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
 import { Header as x402_Header, Types as x402_Types, type PaymentPayload } from 'mppx/x402'
 import { privateKeyToAccount } from 'viem/accounts'
-import { describe, expect, test } from 'vp/test'
+import { describe, expect, test, vi } from 'vp/test'
 
 import * as RouteBinding from '../internal/RouteBinding.js'
 import * as TempoSettlement from '../internal/TempoSettlement.js'
@@ -1258,13 +1258,19 @@ describe('x402 evm charge facilitator rejections', () => {
 describe('x402 evm charge facilitator network check', () => {
   const url = 'https://example.com/paid'
 
-  function createRoute(supported: () => Promise<x402_Types.SupportedResponse>) {
+  function createRoute(
+    supported: () => Promise<x402_Types.SupportedResponse>,
+    options: { settle?: boolean } = {},
+  ) {
     const calls = { supported: 0 }
     const mppx = Mppx.create({
       methods: [
         evm({
           currency: evm.assets.baseSepolia.USDC,
           recipient,
+          ...(options.settle && {
+            settle: async () => ({ reference: `0x${'1'.repeat(64)}` }),
+          }),
           x402: {
             facilitator: {
               ...createFacilitator().facilitator,
@@ -1281,14 +1287,61 @@ describe('x402 evm charge facilitator network check', () => {
     return { calls, route: mppx.evm.charge({ amount: '0.25' }) }
   }
 
-  test('refuses to offer a network the facilitator does not support', async () => {
-    const { route } = createRoute(async () => ({
-      kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }],
-    }))
+  async function offers(route: ReturnType<typeof createRoute>['route']) {
+    const result = await route(request(url))
+    if (result.status !== 402) throw new Error()
+    return {
+      mpp: result.challenge.headers.has('WWW-Authenticate'),
+      x402: result.challenge.headers.has(x402_Types.paymentRequiredHeader),
+    }
+  }
 
-    await expect(route(request(url))).rejects.toThrow(
-      "The x402 facilitator does not support exact payments on eip155:84532, so this route can't be paid. It supports: eip155:8453.",
-    )
+  test('withholds the x402 offer on a network the facilitator does not support, and says why', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { route } = createRoute(async () => ({
+        kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }],
+      }))
+      expect(await offers(route)).toEqual({ mpp: true, x402: false })
+      expect(error).toHaveBeenCalledWith(
+        'mppx: the x402 facilitator does not support exact payments on eip155:84532, so this route offers no x402 payment. It supports: eip155:8453.',
+      )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  test('counts only x402 v2 exact kinds', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { route } = createRoute(async () => ({
+        kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 1 }],
+      }))
+      expect(await offers(route)).toEqual({ mpp: true, x402: false })
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  test('asks again a minute after an unsupported answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      let network = 'eip155:8453'
+      const { calls, route } = createRoute(async () => ({
+        kinds: [{ network, scheme: 'exact', x402Version: 2 }],
+      }))
+      expect((await offers(route)).x402).toBe(false)
+      network = 'eip155:84532'
+      expect((await offers(route)).x402).toBe(false)
+      expect(calls.supported).toBe(1)
+      vi.advanceTimersByTime(60_001)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(2)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
   })
 
   test('offers a supported network and asks the facilitator once', async () => {
@@ -1296,18 +1349,43 @@ describe('x402 evm charge facilitator network check', () => {
       kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }],
     }))
 
-    expect((await route(request(url))).status).toBe(402)
-    expect((await route(request(url))).status).toBe(402)
+    expect(await offers(route)).toEqual({ mpp: true, x402: true })
+    expect(await offers(route)).toEqual({ mpp: true, x402: true })
     expect(calls.supported).toBe(1)
   })
 
-  test('still offers when GET /supported fails, and asks again next time', async () => {
+  test('still offers when GET /supported fails or is unreadable, and asks again next time', async () => {
+    let fail = true
     const { calls, route } = createRoute(async () => {
-      throw new Error('facilitator unavailable')
+      if (fail) throw new Error('facilitator unavailable')
+      return {} as x402_Types.SupportedResponse
     })
 
-    expect((await route(request(url))).status).toBe(402)
-    expect((await route(request(url))).status).toBe(402)
-    expect(calls.supported).toBe(2)
+    expect((await offers(route)).x402).toBe(true)
+    fail = false
+    expect((await offers(route)).x402).toBe(true)
+    expect((await offers(route)).x402).toBe(true)
+    expect(calls.supported).toBe(3)
+  })
+
+  test('still offers when GET /supported hangs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { route } = createRoute(() => new Promise(() => {}))
+      const result = offers(route)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await result).x402).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('skips the check when the route settles without the facilitator', async () => {
+    const { calls, route } = createRoute(
+      async () => ({ kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }] }),
+      { settle: true },
+    )
+    expect((await offers(route)).x402).toBe(true)
+    expect(calls.supported).toBe(0)
   })
 })

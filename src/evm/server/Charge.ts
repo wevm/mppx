@@ -293,7 +293,7 @@ function resolveConfig(config: charge.NativeConfig): ResolvedConfig {
 function createPaths(config: ResolvedConfig): HttpPaths {
   return {
     mpp: createMppPath(),
-    x402: X402.createPath(config.x402),
+    x402: X402.createPath(config.x402, { facilitatorSettles: config.validate !== undefined }),
   }
 }
 
