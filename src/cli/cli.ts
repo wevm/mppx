@@ -803,6 +803,8 @@ const cli = Cli.create('mppx', {
         supplied.has(x402_Types.legacyPaymentSignatureHeader)
       ) {
         void challengeResponse.body?.cancel().catch(() => {})
+        if (c.options.fail)
+          return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
         return c.error({
           code: 'PAYMENT_REJECTED',
           message: 'Payment rejected after a supplied credential. Not paying again.',

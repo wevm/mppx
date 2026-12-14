@@ -476,7 +476,13 @@ async function createWithSecretKey(parameters: {
     if (response.status === 409 || response.headers.get('idempotent-replayed') === 'true') {
       // Release the connection without waiting for an unused error body.
       void response.body?.cancel().catch(() => {})
-      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
+      // A 409 means the first request is still in flight; a replayed error is its final answer.
+      throw new CredentialReplayedError({
+        reason:
+          response.status === 409
+            ? 'Payment is already being processed'
+            : 'Payment has already been processed',
+      })
     }
     const body = await response.text().catch(() => '')
     const error = (() => {

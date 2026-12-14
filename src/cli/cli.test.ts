@@ -2242,6 +2242,32 @@ export default defineConfig({ methods: [alpha] })
     },
   )
 
+  test('reports an HTTP error with --fail when a supplied credential gets a 402', async () => {
+    const config = writeAlphaConfig()
+    const attached = Credential.serialize({
+      challenge: alphaChallenge(),
+      payload: { token: 'sent' },
+    })
+    const httpServer = await Http.createServer((_, res) => {
+      res.writeHead(402, { 'WWW-Authenticate': Challenge.serialize(alphaChallenge()) })
+      res.end()
+    })
+    try {
+      const { exitCode, output } = await serve([
+        httpServer.url,
+        '--config',
+        config.configPath,
+        '--fail',
+        '-H',
+        'Authorization: ' + attached,
+      ])
+      expect(exitCode, output).toBe(22)
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
   test('pays a new challenge and keeps the request on every round', async () => {
     const config = writeAlphaConfig()
     const first = alphaChallenge({ amount: '0' })

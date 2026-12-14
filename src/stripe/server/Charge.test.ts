@@ -825,6 +825,9 @@ describe('stripe.charge with client', () => {
       expect(result.status).toBe(402)
       if (result.status !== 402) throw new Error()
       expect(await result.challenge.json()).toMatchObject({
+        detail: expect.stringContaining(
+          mode === 'fetch' && status === 500 ? 'already been processed' : 'already being processed',
+        ),
         type: 'https://paymentauth.org/problems/invalid-challenge',
       })
     },
