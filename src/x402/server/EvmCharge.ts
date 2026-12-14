@@ -134,21 +134,45 @@ export function resolveOptions(parameters: {
         }
       : {}),
     ...(parameters.options?.facilitator
-      ? {
-          facilitator: x402_Facilitator.resolve(
-            parameters.options.facilitator,
-            'EVM authorization x402 requires `facilitator`.',
-            {
-              headers: parameters.options.headers,
-              fetch: parameters.options.fetch,
-            },
-          ),
-        }
+      ? { facilitator: resolveFacilitator(parameters.options) }
       : {}),
     maxTimeoutSeconds: parameters.options?.maxTimeoutSeconds ?? 300,
     routeBinding: parameters.options?.routeBinding ?? 'required',
     ...(parameters.options?.siwx ? { siwx: parameters.options.siwx } : {}),
   }
+}
+
+/**
+ * Facilitators resolved from each x402 options object. `evm({ currencies })` passes one options
+ * object to every currency's offer, so they share one facilitator and its `GET /supported` check.
+ */
+const resolvedFacilitators = new WeakMap<Options, x402_Types.Facilitator>()
+
+function resolveFacilitator(options: Options): x402_Types.Facilitator {
+  let facilitator = resolvedFacilitators.get(options)
+  if (!facilitator) {
+    facilitator = x402_Facilitator.resolve(
+      options.facilitator!,
+      'EVM authorization x402 requires `facilitator`.',
+      { headers: options.headers, fetch: options.fetch },
+    )
+    resolvedFacilitators.set(options, facilitator)
+  }
+  return facilitator
+}
+
+/** The `GET /supported` check for each facilitator, shared by every offer that uses it. */
+const supportChecks = new WeakMap<x402_Types.Facilitator, (network: string) => Promise<boolean>>()
+
+function sharedSupportCheck(config: ResolvedOptions): (network: string) => Promise<boolean> {
+  const facilitator = config.facilitator
+  if (!facilitator) return async () => true
+  let check = supportChecks.get(facilitator)
+  if (!check) {
+    check = facilitatorSupportCheck(config)
+    supportChecks.set(facilitator, check)
+  }
+  return check
 }
 
 /** Creates the x402 wire path for an EVM charge method. */
@@ -159,9 +183,7 @@ export function createPath(
     facilitatorSettles?: boolean | undefined
   } = {},
 ): Path {
-  const supportsNetwork = options.facilitatorSettles
-    ? facilitatorSupportCheck(config)
-    : async () => true
+  const supportsNetwork = options.facilitatorSettles ? sharedSupportCheck(config) : async () => true
   return {
     credentialHeaders: [x402_Types.paymentSignatureHeader],
     getCredential(request) {

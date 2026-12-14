@@ -4,6 +4,7 @@ import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
 import { Header as x402_Header, Types as x402_Types, type PaymentPayload } from 'mppx/x402'
 import { privateKeyToAccount } from 'viem/accounts'
+import { defineToken } from 'viem/tokens'
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as RouteBinding from '../internal/RouteBinding.js'
@@ -1321,6 +1322,44 @@ describe('x402 evm charge facilitator network check', () => {
     } finally {
       error.mockRestore()
     }
+  })
+
+  test('asks once for a route offering several currencies on one facilitator', async () => {
+    let calls = 0
+    let release!: () => void
+    const answered = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const second = defineToken({
+      addresses: { 84532: `0x${'2'.repeat(40)}` },
+      currency: 'USD',
+      decimals: 6,
+    })
+    const mppx = Mppx.create({
+      methods: evm({
+        authorization: { name: 'USDC', version: '2' },
+        chainId: 84532,
+        currencies: [evm.assets.baseSepolia.USDC, second],
+        recipient,
+        x402: {
+          facilitator: {
+            ...createFacilitator().facilitator,
+            async supported() {
+              calls++
+              await answered
+              return { kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }] }
+            },
+          },
+        },
+      }),
+      secretKey,
+    })
+    const pending = mppx.charge({ amount: '0.25' })(request(url))
+    release()
+    const result = await pending
+    if (result.status !== 402) throw new Error()
+    expect(readChallenge(result.challenge).accepts).toHaveLength(2)
+    expect(calls).toBe(1)
   })
 
   test('counts only x402 v2 exact kinds', async () => {
