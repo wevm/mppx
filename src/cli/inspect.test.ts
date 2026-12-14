@@ -320,3 +320,34 @@ test.each([
     price: `123456789012345.678901 ${symbol}`,
   })
 })
+
+test.each([true, false])(
+  'distinguishes possible recovery from a different Receipt (same: %s)',
+  async (same) => {
+    vi.spyOn(payment, 'createTestnetCredential').mockResolvedValue('Payment private-credential')
+    const offer = {
+      ...tempo,
+      meta: { _mpp_nonce: 'private-nonce' },
+      request: { ...tempo.request, methodDetails: { chainId: 42431 } },
+    }
+    let count = 0
+    const { code, output, requests } = await run(['--pay-testnet', '--replay', '-j'], (req) => {
+      if (!req.headers.has('Authorization')) return challenge(offer)
+      const reference = '0x' + (++count === 1 || same ? 'ab' : 'cd').repeat(32)
+      return new Response(null, {
+        headers: {
+          'Payment-Receipt': Receipt.serialize({
+            method: 'tempo',
+            status: 'success',
+            reference,
+            timestamp: '2026-01-01T00:00:00.000Z',
+          }),
+        },
+      })
+    })
+    expect(requests).toHaveLength(3)
+    expect(code).toBe(same ? 0 : 1)
+    expect(JSON.parse(output).outcome).toContain(same ? 'inconclusive' : 'failed')
+    expect(output).not.toContain('ab'.repeat(32))
+  },
+)

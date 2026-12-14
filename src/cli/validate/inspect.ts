@@ -5,6 +5,7 @@ import * as Challenge from '../../Challenge.js'
 import * as Constants from '../../Constants.js'
 import * as Credential from '../../Credential.js'
 import * as Https from '../../internal/https.js'
+import * as PaymentReplay from '../../internal/PaymentReplay.js'
 import * as Receipt from '../../Receipt.js'
 import { chainId as tempoChains, decimals, tokens } from '../../tempo/internal/defaults.js'
 import { malformedCredential, validateChallengeFields } from '../../validation/challenge.js'
@@ -60,6 +61,7 @@ const inspect = Cli.create('inspect', {
 
     let payment = 'not attempted'
     let outcome = 'inspected'
+    let originalReceipt: string | null = null
 
     function record(result: Omit<Step, 'elapsedMs'>, start = performance.now()) {
       const step = { ...result, elapsedMs: Math.round(performance.now() - start) }
@@ -120,7 +122,21 @@ const inspect = Cli.create('inspect', {
         else if (!hasValidReceipt(response))
           step.fix =
             'Return a successful Tempo Payment-Receipt with a transaction hash and timestamp.'
-        else payment = 'testnet Receipt parsed'
+        else {
+          payment = 'testnet Receipt parsed'
+          originalReceipt = response.headers.get(Constants.Headers.paymentReceipt)
+        }
+      } else if (
+        phase === 'replay' &&
+        response.ok &&
+        originalReceipt &&
+        response.headers.get(Constants.Headers.paymentReceipt) === originalReceipt &&
+        selected &&
+        PaymentReplay.applies(new Request(url, { method }), selected)
+      ) {
+        // One repeat can return the original Receipt without settling again.
+        outcome =
+          'original Receipt returned (possible payment recovery; replay protection inconclusive)'
       } else if (phase === 'replay' && (receipt || response.ok)) {
         step.fix =
           'Reject a reused Credential before serving the resource. Persist replay protection across requests.'
@@ -203,8 +219,8 @@ const inspect = Cli.create('inspect', {
         await request('submit testnet Credential', { [header]: credential }, 'pay')
         outcome = 'testnet payment accepted'
         if (replay && !timeline.at(-1)?.fix) {
-          await request('replay same Credential', { [header]: credential }, 'replay')
           outcome = 'replay rejected'
+          await request('replay same Credential', { [header]: credential }, 'replay')
         }
       }
     } else if (
