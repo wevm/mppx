@@ -111,12 +111,16 @@ const inspect = Cli.create('inspect', {
       try {
         Https.assertSecureUrl(url)
         if (body !== undefined) headers['Content-Type'] = 'application/json'
-        response = await fetchWithTimeout(url, {
-          method,
-          body: body ?? null,
-          headers,
-          redirect: 'manual',
-        })
+        response = await fetchWithTimeout(
+          url,
+          {
+            method,
+            body: body ?? null,
+            headers,
+          },
+          undefined,
+          'manual',
+        )
       } catch {
         record(
           {
