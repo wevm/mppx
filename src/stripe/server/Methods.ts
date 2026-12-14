@@ -4,6 +4,7 @@ import type * as Method from '../../Method.js'
 import type * as Store from '../../Store.js'
 import * as tempoDefaults from '../../tempo/internal/defaults.js'
 import { charge as tempoCharge } from '../../tempo/server/Charge.js'
+import { fallbackStore } from '../../tempo/server/internal/fallback-store.js'
 import { session as tempoSession } from '../../tempo/session/server/Session.js'
 import * as z from '../../zod.js'
 import * as PaymentIntent from '../internal/payment-intent.js'
@@ -36,9 +37,15 @@ export declare namespace stripe {
     livemode: boolean
     hostedFeePayer?: boolean | undefined
     /**
-     * Atomic replay store shared by every Stripe-backed Tempo server instance.
+     * Atomic replay store shared by every Stripe-backed Tempo server instance. Only Tempo
+     * charges and sessions use it; SPT and Base charges don't.
+     *
+     * If omitted, the first Tempo method throws in live mode. In test mode it throws in production
+     * (`NODE_ENV=production`) and on multi-instance platforms, and otherwise warns and keeps
+     * replay protection in memory, as `tempo.charge()` does. Pass `Store.memory()` to accept
+     * instance-local state anywhere.
      */
-    store: Store.AtomicStore
+    store?: Store.AtomicStore | undefined
     connect?: ConnectConfig
     depositAddresses?: Partial<Record<Network, string>> | ((network: Network) => Promise<string>)
     metadata?: Record<string, string> | undefined
@@ -227,8 +234,23 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     throw new Error('stripe.create() requires a Stripe SDK client with rawRequest() (v15+)')
   if (hostedFeePayer && connect)
     throw new Error('Stripe hosted fee payer does not support Connect account routing.')
-  if (typeof store?.update !== 'function')
+  if (store !== undefined && typeof store?.update !== 'function')
     throw new Error('stripe.create() requires a shared atomic `store` for replay protection.')
+  let tempoStore = store
+  /**
+   * The Tempo replay store, resolved on first use so rails that don't need one never ask. Live
+   * mode never falls back to memory: a replica the environment checks can't recognize would
+   * otherwise accept a Credential another replica already accepted.
+   */
+  const replayStore = () => {
+    if (tempoStore) return tempoStore
+    if (livemode)
+      throw new Error(
+        'stripe.create() needs a shared atomic `store` for Tempo charges and sessions in live mode, such as `Store.redis()` or `Store.postgres()`. Pass `store: Store.memory()` to accept replay protection scoped to this instance.',
+      )
+    tempoStore = fallbackStore('stripe.create')
+    return tempoStore
+  }
   const tempoCurrency = (
     livemode ? tempoDefaults.tokens.usdc : tempoDefaults.tokens.pathUsd
   ) as `0x${string}`
@@ -289,7 +311,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
         ...rest,
-        store,
+        store: replayStore(),
       }) as Method.AnyServer,
     )
   }
@@ -312,7 +334,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       ...(!livemode && { chainId: tempoDefaults.chainId.testnet }),
       ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
       ...rest,
-      store,
+      store: replayStore(),
       canOffer: canOffer
         ? async (context) => cryptoCanOffer(context) && (await canOffer(context))
         : cryptoCanOffer,
