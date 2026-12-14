@@ -1,5 +1,13 @@
 # mppx
 
+## 0.22.17
+
+### Patch Changes
+
+- 34b21c3: Added prices, payment methods and retry instructions to HTTP 402 problem hints, including the offers selected for a composed route.
+- 201291b: Changed `prepareRequest` with `requireHttps` to refuse a plain `http:` URL, or a redirect to one, before sending it, so the unpaid request's headers and body never go out in the clear.
+- 1ab2628: Updated `structured-headers` from 2.1.0 to 2.1.1.
+
 ## 0.22.16
 
 ### Patch Changes
