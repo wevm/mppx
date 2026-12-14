@@ -73,6 +73,7 @@ import {
   resolveRpcUrl,
 } from './utils.js'
 import validate from './validate/index.js'
+import inspect from './validate/inspect.js'
 
 declare const __MPPX_CLI_VERSION__: string
 
@@ -2469,6 +2470,7 @@ const stripe = Cli.create('stripe', {
 cli.command(account)
 cli.command(discover)
 cli.command(init)
+cli.command(inspect)
 cli.command(services)
 cli.command(sessions)
 cli.command(sign)
