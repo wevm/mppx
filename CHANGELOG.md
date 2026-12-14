@@ -1,5 +1,14 @@
 # mppx
 
+## 0.22.18
+
+### Patch Changes
+
+- 257a9f9: Added structured request diagnostics, optional OpenAPI lookup, interactive example retries and JavaScript templates to `mppx inspect`. Grouped matching Tempo offers, formatted known USDC prices and distinguished realm compatibility warnings from signing failures.
+- 2cf3dd7: Added `spendRequestId` and `create` options to `Link.Client.spt` to pay with an existing Link spend request or pass extra create fields. The callback now retries reading a Shared Payment Token that Link hasn't attached to an approved request yet.
+- 2675eab: Fixed x402 payments forwarding a facilitator's free-text `invalidMessage` or `errorMessage`, such as a raw contract revert with its call arguments, to the client in the 402. The 402 now names the facilitator's reason code, such as `insufficient_funds`, or a generic reason.
+- 91e0c55: Changed `stripe.create()`'s `base.charge()`, `tempo.charge()` and `tempo.session()` to accept the deposit address as a plain string, such as an env var, without a cast to `stripe.DepositAddress`. A Base-only server can now pass `[machinePayments.base.charge({ recipient, x402 })]` as its methods.
+
 ## 0.22.17
 
 ### Patch Changes
