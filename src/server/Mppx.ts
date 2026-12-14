@@ -1165,6 +1165,41 @@ export declare namespace create {
   }
 }
 
+/**
+ * Parses a route's payment options when the route is defined. A Zod error's message is its issue
+ * array as JSON, so rethrow it as one readable line naming the route's method and each bad field.
+ */
+function routeRequest(method: Method.AnyServer, request: Record<string, unknown>) {
+  try {
+    return PaymentRequest.fromMethod(method, request as never)
+  } catch (error) {
+    if (!(error instanceof z.core.$ZodError)) throw error
+    const issues = error.issues
+      .map(
+        (issue) =>
+          (issue.path.length ? `${issue.path.map(pathSegment).join('.')}: ` : '') +
+          oneLine(issue.message),
+      )
+      .join('; ')
+    throw new TypeError(`Invalid ${method.name}/${method.intent} route options. ${issues}`, {
+      cause: error,
+    })
+  }
+}
+
+/** A path key that's a plain identifier or index as is; anything else quoted, so it stays on one line. */
+function pathSegment(segment: PropertyKey): string {
+  if (typeof segment === 'number') return String(segment)
+  if (typeof segment === 'string' && /^[\w$-]+$/.test(segment)) return segment
+  return JSON.stringify(String(segment))
+}
+
+/** Escapes line breaks and other control characters, so an issue message can't start a new log line. */
+function oneLine(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: escaping them is the point
+  return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (c) => JSON.stringify(c).slice(1, -1))
+}
+
 function createMethodFn<
   method extends Method.Method,
   transport extends Transport.AnyTransport,
@@ -1244,7 +1279,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           ...(transport.credentialHeaders ?? []),
         ]),
       ],
-      _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
+      _canonicalRequest: routeRequest(method, { ...defaults, ...rest }),
       _digest: digest === true,
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
