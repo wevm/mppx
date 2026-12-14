@@ -573,12 +573,12 @@ export function createPaidFetch(deps: PaidFetchDeps) {
       const res = await followResult(paid, method, signal)
       const text = await res.text()
       const receiptHeader = res.headers.get('payment-receipt')
-      // Rejected, not settled: the server refused the pull credential (still 402, or a verification-failed problem)
-      // and sent no receipt. Nothing was charged, so count $0 and no payment.
+      // A refused proof moved no funds. A dispatched pull can still settle even if the
+      // server returns a 402 without a receipt, so keep its quote against the run budget.
       const problem = paymentProblem(text)
       if (
         !receiptHeader &&
-        binding.kind !== 'push' &&
+        binding.kind === 'proof' &&
         (res.status === 402 || problem?.type.endsWith('/verification-failed'))
       ) {
         const why = (

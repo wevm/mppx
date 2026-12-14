@@ -3111,38 +3111,53 @@ describe('Fetch.from: 402 retry path', () => {
     },
   )
 
-  test('throws PaymentOutcomeUnknownError for a caller-attached Tempo broadcast credential even when the server offers another method', async () => {
-    const createCredential = vi.fn(async () => 'second-credential')
-    const priorChallenge = Challenge.from({
-      id: 'prior-tempo-push',
-      intent: 'charge',
-      method: 'tempo',
-      realm: 'example.com',
-      request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
-    })
-    const attachedCredential = Credential.serialize({
-      challenge: priorChallenge,
-      payload: { hash: '0xtempo-broadcast', type: 'hash' },
-    })
-    const mockFetch = vi.fn(async () => make402({ id: 'fresh-other' }))
-    const fetch = Fetch.from({
-      fetch: mockFetch as typeof globalThis.fetch,
-      methods: [{ ...noopMethod, createCredential }],
-    })
+  test.each([false, true])(
+    'throws PaymentOutcomeUnknownError for a caller-attached Tempo broadcast credential even when the server offers another method (failed body: %s)',
+    async (failedBody) => {
+      const createCredential = vi.fn(async () => 'second-credential')
+      const priorChallenge = Challenge.from({
+        id: 'prior-tempo-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      })
+      const attachedCredential = Credential.serialize({
+        challenge: priorChallenge,
+        payload: { hash: '0xtempo-broadcast', type: 'hash' },
+      })
+      const mockFetch = vi.fn(async () => make402({ id: 'fresh-other' }))
+      const fetch = Fetch.from({
+        fetch: mockFetch as typeof globalThis.fetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
 
-    const error = await fetch('https://example.com/api', {
-      headers: { Authorization: attachedCredential },
-    }).catch((e) => e)
+      const input = new Request('https://example.com/api', {
+        headers: { Authorization: attachedCredential },
+        ...(failedBody
+          ? {
+              method: 'POST',
+              duplex: 'half',
+              body: new ReadableStream({
+                start(controller) {
+                  controller.error(new Error('upload failed'))
+                },
+              }),
+            }
+          : {}),
+      })
+      const error = await fetch(input).catch((e) => e)
 
-    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
-    expect(error).toMatchObject({
-      challenge: { id: 'prior-tempo-push' },
-      credential: attachedCredential,
-      transactionHash: '0xtempo-broadcast',
-    })
-    expect(createCredential).not.toHaveBeenCalled()
-    expect(mockFetch).toHaveBeenCalledTimes(1)
-  })
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'prior-tempo-push' },
+        credential: attachedCredential,
+        transactionHash: '0xtempo-broadcast',
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    },
+  )
 
   test.each([
     {
@@ -3385,6 +3400,26 @@ describe('Fetch.from: 402 retry path', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1)
     },
   )
+
+  test('keeps inherited redirect and signal options when copying a binary upload', async () => {
+    const { signal } = new AbortController()
+    const init = Object.create({ method: 'POST', redirect: 'error', signal })
+    Object.defineProperty(init, 'credentials', { value: 'omit' })
+    init.body = new Uint8Array([1, 2])
+    const mockFetch = vi.fn(async (_input: unknown, options?: RequestInit) => {
+      expect(options).toMatchObject({
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        credentials: 'omit',
+      })
+      expect(options?.body).not.toBe(init.body)
+      return new Response()
+    })
+    const fetch = Fetch.from({ fetch: mockFetch as typeof globalThis.fetch, methods: [noopMethod] })
+    await fetch('https://example.com/upload', init)
+    expect(mockFetch).toHaveBeenCalledOnce()
+  })
 
   test.each([
     { label: 'Blob', toBody: (text: string) => new Blob([text]) },
