@@ -162,11 +162,184 @@ describe('Link.Client.spt', () => {
     })
   })
 
-  test('refuses an approved request without a token', async () => {
-    const { link } = fakeLink(['approved'], null)
+  test('refuses an approved request without a token after retrying the read', async () => {
+    vi.useFakeTimers()
+    try {
+      const { link, calls } = fakeLink(['approved'], null)
+      const spt = Link.Client.spt({ link, context, onApproval: () => {} })
+      const result = expect(spt(terms)).rejects.toThrow(
+        'Link spend request lsrq_1 has no Shared Payment Token.',
+      )
+      await vi.runAllTimersAsync()
+      await result
+      expect(calls.retrieves).toHaveLength(8)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('reads the token again until Link attaches it', async () => {
+    vi.useFakeTimers()
+    try {
+      let reads = 0
+      const link: Link.Client.spt.Config['link'] = {
+        spendRequests: {
+          create: async () => ({ id: 'lsrq_1', status: 'approved' }),
+          requestApproval: async () => ({ approval_url: 'https://app.link.com/approve' }),
+          retrieve: async (id) => ({
+            id,
+            status: 'approved',
+            ...(++reads >= 3 && { shared_payment_token: { id: 'spt_late' } }),
+          }),
+        },
+      }
+      const result = Link.Client.spt({ link, context, onApproval: () => {} })(terms)
+      await vi.runAllTimersAsync()
+      await expect(result).resolves.toBe('spt_late')
+      expect(reads).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('stops reading the token again when the challenge expires', async () => {
+    const { link, calls } = fakeLink(['approved'], null)
     const spt = Link.Client.spt({ link, context, onApproval: () => {} })
-    await expect(spt(terms)).rejects.toThrow(
+    await expect(spt({ ...terms, expiresAt: Math.floor(Date.now() / 1000) })).rejects.toThrow(
       'Link spend request lsrq_1 has no Shared Payment Token.',
     )
+    expect(calls.retrieves).toHaveLength(1)
+  })
+
+  test('forwards extra create fields and uses the approval link Link returns', async () => {
+    const calls: unknown[] = []
+    const requests = [{ id: 'lsrq_1', status: 'pending_approval' }, approved()]
+    const requestApproval = vi.fn(async () => ({ approval_url: 'https://app.link.com/other' }))
+    const link: Link.Client.spt.Config['link'] = {
+      spendRequests: {
+        async create(parameters) {
+          calls.push(parameters)
+          return {
+            approval_url: 'https://app.link.com/activity/approve/lsrq_1',
+            id: 'lsrq_1',
+            status: 'pending_approval',
+          }
+        },
+        requestApproval,
+        retrieve: async () => (requests.length > 1 ? requests.shift()! : requests[0]!),
+      },
+    }
+    const onApproval = vi.fn()
+    const spt = Link.Client.spt({
+      create: { approve: false, request_approval: true, use_approval_policy: true },
+      context,
+      link,
+      onApproval,
+      pollInterval: 0,
+    })
+    await expect(spt(terms)).resolves.toBe('spt_123')
+    expect(calls).toEqual([
+      {
+        amount: 100,
+        approve: false,
+        context,
+        credential_type: 'shared_payment_token',
+        currency: 'usd',
+        idempotency_key: 'mppx_ch_1',
+        network_id: 'profile_test_123',
+        request_approval: true,
+        use_approval_policy: true,
+      },
+    ])
+    expect(requestApproval).not.toHaveBeenCalled()
+    expect(onApproval).toHaveBeenCalledWith({
+      approvalUrl: 'https://app.link.com/activity/approve/lsrq_1',
+      spendRequestId: 'lsrq_1',
+    })
+  })
+
+  describe('spendRequestId', () => {
+    function existingLink(states: Link.Client.spt.SpendRequest[]) {
+      const create = vi.fn(async () => ({ id: 'lsrq_new', status: 'created' }))
+      const requestApproval = vi.fn(async () => ({ approval_url: 'https://app.link.com/approve' }))
+      const retrieves: unknown[] = []
+      const link: Link.Client.spt.Config['link'] = {
+        spendRequests: {
+          create,
+          requestApproval,
+          async retrieve(_id, options) {
+            retrieves.push(options)
+            return states.length > 1 ? states.shift()! : states[0]!
+          },
+        },
+      }
+      return { create, link, requestApproval, retrieves }
+    }
+
+    test('pays with an existing approved spend request', async () => {
+      const { create, link, requestApproval, retrieves } = existingLink([approved()])
+      const spt = Link.Client.spt({ link, spendRequestId: 'lsrq_agent' })
+      await expect(spt({ ...terms, currency: 'USD' })).resolves.toBe('spt_123')
+      expect(create).not.toHaveBeenCalled()
+      expect(requestApproval).not.toHaveBeenCalled()
+      expect(retrieves).toEqual([undefined, { include: ['shared_payment_token'] }])
+    })
+
+    test('polls a pending existing spend request without creating or requesting approval', async () => {
+      const { create, link, requestApproval } = existingLink([
+        { ...approved(), status: 'pending_approval' },
+        { ...approved(), status: 'pending_approval' },
+        approved(),
+      ])
+      const onApproval = vi.fn()
+      const spt = Link.Client.spt({
+        link,
+        onApproval,
+        pollInterval: 0,
+        spendRequestId: 'lsrq_agent',
+      })
+      await expect(spt(terms)).resolves.toBe('spt_123')
+      expect(create).not.toHaveBeenCalled()
+      expect(requestApproval).not.toHaveBeenCalled()
+      expect(onApproval).not.toHaveBeenCalled()
+    })
+
+    test('refuses a spend request that does not exist', async () => {
+      const link: Link.Client.spt.Config['link'] = {
+        spendRequests: {
+          create: async () => ({ id: 'lsrq_new', status: 'created' }),
+          requestApproval: async () => ({ approval_url: 'https://app.link.com/approve' }),
+          retrieve: async () => null,
+        },
+      }
+      await expect(Link.Client.spt({ link, spendRequestId: 'lsrq_agent' })(terms)).rejects.toThrow(
+        "Link spend request lsrq_agent doesn't exist.",
+      )
+    })
+
+    test.each([
+      [{ credential_type: 'card' }, 'credential_type card'],
+      [{ amount: 200 }, 'amount 200'],
+      [{ currency: 'eur' }, 'currency eur'],
+      [{ network_id: 'profile_other' }, 'network_id profile_other'],
+    ])('refuses a spend request with other terms (%o)', async (override, field) => {
+      const { link } = existingLink([{ ...approved(), ...override }])
+      await expect(Link.Client.spt({ link, spendRequestId: 'lsrq_agent' })(terms)).rejects.toThrow(
+        `Link spend request lsrq_agent has ${field}, but the challenge asks for`,
+      )
+    })
   })
 })
+
+/** An approved spend request for the test challenge's terms. */
+function approved(): Link.Client.spt.SpendRequest {
+  return {
+    amount: 100,
+    credential_type: 'shared_payment_token',
+    currency: 'usd',
+    id: 'lsrq_agent',
+    network_id: 'profile_test_123',
+    shared_payment_token: { id: 'spt_123' },
+    status: 'approved',
+  }
+}
