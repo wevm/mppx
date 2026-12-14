@@ -1,5 +1,12 @@
 # mppx
 
+## 0.22.16
+
+### Patch Changes
+
+- 3a85c0d: Updated the x402 adapter and example dependencies to 2.33.0 and aligned Hono on 4.13.23.
+- 609834e: Added `mppx inspect <url>` to decode offers without paying, test invalid Credentials with `--failures`, and trace one Moderato charge with `--pay-testnet` and optional `--replay`.
+
 ## 0.22.15
 
 ### Patch Changes
