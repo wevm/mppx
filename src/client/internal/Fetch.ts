@@ -488,6 +488,48 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       initialBody,
     )
 
+    /**
+     * A Receipt can acknowledge a session update, but for a charge it contradicts
+     * the 402. Keep the original payment for reconciliation even when the Receipt
+     * cannot be decoded.
+     */
+    async function finishCharge(
+      paid: Challenge.Challenge,
+      credential: string,
+      selected?: methods[number],
+    ) {
+      if (!hasEventObservers(events, 'payment.failed')) return response
+      const method =
+        selected?.name === paid.method && selected.intent === paid.intent
+          ? selected
+          : methods.find((m) => m.name === paid.method && m.intent === paid.intent)
+      const error = new PaymentOutcomeUnknownError({
+        challenge: paid,
+        credential,
+        transactionHash: method && MethodResponse.getTransactionHash(method, credential),
+      })
+      await events.emit(
+        'payment.failed',
+        createPaymentFailedPayload({
+          challenge: paid,
+          method,
+          error,
+          // Observers need the receipt headers, not a second copy of the body.
+          response: new Response(null, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          }),
+        }),
+      )
+      return response
+    }
+
+    if (initialCredentialSent && !pushedPayment && receiptOn402(response)) {
+      const charge = initialCharge(initialHeaders, initialBody)
+      if (charge) return finishCharge(charge.challenge, charge.credential)
+    }
+
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
         challenges = await transport.getChallenges(response, transportRequest as never)
@@ -807,6 +849,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             transactionHash: broadcast.transactionHash,
           })
+        if (
+          !broadcast &&
+          paidChallenge.intent === Constants.Intents.charge &&
+          receiptOn402(response)
+        ) {
+          await settleAttempt(prepared, { response, status: 'pending' })
+          return finishCharge(paidChallenge, credential, selected.method)
+        }
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,
@@ -1818,6 +1868,23 @@ async function isInvalidChallengeResponse(
   } catch {
     return false
   }
+}
+
+function receiptOn402(response: Response) {
+  return response.status === 402 && response.headers.has(Constants.Headers.paymentReceipt)
+}
+
+/** Finds a charge sent by the caller, not a new offer in the response. */
+function initialCharge(headers: Headers, request: RequestInit | undefined) {
+  for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization]) {
+    const value = headers.get(field)
+    if (!value) continue
+    for (const candidate of Credential.paymentSchemes(value)) {
+      const charge = MethodResponse.attachedCharge(candidate)
+      if (charge) return charge
+    }
+  }
+  return MethodResponse.attachedCharge(Mcp_protocol.getCredential(request))
 }
 
 /** Whether request headers carry a Payment credential (`Authorization: Payment` or `Payment-Authorization`). */
