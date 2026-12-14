@@ -41,7 +41,7 @@ describe('assert', () => {
     )
   })
 
-  test.each<unknown>(['0x0', ' 0 ', '-0', '00', false, [], ['0']])(
+  test.each<unknown>(['0x0', '0B00', '0o0', ' 0 ', '-0', '+00', '00', '', false, [], ['0']])(
     'rejects a foreign realm with amount %j',
     (amount) => {
       expect(() => ProofRealm.assert(challenge({ request: { amount } }), url, undefined)).toThrow(

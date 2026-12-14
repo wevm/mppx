@@ -316,7 +316,7 @@ export function charge(parameters: charge.Parameters = {}) {
         })) ?? defaultAccount
 
       // Zero-amount: sign EIP-712 typed data instead of creating a transaction.
-      if (BigInt(amount) === 0n) {
+      if (isProofAmount(amount)) {
         const account = await resolveAccount({ kind: 'signPaymentProof' })
         const signature = await signTypedData(client, {
           account,

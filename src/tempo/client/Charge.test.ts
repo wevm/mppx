@@ -2640,43 +2640,32 @@ describe('challenge selection policy', () => {
   })
 
   describe('an offer with an oversized amount', () => {
-    const amount = '9'.repeat(100_000)
-
+    const digits = '9'.repeat(100_000)
     test.each([
-      {
-        name: 'is skipped for its currency without parsing the amount',
-        options: { currencies: [otherCurrency], maxAtomicAmount: '1' },
-        accepted: false,
-        parsed: false,
-      },
-      {
-        name: 'is skipped for its recipient without parsing the amount',
-        options: { currencies: [currency], expectedRecipients: [currency], maxAtomicAmount: '1' },
-        accepted: false,
-        parsed: false,
-      },
-      {
-        name: 'is skipped even without a cap because it cannot fit uint256',
-        options: { currencies: [currency] },
-        accepted: false,
-        parsed: false,
-      },
-      {
-        name: 'is skipped before parsing for a cap',
-        options: { currencies: [currency], maxAtomicAmount: '1' },
-        accepted: false,
-        parsed: false,
-      },
-    ])('$name', ({ accepted, options, parsed }) => {
-      const method = charge({ account, ...(options as charge.Parameters) })
+      { name: 'decimal', amount: digits },
+      { name: 'signed', amount: '+' + digits },
+      { name: 'negative', amount: '-' + digits },
+      { name: 'whitespace', amount: ' ' + digits + ' ' },
+      { name: 'hex', amount: '0x' + digits },
+    ])('skips a $name amount without converting it to bigint', ({ amount }) => {
       const challenge = createChallenge()
       const offer = { ...challenge, request: { ...challenge.request, amount } }
-      const bigInt = vi.spyOn(globalThis, 'BigInt')
-      try {
-        expect(method.canHandleChallenge!({ challenge: offer } as never)).toBe(accepted)
-        expect(bigInt.mock.calls.some(([value]) => value === amount)).toBe(parsed)
-      } finally {
-        bigInt.mockRestore()
+      for (const options of [
+        { currencies: [otherCurrency], maxAtomicAmount: '1' },
+        { currencies: [currency], expectedRecipients: [currency], maxAtomicAmount: '1' },
+        { currencies: [currency] },
+        { currencies: [currency], maxAtomicAmount: '1' },
+      ]) {
+        const method = charge({ account, ...(options as charge.Parameters) })
+        const bigInt = vi.spyOn(globalThis, 'BigInt')
+        try {
+          expect(method.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
+          expect(
+            bigInt.mock.calls.some(([value]) => typeof value === 'string' && value.length > 78),
+          ).toBe(false)
+        } finally {
+          bigInt.mockRestore()
+        }
       }
     })
   })
