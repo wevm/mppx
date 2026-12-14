@@ -1662,6 +1662,14 @@ describe('isSamePayment', () => {
     expect(Challenge.isSamePayment(received, next)).toBe(true)
   })
 
+  test('compares descriptions that HTTP headers cannot carry', () => {
+    const structured = { ...base, description: 'line\u000bitem' }
+    expect(Challenge.isSamePayment(structured, { ...structured, id: 'ch_2' })).toBe(true)
+    expect(Challenge.isSamePayment(structured, { ...structured, description: 'line item' })).toBe(
+      false,
+    )
+  })
+
   test('rejects changed payment terms', () => {
     const changes: Partial<Challenge.Challenge>[] = [
       { request: { ...base.request, amount: '2000' } },

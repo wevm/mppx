@@ -948,9 +948,16 @@ function paymentTerms(challenge: Challenge): string {
     if (Object.keys(methodDetails).length) request.methodDetails = methodDetails
     else delete request.methodDetails
   }
-  const { meta: _meta, opaque: _opaque, ...rest } = challenge
+  // Compare the fields directly rather than through the HTTP serializer, so
+  // Challenges received over other transports (MCP) compare without header rules.
   return JSON.stringify([
-    serialize({ ...rest, request, id: 'payment-terms', expires: undefined }),
+    challenge.realm,
+    challenge.method,
+    challenge.intent,
+    PaymentRequest.serialize(request),
+    challenge.description,
+    challenge.digest,
+    advertisedCredentialHeader(challenge.header),
     stableOpaque(challenge),
   ])
 }
