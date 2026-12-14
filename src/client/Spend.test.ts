@@ -1,4 +1,4 @@
-import { Challenge, Credential, Errors, Method, Receipt } from 'mppx'
+import { Challenge, Credential, Errors, Mcp, Method, Receipt } from 'mppx'
 import { Budget, evm, Fetch, Mppx, sessionManager, Spend } from 'mppx/client'
 import { Methods } from 'mppx/tempo'
 import { Header as x402_Header, Types as x402_Types, type PaymentRequired } from 'mppx/x402'
@@ -792,6 +792,132 @@ describe('cancellation', () => {
 })
 
 describe('receipts', () => {
+  test.each(['paid', 'new-offer'])(
+    'a charge 402 with a Receipt leaves its response and original payment intact (%s)',
+    async (id) => {
+      const { method: tempo, createCredential } = method('tempo')
+      const budget = Budget.create({ total: { value: '1', currency: 'USD' } })
+      const response = new Response('check the first payment', {
+        status: 402,
+        headers: {
+          'WWW-Authenticate': Challenge.serialize(tempoChallenge('300000', pathUsd, id)),
+          'Payment-Receipt': receiptHeader(),
+        },
+      })
+      const send = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(paymentRequired(tempoChallenge('300000')))
+        .mockResolvedValueOnce(response)
+        .mockResolvedValue(new Response('replacement'))
+      const client = create(send, [tempo], { authorize: budget })
+      const failed = vi.fn()
+      client.onPaymentFailed(failed)
+      const result = await client.fetch(url)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(result.status).toBe(402)
+      expect(await result.text()).toBe('check the first payment')
+      expect(failed).toHaveBeenCalledOnce()
+      const event = failed.mock.calls[0]![0]
+      expect(event.error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(event.error.challenge.id).toBe('paid')
+      expect(Spend.readReceipt(event.response)?.reference).toBe(transaction)
+      expect(budget.spent()).toEqual({ value: '0.3', currency: 'USD' })
+      expect(budget.remaining()).toEqual({ value: '0.7', currency: 'USD' })
+    },
+  )
+
+  test('an unreadable Receipt still ends charge negotiation without observers', async () => {
+    const { method: tempo, createCredential } = method('tempo')
+    const response = paymentRequired(tempoChallenge('25', pathUsd, 'new-offer'))
+    response.headers.set('Payment-Receipt', 'unreadable')
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(paymentRequired(tempoChallenge('25')))
+      .mockResolvedValueOnce(response)
+      .mockResolvedValue(new Response('replacement'))
+    expect((await create(send, [tempo]).fetch(url)).status).toBe(402)
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  test.each(['Authorization', 'Payment-Authorization'])(
+    'a 402 with a Receipt also ends negotiation for a charge supplied in %s',
+    async (field) => {
+      const { method: tempo, createCredential } = method('tempo')
+      const original = tempoChallenge('25', pathUsd, 'attached')
+      const credential = Credential.serialize({
+        challenge: original,
+        payload: { type: 'transaction' },
+      })
+      const response = paymentRequired(tempoChallenge('25', pathUsd, 'new-offer'))
+      response.headers.set('Payment-Receipt', receiptHeader())
+      const send = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(response)
+        .mockResolvedValue(new Response())
+      const client = create(send, [tempo])
+      const failed = vi.fn()
+      client.onPaymentFailed(failed)
+      expect((await client.fetch(url, { headers: { [field]: credential } })).status).toBe(402)
+      expect(send).toHaveBeenCalledOnce()
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(failed).toHaveBeenCalledOnce()
+      expect(failed.mock.calls[0]![0].error.challenge.id).toBe('attached')
+    },
+  )
+
+  test('an attached charge in MCP metadata also retains its original Challenge', async () => {
+    const { method: tempo, createCredential } = method('tempo')
+    const response = paymentRequired(tempoChallenge('25', pathUsd, 'second'))
+    response.headers.set('Payment-Receipt', receiptHeader())
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response)
+      .mockResolvedValue(new Response())
+    const client = create(send, [tempo])
+    const failed = vi.fn()
+    client.onPaymentFailed(failed)
+    const result = await client.fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'sample',
+          _meta: {
+            [Mcp.credentialMetaKey]: {
+              challenge: tempoChallenge('25', pathUsd, 'attached'),
+              payload: { type: 'transaction' },
+            },
+          },
+        },
+      }),
+    })
+    expect(result.status).toBe(402)
+    expect(send).toHaveBeenCalledOnce()
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(failed).toHaveBeenCalledOnce()
+    expect(failed.mock.calls[0]![0].error.challenge.id).toBe('attached')
+  })
+
+  test('a plain Challenge without a Receipt can still negotiate a charge', async () => {
+    const { method: tempo } = method('tempo')
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(paymentRequired(tempoChallenge('25')))
+      .mockResolvedValueOnce(paymentRequired(tempoChallenge('25', pathUsd, 'new-offer')))
+      .mockResolvedValue(new Response('ok'))
+    const client = create(send, [tempo])
+    const failed = vi.fn()
+    client.onPaymentFailed(failed)
+    expect((await client.fetch(url)).status).toBe(200)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(failed).not.toHaveBeenCalled()
+  })
+
   test('behavior: payment.response carries the receipt, amount and requirement', async () => {
     const { method: tempo } = method('tempo')
     const fetch = server(() => paymentRequired(tempoChallenge('25')), {
@@ -924,6 +1050,24 @@ describe('intents', () => {
         request: { amount: '1', currency: pathUsd, recipient, methodDetails: { chainId: 4217 } },
       }),
     )
+
+  test('a session can acknowledge usage and issue a new Challenge', async () => {
+    const { method: session } = method('tempo', [], 'session')
+    const offer = recurringOffer('session')
+    const update = offer()
+    update.headers.set('Payment-Receipt', receiptHeader())
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(offer())
+      .mockResolvedValueOnce(update)
+      .mockResolvedValue(new Response('ok'))
+    const client = create(send, [session])
+    const failed = vi.fn()
+    client.onPaymentFailed(failed)
+    expect((await client.fetch(url)).status).toBe(200)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(failed).not.toHaveBeenCalled()
+  })
 
   test.each(['session', 'subscription'])(
     'error: spending options refuse %s offers before any hook or signing',
