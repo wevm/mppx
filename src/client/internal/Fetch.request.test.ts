@@ -120,6 +120,27 @@ describe('Fetch.from: Request payment retries', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  test('sends a binary upload with MCP-like Accept under spending options', async () => {
+    const send = vi.fn(async () => new Response('ok'))
+    const fetch = Fetch.from({
+      methods: [{ name: 'test', intent: 'charge', createCredential: async () => 'credential' }],
+      authorize: async () => {
+        throw new Error('unexpected payment')
+      },
+      fetch: send as typeof globalThis.fetch,
+    })
+    const request = new Request(url, {
+      headers: {
+        Accept: 'application/json, text/event-stream',
+        'Content-Type': 'application/octet-stream',
+      },
+      method: 'POST',
+      body: Uint8Array.of(0xff, 0xfe, 0x00, 0x01),
+    })
+    expect((await fetch(request)).status).toBe(200)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   test('checks elapsed time even when empty chunks starve timers', async () => {
     const { fetch, createCredential } = setup([url])
     const stream = new ReadableStream({

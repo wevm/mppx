@@ -467,6 +467,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       signal?.throwIfAborted()
       if (
         isMcpRequest(initialHeaders) &&
+        mayBeJsonBody(initialHeaders) &&
         input instanceof Request &&
         init?.body == null &&
         input.body &&
@@ -1550,6 +1551,17 @@ function isMcpRequest(headers: Headers): boolean {
   if (headers.has('mcp-method')) return true
   const accept = headers.get('accept')?.toLowerCase() ?? ''
   return accept.includes('application/json') && accept.includes('text/event-stream')
+}
+
+/**
+ * Whether the request body may be JSON, so it could carry an MCP tool call: no Content-Type, a
+ * JSON one or a text one (a string body defaults to `text/plain`). A body declared as another type (such as `application/octet-stream`) is not MCP.
+ */
+function mayBeJsonBody(headers: Headers): boolean {
+  const type = headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+  return (
+    type === '' || type === 'application/json' || type.endsWith('+json') || type.startsWith('text/')
+  )
 }
 
 /** Whether the request sends a body, from `init` or else the input Request. */

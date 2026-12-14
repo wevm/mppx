@@ -799,8 +799,8 @@ const cli = Cli.create('mppx', {
       // A redirect may have stripped the credential after the first hop received it.
       if (
         hasPaymentCredential(supplied) ||
-        supplied.has(x402_Types.paymentSignatureHeader) ||
-        supplied.has(x402_Types.legacyPaymentSignatureHeader)
+        hasHeaderValue(supplied, x402_Types.paymentSignatureHeader) ||
+        hasHeaderValue(supplied, x402_Types.legacyPaymentSignatureHeader)
       ) {
         void challengeResponse.body?.cancel().catch(() => {})
         if (c.options.fail)
@@ -2480,3 +2480,8 @@ const serve = cli.serve.bind(cli)
 cli.serve = (argv = process.argv.slice(2), options) => serve(StripeCli.normalizeArgv(argv), options)
 
 export default cli
+
+/** Whether `headers` carries a nonempty value for `name`: an empty header sends no payment. */
+function hasHeaderValue(headers: Headers, name: string): boolean {
+  return (headers.get(name)?.trim() ?? '') !== ''
+}

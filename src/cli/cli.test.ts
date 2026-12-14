@@ -2268,6 +2268,30 @@ export default defineConfig({ methods: [alpha] })
     }
   })
 
+  test('pays a challenge when a supplied x402 payment header is empty', async () => {
+    const config = writeAlphaConfig()
+    const challenge = alphaChallenge()
+    const { httpServer } = await roundsServer((credential) => {
+      if (!credential) return { challenges: [challenge] }
+      if (credential.challenge.id === challenge.id) return { paid: 'paid-empty-header' }
+      return {}
+    })
+    try {
+      const { exitCode, output } = await serve([
+        httpServer.url,
+        '--config',
+        config.configPath,
+        '-H',
+        'Payment-Signature:',
+      ])
+      expect(exitCode, output).toBeUndefined()
+      expect(output).toContain('paid-empty-header')
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
   test('pays a new challenge and keeps the request on every round', async () => {
     const config = writeAlphaConfig()
     const first = alphaChallenge({ amount: '0' })
