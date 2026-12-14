@@ -609,6 +609,9 @@ export function isOutOfGasError(error: unknown): boolean {
  */
 export const sponsoredSimulationGasBuffer = 10_000n
 
+// Installing a scoped access key writes its limits and permissions on first use.
+const defaultKeyAuthorizationMaxGas = 8_000_000n
+
 /**
  * maxTotalFee must be high enough to cover `transferWithMemo` and
  * swap transactions at peak gas prices. Bumped from 0.01 ETH in #327.
@@ -636,10 +639,9 @@ function getPolicy(
   hasKeyAuthorization: boolean,
 ): Policy {
   const base = policyByChainId[chainId as defaults.ChainId] ?? defaultPolicy
-  // Installing a scoped access key writes its limits and permissions on first use.
 
   return {
-    maxGas: overrides.maxGas ?? (hasKeyAuthorization ? 8_000_000n : base.maxGas),
+    maxGas: overrides.maxGas ?? (hasKeyAuthorization ? defaultKeyAuthorizationMaxGas : base.maxGas),
     maxFeePerGas: overrides.maxFeePerGas ?? base.maxFeePerGas,
     maxPriorityFeePerGas: overrides.maxPriorityFeePerGas ?? base.maxPriorityFeePerGas,
     maxTotalFee: overrides.maxTotalFee ?? base.maxTotalFee,

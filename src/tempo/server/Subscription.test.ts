@@ -18,6 +18,7 @@ import { describe, expect, test, vi } from 'vp/test'
 
 import * as Store from '../../Store.js'
 import { tokens } from '../internal/defaults.js'
+import * as FeePayer from '../internal/fee-payer.js'
 import * as Methods from '../Methods.js'
 import { signSubscriptionKeyAuthorization } from '../subscription/KeyAuthorization.js'
 import * as SubscriptionStore from '../subscription/Store.js'
@@ -320,7 +321,13 @@ function createConfirmingBillingClient(options?: {
 }
 
 describe('tempo.subscription', () => {
-  test('preflights sender and final envelopes for fee-sponsored activation', async () => {
+  test('preflights sender and final envelopes for fee-sponsored activation', async ({
+    onTestFinished,
+  }) => {
+    const preflightGas = vi.spyOn(FeePayer, 'sponsoredPreflightGas')
+    onTestFinished(() => {
+      preflightGas.mockRestore()
+    })
     const { callRequests, result, rpcMethods } = await activateFeeSponsoredSubscription({
       feeToken: disallowedFeeToken,
     })
@@ -328,6 +335,7 @@ describe('tempo.subscription', () => {
     expect(result.status).toBe(200)
     const transactionCalls = callRequests.filter((request) => 'calls' in request)
     expect(transactionCalls).toHaveLength(2)
+    expect(preflightGas.mock.calls[0]?.[0].keyAuthorization).toBeDefined()
     expect(transactionCalls[0]).not.toHaveProperty('feePayer')
     expect(transactionCalls[1]?.feePayer).toBe(rootAccount.address)
     // The mock answers no balance reads, so the sponsor keeps pathUSD rather than OUSD.
