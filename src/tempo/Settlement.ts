@@ -12,8 +12,10 @@ export type Outcome =
   | { status: 'success' | 'reverted'; hash: Hash; receipt: TransactionReceipt }
 
 /**
- * Broadcasts a signed Tempo transaction once. The prepare callback must only build and
+ * Makes one send call for a signed Tempo transaction. The prepare callback must only build and
  * sign, never broadcast. Return the final bytes, including any fee payer signature.
+ * Only direct HTTP and WebSocket transports report explicit rejections.
+ * Other transports may hide an earlier attempt behind the final RPC error.
  * On an unknown outcome, reconcile the returned hash before attempting another
  * payment. Success confirms execution, not that the calls match a Challenge.
  */
@@ -97,7 +99,8 @@ export async function broadcast(
         if (!accept(receipt)) void recover()
       },
       (error: unknown) => {
-        if (isRejection(error)) return finish({ status: 'rejected', hash, cause: error })
+        if (done) return
+        if (isRejection(client, error)) return finish({ status: 'rejected', hash, cause: error })
         cause = error
         void recover()
       },
@@ -107,7 +110,10 @@ export async function broadcast(
 
 // Only explicit JSON-RPC request errors are conclusive. Transport failures,
 // generic node errors and duplicate submissions still need receipt lookup.
-function isRejection(error: unknown) {
+function isRejection(client: Client, error: unknown) {
+  // A fallback or custom provider can try several nodes and expose only the
+  // last rejection. An earlier node may have accepted the same signed bytes.
+  if (client.transport.type !== 'http' && client.transport.type !== 'webSocket') return false
   if (!error || typeof error !== 'object' || !('code' in error)) return false
   const { code } = error
   // JSON-RPC invalid request/method/params and EIP-1474 rejected/unsupported.

@@ -1,5 +1,5 @@
 import { Settlement } from 'mppx/tempo'
-import { createClient, custom, keccak256 } from 'viem'
+import { createClient, custom, fallback, http, keccak256 } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Transaction } from 'viem/tempo'
 import { expect, test, vi } from 'vp/test'
@@ -140,10 +140,16 @@ test('tracks the final fee payer signature', async () => {
 test.each([-32601, -32602, -32003])(
   'reports explicit RPC refusal %i without polling',
   async (code) => {
-    const request = vi.fn(async () => {
-      throw { code, message: 'Request rejected' }
+    const request = vi.fn(async () =>
+      Response.json({
+        id: 1,
+        jsonrpc: '2.0',
+        error: { code, message: 'Request rejected' },
+      }),
+    )
+    const client = createClient({
+      transport: http('https://rpc.example.com', { fetchFn: request }),
     })
-    const client = createClient({ transport: custom({ request }, { retryCount: 0 }) })
     expect(await Settlement.broadcast(client, { prepare })).toMatchObject({
       status: 'rejected',
       hash,
@@ -213,4 +219,22 @@ test('wall clock jumps do not extend recovery or leave a watcher', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('a fallback refusal cannot rule out inclusion by the first node', async () => {
+  const first = vi.fn(async ({ method }) => {
+    if (method === 'eth_sendRawTransactionSync') throw new Error('Connection lost')
+    return confirmed
+  })
+  const second = vi.fn(async () => {
+    throw { code: -32601, message: 'Method not found' }
+  })
+  const client = createClient({
+    transport: fallback([custom({ request: first }), custom({ request: second })], {
+      retryCount: 0,
+    }),
+  })
+  const outcome = await Settlement.broadcast(client, { prepare, confirmationTimeoutMs: 500 })
+  expect(second).toHaveBeenCalledTimes(1)
+  expect(outcome).toMatchObject({ status: 'success', hash })
 })
