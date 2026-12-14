@@ -1174,3 +1174,82 @@ describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () =>
     expect(payloads.settle[0]!.payload.tempoSettlementSalt).toBe(routeNonce)
   })
 })
+
+describe('x402 evm charge facilitator rejections', () => {
+  const url = 'https://example.com/paid'
+  const upstream =
+    'The contract function "transferWithAuthorization" reverted with the following reason:\nERC20: transfer amount exceeds balance\n\nContract Call:\n  args: (0xabc, 0xdef, 10000)'
+
+  async function pay(facilitator: {
+    verify: () => Promise<x402_Types.VerifyResponse>
+    settle: () => Promise<x402_Types.SettleResponse>
+  }) {
+    const mppx = Mppx.create({
+      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+    if (result.status !== 402) throw new Error()
+    return { body: await result.challenge.text(), error: readError(result.challenge) }
+  }
+
+  test('a verify rejection shows the reason code, not the facilitator message', async () => {
+    const { body, error } = await pay({
+      async verify() {
+        return { invalidMessage: upstream, invalidReason: 'insufficient_funds', isValid: false }
+      },
+      async settle() {
+        throw new Error('unreachable')
+      },
+    })
+
+    expect(error).toBe('Payment verification failed: insufficient_funds.')
+    expect(body).not.toContain('transferWithAuthorization')
+  })
+
+  test('a verify rejection without a usable reason code shows a generic reason', async () => {
+    const { body, error } = await pay({
+      async verify() {
+        return { invalidMessage: upstream, invalidReason: upstream, isValid: false }
+      },
+      async settle() {
+        throw new Error('unreachable')
+      },
+    })
+
+    expect(error).toBe('Payment verification failed: EVM facilitator verify failed.')
+    expect(body).not.toContain('transferWithAuthorization')
+  })
+
+  test('a settle rejection shows the reason code, not the facilitator message', async () => {
+    const { body, error } = await pay({
+      async verify() {
+        return { isValid: true }
+      },
+      async settle() {
+        return {
+          errorMessage: upstream,
+          errorReason: 'transaction_failed',
+          network: 'eip155:84532',
+          success: false,
+          transaction: '',
+        }
+      },
+    })
+
+    expect(error).toBe('Payment verification failed: transaction_failed.')
+    expect(body).not.toContain('transferWithAuthorization')
+  })
+})
