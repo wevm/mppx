@@ -60,6 +60,7 @@ type SptServer = ServerOf<'stripe', 'charge'>
 type EvmServer = ServerOf<'evm', 'charge'>
 
 type BaseConfig = {
+  /** x402 options for the Base rail. `routeBinding` defaults to `'resource'` here. */
   x402: NonNullable<Parameters<typeof evmCharge>[0]['x402']>
 } & Partial<Omit<Parameters<typeof evmCharge>[0], 'currency' | 'recipient' | 'x402'>>
 
@@ -338,7 +339,9 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       evmCharge({
         currency: livemode ? EvmAssets.base.USDC : EvmAssets.baseSepolia.USDC,
         recipient: recipient as `0x${string}`,
-        x402,
+        // Stripe's Base rail exists for x402 wallets such as purl and @x402/fetch, which
+        // don't send mppx's route binding, so accept the binding x402 itself defines.
+        x402: { ...x402, routeBinding: x402.routeBinding ?? 'resource' },
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
         ...rest,
