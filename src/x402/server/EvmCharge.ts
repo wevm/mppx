@@ -152,7 +152,16 @@ export function resolveOptions(parameters: {
 }
 
 /** Creates the x402 wire path for an EVM charge method. */
-export function createPath(config: ResolvedOptions): Path {
+export function createPath(
+  config: ResolvedOptions,
+  options: {
+    /** Whether the facilitator settles payments, so its `GET /supported` is worth checking. */
+    facilitatorSettles?: boolean | undefined
+  } = {},
+): Path {
+  const supportsNetwork = options.facilitatorSettles
+    ? facilitatorSupportCheck(config)
+    : async () => true
   return {
     credentialHeaders: [x402_Types.paymentSignatureHeader],
     getCredential(request) {
@@ -298,12 +307,14 @@ export function createPath(config: ResolvedOptions): Path {
       )
     },
 
-    respondChallenge(options, response) {
+    async respondChallenge(options, response) {
       if (!response) throw new Error('x402 path requires a base challenge response.')
       // A rejection without a Challenge (403, or 400 for more than one credential) gets no offer.
       if (!response.headers.has('WWW-Authenticate')) return response
       const headers = new Headers(response.headers)
       const request = options.challenge.request as Types.ChargeRequest
+      // Withhold only the x402 offer: the MPP offer and any composed offers still go out.
+      if (!(await supportsNetwork(toPaymentRequirements(request, config).network))) return response
       headers.set(
         x402_Types.paymentRequiredHeader,
         x402_Header.encodePaymentRequired({
@@ -356,6 +367,66 @@ export function createPath(config: ResolvedOptions): Path {
         statusText: response.statusText,
       })
     },
+  }
+}
+
+/** How long a `GET /supported` answer that omits a network is trusted before asking again. */
+const unsupportedNetworkTtlMs = 60_000
+/** How long to wait for `GET /supported` before offering without the check. */
+const supportedTimeoutMs = 5_000
+
+/**
+ * Checks, before offering x402 on a network, that the facilitator lists `exact` x402 v2 payments
+ * on it in `GET /supported`. Otherwise a misconfigured server, such as a mainnet charge on a
+ * testnet facilitator, would offer payments that fail only after the buyer has signed. An
+ * unsupported network withholds the x402 offer and logs why; the answer is asked again after a
+ * minute. A facilitator without `supported()`, or a `GET /supported` that fails, times out or
+ * returns something unreadable, never blocks the offer and isn't remembered.
+ */
+function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => Promise<boolean> {
+  const supportedNetworks = new Set<string>()
+  const unsupportedUntil = new Map<string, number>()
+  const pending = new Map<string, Promise<boolean>>()
+
+  async function ask(network: string): Promise<boolean> {
+    const facilitator = config.facilitator!
+    let timer: Parameters<typeof clearTimeout>[0]
+    try {
+      const response = await Promise.race([
+        facilitator.supported!(),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(resolve, supportedTimeoutMs)
+        }),
+      ])
+      if (!response || !Array.isArray(response.kinds)) return true
+      const networks = response.kinds
+        .filter((kind) => kind?.scheme === 'exact' && kind.x402Version === 2)
+        .map((kind) => kind.network)
+      if (networks.includes(network)) {
+        supportedNetworks.add(network)
+        return true
+      }
+      unsupportedUntil.set(network, Date.now() + unsupportedNetworkTtlMs)
+      console.error(
+        `mppx: the x402 facilitator does not support exact payments on ${network}, so this route offers no x402 payment. It supports: ${networks.join(', ') || 'none'}.`,
+      )
+      return false
+    } catch {
+      return true
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return async (network) => {
+    if (!config.facilitator?.supported || supportedNetworks.has(network)) return true
+    if ((unsupportedUntil.get(network) ?? 0) > Date.now()) return false
+    let answer = pending.get(network)
+    if (!answer) {
+      answer = ask(network).finally(() => pending.delete(network))
+      pending.set(network, answer)
+    }
+    return answer
   }
 }
 
