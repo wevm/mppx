@@ -1174,3 +1174,12 @@ describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () =>
     expect(payloads.settle[0]!.payload.tempoSettlementSalt).toBe(routeNonce)
   })
 })
+
+describe('x402 evm charge route options', () => {
+  test('a "$" price fails when the route is defined, with a readable error', () => {
+    const { mppx } = createMppx()
+    expect(() => mppx.evm.charge({ amount: '$0.01' })).toThrow(
+      'Invalid evm/charge route options. amount: Invalid amount "$0.01": use a decimal string like "0.01". Drop the "$": amounts are in units of the payment currency.',
+    )
+  })
+})

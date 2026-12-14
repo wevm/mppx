@@ -7,7 +7,18 @@ export type DatetimeInput = string | Date
 
 /** Numeric string amount (e.g., "1", "1.5", "1000000"). */
 export function amount() {
-  return z.string().check(z.regex(/^\d+(\.\d+)?$/, 'Invalid amount'))
+  return z.string().check(z.regex(/^\d+(\.\d+)?$/, { error: amountError }))
+}
+
+/** Names the bad amount and the form it takes, so a route defined with `"$0.01"` says what to fix. */
+function amountError(issue: { input?: unknown }): string {
+  const input = issue.input
+  const shown = typeof input === 'string' ? JSON.stringify(input.slice(0, 32)) : String(input)
+  const hint =
+    typeof input === 'string' && input.trim().startsWith('$')
+      ? ' Drop the "$": amounts are in units of the payment currency.'
+      : ''
+  return `Invalid amount ${shown}: use a decimal string like "0.01".${hint}`
 }
 
 /** ISO 8601 datetime string (e.g., "2025-01-06T12:00:00Z"). */

@@ -27,6 +27,18 @@ describe('amount', () => {
   ])('$desc ($input) → $expected', ({ input, expected }) => {
     expect(amount().safeParse(input).success).toBe(expected)
   })
+
+  test('names the bad value and the expected form', () => {
+    expect(amount().safeParse('abc').error?.issues[0]?.message).toBe(
+      'Invalid amount "abc": use a decimal string like "0.01".',
+    )
+  })
+
+  test('says to drop a leading "$"', () => {
+    expect(amount().safeParse('$0.01').error?.issues[0]?.message).toBe(
+      'Invalid amount "$0.01": use a decimal string like "0.01". Drop the "$": amounts are in units of the payment currency.',
+    )
+  })
 })
 
 describe('datetime', () => {
