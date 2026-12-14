@@ -91,6 +91,23 @@ export function handle(method: Method.AnyClient, parameters: HandlerParameters):
   return Promise.resolve(handlers.get(method)?.(parameters) ?? parameters.response)
 }
 
+/**
+ * Returns the Challenge a serialized credential pays: the selected one, or the earlier
+ * Challenge a method resumed a payment for (keeping the selected one's credential header).
+ */
+export function credentialChallenge(
+  credential: string,
+  selected: Challenge.Challenge,
+): Challenge.Challenge {
+  try {
+    const { challenge } = Credential.deserialize(credential)
+    if (challenge.id === selected.id) return selected
+    return { ...challenge, ...(selected.header !== undefined && { header: selected.header }) }
+  } catch {
+    return selected
+  }
+}
+
 /** Registers credential hash derivation without changing the public method shape. */
 export function registerTransactionHash<const method extends Method.AnyClient>(
   method: method,
