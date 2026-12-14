@@ -7661,3 +7661,38 @@ describe('verifyCredential', () => {
     expect(receipt.status).toBe('success')
   })
 })
+
+describe('route option errors', () => {
+  test('keep a hostile record key and message on one line', () => {
+    const method = Method.toServer(
+      Method.from({
+        name: 'foo',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ sig: z.string() }) },
+          request: z.object({
+            amount: z.string(),
+            metadata: z.record(z.string(), z.string()),
+          }),
+        },
+      }),
+      {
+        verify: async () => ({
+          method: 'foo',
+          status: 'success' as const,
+          reference: '0x1',
+          timestamp: new Date().toISOString(),
+        }),
+      },
+    )
+    const mppx = Mppx.create({ methods: [method], secretKey, realm })
+    let message = ''
+    try {
+      ;(mppx as any).charge({ amount: '1', metadata: { 'a\nforged line': 1 } })
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toMatch(/^Invalid foo\/charge route options\. metadata\."a\\nforged line": /)
+    expect(message).not.toContain('\n')
+  })
+})
