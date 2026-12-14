@@ -19,7 +19,6 @@ import {
   sendRawTransactionSync,
   signTransaction,
   verifyTypedData,
-  waitForTransactionReceipt,
   call as viem_call,
 } from 'viem/actions'
 import { Abis, Actions, Transaction } from 'viem/tempo'
@@ -48,6 +47,7 @@ import type * as z from '../../zod.js'
 import * as Attribution from '../Attribution.js'
 import * as Account from '../internal/account.js'
 import * as TempoAddress from '../internal/address.js'
+import { recoverReceipt, withDeadline } from '../internal/broadcast.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
 import * as FeePayer from '../internal/fee-payer.js'
@@ -1187,23 +1187,7 @@ export function charge<const parameters extends charge.Parameters>(
                 duplicateElsewhere =
                   isDuplicateBroadcastError(broadcastError) &&
                   !(await isOwnBroadcast(store, finalHash, challenge.id))
-                // The node may have accepted the transaction, so poll for its receipt.
-                const timeout = Math.min(deadline, validUntil) - Date.now()
-                let recovered: TransactionReceipt | undefined
-                if (timeout > 0)
-                  recovered = await waitForTransactionReceipt(client, {
-                    checkReplacement: false,
-                    hash: finalHash,
-                    timeout,
-                  }).catch(() => undefined)
-                // When the validity cap ends polling, a transaction mined just before
-                // `validBefore` may only now be visible, so look it up exactly once more.
-                if (!recovered && validUntil < deadline)
-                  recovered = await withDeadline(
-                    getTransactionReceipt(client, { hash: finalHash }),
-                    Math.max(deadline, Date.now() + client.pollingInterval),
-                    broadcastError,
-                  ).catch(() => undefined)
+                const recovered = await recoverReceipt(client, finalHash, deadline, validUntil)
                 if (!recovered)
                   throw new BroadcastOutcomeUnknownError({
                     cause: broadcastError,
@@ -2365,25 +2349,6 @@ function isDuplicateBroadcastError(error: unknown): boolean {
       return true
   }
   return false
-}
-
-/** Rejects with `error` if `promise` has not settled by `deadline` (epoch ms). */
-async function withDeadline<value>(
-  promise: Promise<value>,
-  deadline: number,
-  error: unknown,
-): Promise<value> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(error), deadline - Date.now())
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 /** @internal */
