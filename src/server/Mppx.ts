@@ -30,6 +30,7 @@ import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
+import * as Problem from './internal/problem.js'
 import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
 import * as SecretKey from './internal/SecretKey.js'
@@ -1531,7 +1532,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           credentialError instanceof Errors.PaymentError
             ? credentialError
             : reason
-              ? new Errors.MalformedCredentialError({ reason })
+              ? new Errors.MalformedCredentialError({ reason: reason.replace(/\.$/, '') })
               : new Errors.InternalPaymentError({ cause: credentialError })
         await emitPaymentFailed({
           challenge,
@@ -3722,6 +3723,8 @@ function composeHandlers(
         const contentType = response.headers.get('Content-Type')
         if (contentType) mergedHeaders.set('Content-Type', contentType)
         body = await response.text()
+        if (challengeEntries.length > 1 && contentType === 'application/problem+json')
+          body = Problem.withOffers(body, response.headers, mergedHeaders)
         break
       }
     }
