@@ -3443,7 +3443,7 @@ describe('compose', () => {
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
   })
 
-  test('rejects x402 offers with different digest settings advertised in one header', async () => {
+  test('keeps native challenges when x402 offers with different digest settings cannot share a header', async () => {
     const mppx = Mppx.create({ methods: [x402Method], realm, secretKey })
     const handler = mppx.compose(
       ['evm/charge', { amount: '0.01', digest: true }],
@@ -3459,11 +3459,20 @@ describe('compose', () => {
     )
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
 
-    await expect(
-      handler(new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' })),
-    ).rejects.toThrow(
-      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    // With a body, only the first offer's binding fits the header; every Payment challenge stays.
+    const bodied = await handler(
+      new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' }),
     )
+    expect(bodied.status).toBe(402)
+    if (bodied.status !== 402) throw new Error()
+    expect(bodied.challenge.status).toBe(402)
+    const challenges = bodied.challenge.headers.get('WWW-Authenticate')!
+    expect(challenges.match(/Payment /g)).toHaveLength(2)
+    const bodiedRequired = x402_Header.decodePaymentRequired(
+      bodied.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(bodiedRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000'])
+    expect(bodiedRequired.error).toContain('different digest settings')
   })
 
   test('serves same-terms x402 offers with different digest settings', async () => {
