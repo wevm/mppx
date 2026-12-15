@@ -4,7 +4,8 @@ import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
 import { Header as x402_Header, Types as x402_Types, type PaymentPayload } from 'mppx/x402'
 import { privateKeyToAccount } from 'viem/accounts'
-import { describe, expect, test } from 'vp/test'
+import { defineToken } from 'viem/tokens'
+import { describe, expect, test, vi } from 'vp/test'
 
 import * as RouteBinding from '../internal/RouteBinding.js'
 import * as TempoSettlement from '../internal/TempoSettlement.js'
@@ -731,7 +732,8 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     expect(result.status).toBe(200)
     expect(settled[0]!.payTo).toBe(depositAddress)
     expect(settled[0]!.extra?.tempoSettlement).toBe(tempoPayout)
-    expect(supportedCalls()).toBe(1)
+    // Once for payTo at startup, once to check the network before the first offer.
+    expect(supportedCalls()).toBe(2)
   })
 
   test('facilitator settle extensions reach the Receipt and PAYMENT-RESPONSE', async () => {
@@ -1260,5 +1262,234 @@ describe('x402 evm charge route options', () => {
     expect(() => mppx.evm.charge({ amount: '$0.01' })).toThrow(
       'Invalid evm/charge route options. amount: Invalid amount "$0.01": use a decimal string like "0.01". Drop the "$": amounts are in units of the payment currency.',
     )
+  })
+})
+
+describe('x402 evm charge facilitator network check', () => {
+  const url = 'https://example.com/paid'
+
+  function createRoute(
+    supported: () => Promise<x402_Types.SupportedResponse>,
+    options: { settle?: boolean; siwx?: boolean } = {},
+  ) {
+    const calls = { supported: 0 }
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          ...(options.settle && {
+            settle: async () => ({ reference: `0x${'1'.repeat(64)}` }),
+          }),
+          x402: {
+            facilitator: {
+              ...createFacilitator().facilitator,
+              async supported() {
+                calls.supported++
+                return supported()
+              },
+            },
+            ...(options.siwx && {
+              siwx: { grant: () => false, origin: 'https://example.com', store: Store.memory() },
+            }),
+          },
+        }),
+      ],
+      secretKey,
+    })
+    return { calls, route: mppx.evm.charge({ amount: '0.25' }) }
+  }
+
+  async function offers(route: ReturnType<typeof createRoute>['route']) {
+    const result = await route(request(url))
+    if (result.status !== 402) throw new Error()
+    return {
+      mpp: result.challenge.headers.has('WWW-Authenticate'),
+      x402: result.challenge.headers.has(x402_Types.paymentRequiredHeader),
+    }
+  }
+
+  test('withholds the x402 offer on a network the facilitator does not support, and says why', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { route } = createRoute(async () => ({
+        kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }],
+      }))
+      expect(await offers(route)).toEqual({ mpp: true, x402: false })
+      expect(error).toHaveBeenCalledWith(
+        'mppx: the x402 facilitator does not support exact payments on eip155:84532, so routes on it offer no x402 payment. It supports: eip155:8453.',
+      )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  test('asks once for a route offering several currencies on one facilitator', async () => {
+    let calls = 0
+    let release!: () => void
+    const answered = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const second = defineToken({
+      addresses: { 84532: `0x${'2'.repeat(40)}` },
+      currency: 'USD',
+      decimals: 6,
+    })
+    const mppx = Mppx.create({
+      methods: evm({
+        authorization: { name: 'USDC', version: '2' },
+        chainId: 84532,
+        currencies: [evm.assets.baseSepolia.USDC, second],
+        recipient,
+        x402: {
+          facilitator: {
+            ...createFacilitator().facilitator,
+            async supported() {
+              calls++
+              await answered
+              return { kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }] }
+            },
+          },
+        },
+      }),
+      secretKey,
+    })
+    const pending = mppx.charge({ amount: '0.25' })(request(url))
+    release()
+    const result = await pending
+    if (result.status !== 402) throw new Error()
+    expect(readChallenge(result.challenge).accepts).toHaveLength(2)
+    expect(calls).toBe(1)
+  })
+
+  test('uses a facilitator swapped into reused options', async () => {
+    const asked: string[] = []
+    const facilitatorNamed = (name: string) => ({
+      ...createFacilitator().facilitator,
+      async supported() {
+        asked.push(name)
+        return { kinds: [{ network: 'eip155:84532', scheme: 'exact' as const, x402Version: 2 }] }
+      },
+    })
+    const x402: evm.Parameters['x402'] = { facilitator: facilitatorNamed('old') }
+    const build = () =>
+      Mppx.create({
+        methods: [
+          evm({
+            authorization: { name: 'USDC', version: '2' },
+            chainId: 84532,
+            currency: evm.assets.baseSepolia.USDC,
+            recipient,
+            x402,
+          }),
+        ],
+        secretKey,
+      })
+    await build().charge({ amount: '0.25' })(request(url))
+    x402!.facilitator = facilitatorNamed('new')
+    await build().charge({ amount: '0.25' })(request(url))
+    expect(asked).toEqual(['old', 'new'])
+  })
+
+  test('counts only x402 v2 exact kinds', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { route } = createRoute(async () => ({
+        kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 1 }],
+      }))
+      expect(await offers(route)).toEqual({ mpp: true, x402: false })
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  test('asks again a minute after an unsupported answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      let network = 'eip155:8453'
+      const { calls, route } = createRoute(async () => ({
+        kinds: [{ network, scheme: 'exact', x402Version: 2 }],
+      }))
+      expect((await offers(route)).x402).toBe(false)
+      network = 'eip155:84532'
+      expect((await offers(route)).x402).toBe(false)
+      expect(calls.supported).toBe(1)
+      vi.advanceTimersByTime(60_001)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(2)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  test('offers a supported network and asks the facilitator once', async () => {
+    const { calls, route } = createRoute(async () => ({
+      kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }],
+    }))
+
+    expect(await offers(route)).toEqual({ mpp: true, x402: true })
+    expect(await offers(route)).toEqual({ mpp: true, x402: true })
+    expect(calls.supported).toBe(1)
+  })
+
+  test('still offers when GET /supported fails or is unreadable, and asks again a minute later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      let fail = true
+      const { calls, route } = createRoute(async () => {
+        if (fail) throw new Error('facilitator unavailable')
+        return {} as x402_Types.SupportedResponse
+      })
+
+      expect((await offers(route)).x402).toBe(true)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(1)
+      fail = false
+      vi.advanceTimersByTime(60_001)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('still offers when GET /supported hangs, and waits for it once a minute at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { calls, route } = createRoute(() => new Promise(() => {}))
+      const result = offers(route)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await result).x402).toBe(true)
+      // The next 402 goes out without waiting on the facilitator again.
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('keeps the x402 offer on a SIWX route, which carries the sign-in challenge', async () => {
+    const { calls, route } = createRoute(
+      async () => ({ kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }] }),
+      { siwx: true },
+    )
+    const result = await route(request(url))
+    if (result.status !== 402) throw new Error()
+    const required = x402_Header.decodePaymentRequired(
+      result.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(Object.keys(required.extensions ?? {})).toContain('sign-in-with-x')
+    expect(calls.supported).toBe(0)
+  })
+
+  test('skips the check when the route settles without the facilitator', async () => {
+    const { calls, route } = createRoute(
+      async () => ({ kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }] }),
+      { settle: true },
+    )
+    expect((await offers(route)).x402).toBe(true)
+    expect(calls.supported).toBe(0)
   })
 })

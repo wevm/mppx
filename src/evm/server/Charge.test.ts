@@ -327,6 +327,10 @@ describe('evm charge server', () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       seen.push({ authorization: new Headers(init?.headers).get('authorization'), url })
+      if (url.endsWith('/supported'))
+        return Response.json({
+          kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }],
+        })
       if (url.endsWith('/verify')) return Response.json({ isValid: true })
       return Response.json({ network: 'eip155:84532', success: true, transaction })
     }) as unknown as typeof globalThis.fetch
@@ -364,6 +368,7 @@ describe('evm charge server', () => {
 
     expect(result.status).toBe(200)
     expect(seen).toEqual([
+      { authorization: null, url: 'https://facilitator.example/supported' },
       { authorization: 'Bearer verify-key', url: 'https://facilitator.example/verify' },
       { authorization: 'Bearer settle-key', url: 'https://facilitator.example/settle' },
     ])
