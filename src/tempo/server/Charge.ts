@@ -103,6 +103,11 @@ export function charge<const parameters extends charge.Parameters>(
     waitForConfirmation = true,
     zones,
   } = parameters
+  // Pre-broadcast simulations of a payer-funded transaction are skipped only where the confirmed
+  // receipt still gates settlement. Sponsored transactions always simulate: the fee payer pays
+  // gas for a revert.
+  const simulateBeforeBroadcast =
+    parameters.simulateBeforeBroadcast !== false || !waitForConfirmation
   const credentialGraceMs = parameters.credentialGraceMs ?? parameters.zoneCredentialGraceMs ?? 0
   if (
     !Number.isFinite(credentialGraceMs) ||
@@ -116,6 +121,11 @@ export function charge<const parameters extends charge.Parameters>(
   // credential settled before its challenge expired, so it can't honor the grace safely.
   if (relay && credentialGraceMs > 0)
     throw new Error('`credentialGraceMs` is not supported with `relay`.')
+  // A relay broadcasts credentials itself, so the local broadcast that runs these never does.
+  if (relay && (parameters.prepareBroadcast || parameters.simulateBeforeBroadcast === false))
+    throw new Error(
+      '`prepareBroadcast` and `simulateBeforeBroadcast: false` are not supported with `relay`.',
+    )
   /**
    * Grace for a credential presented after its challenge expired: only a `hash` or `zone`
    * credential gets one, and only for a challenge issued with the grace on. A challenge issued
@@ -529,6 +539,8 @@ export function charge<const parameters extends charge.Parameters>(
     payload: TransactionPayload,
     request: Method.VerifyContext<typeof Methods.charge>['request'],
     context: CredentialContext,
+    /** Whether to simulate a payer-funded transaction. Only a broadcast may skip it. */
+    simulate = true,
   ) {
     const {
       amount,
@@ -603,7 +615,7 @@ export function charge<const parameters extends charge.Parameters>(
 
     if (isFeePayerTx) {
       FeePayer.assertAllowedFeeToken(transaction, context.allowedFeeTokens)
-    } else {
+    } else if (simulate) {
       await PaymentStage.run('simulateTempoTransaction', () =>
         viem_call(
           client,
@@ -652,6 +664,8 @@ export function charge<const parameters extends charge.Parameters>(
     credential: Credential,
     request: Method.VerifyContext<typeof Methods.charge>['request'],
     context: CredentialContext,
+    /** Whether to simulate a payer-funded transaction. Only a broadcast may skip it. */
+    simulate = true,
   ) {
     // Push and proof credentials are bound only to the Challenge ID. Without a per-issuance
     // nonce, every requester of the route can hold that ID and redeem someone else's payment.
@@ -710,7 +724,13 @@ export function charge<const parameters extends charge.Parameters>(
           settlementSenders,
           transaction,
           transfers,
-        } = await validateTransactionCredential(credential, context.payload, request, context)
+        } = await validateTransactionCredential(
+          credential,
+          context.payload,
+          request,
+          context,
+          simulate,
+        )
         return {
           details: {
             mode: 'pull' as const,
@@ -861,9 +881,16 @@ export function charge<const parameters extends charge.Parameters>(
       }
     },
 
-    async validate({ credential, request }) {
+    async validate({ credential, operation, request }) {
       const context = await resolveCredentialContext({ credential, request })
-      const validated = await validateCredential(credential, request, context)
+      // Standalone validation always simulates; validation right before a broadcast whose
+      // receipt gates settlement may skip it.
+      const validated = await validateCredential(
+        credential,
+        request,
+        context,
+        operation !== 'broadcast' || simulateBeforeBroadcast,
+      )
 
       return {
         challenge: context.challenge,
@@ -889,7 +916,12 @@ export function charge<const parameters extends charge.Parameters>(
         recipient,
         requestAllowsFeePayer,
       } = context
-      const validated = await validateCredential(credential, request, context)
+      const validated = await validateCredential(
+        credential,
+        request,
+        context,
+        simulateBeforeBroadcast,
+      )
       const feePayerAccount =
         methodDetails?.feePayer === true && requestAllowsFeePayer
           ? Account.is(request.feePayer)
@@ -1003,6 +1035,16 @@ export function charge<const parameters extends charge.Parameters>(
 
           try {
             const { allowedFeeTokens } = context
+            // The caller may prepare the broadcast of the exact final bytes, such as by persisting
+            // a durable fence, while the final envelope is simulated. Nothing is broadcast before
+            // both finish.
+            const prepareBroadcast = parameters.prepareBroadcast
+            const prepare = prepareBroadcast
+              ? async (signed: `0x${string}`) =>
+                  prepareBroadcast(
+                    await Transaction.serialize(Transaction.deserialize(signed as never)),
+                  )
+              : undefined
 
             const completedTransaction = await (async () => {
               if (feePayerAccount && methodDetails?.feePayer !== false) {
@@ -1010,6 +1052,7 @@ export function charge<const parameters extends charge.Parameters>(
                   allowedFeeTokens ?? FeePayer.defaultAllowedFeeTokens(chainId)
                 const completed = await FeePayer.preflightSponsorship({
                   policy: transactionFeePayerPolicy,
+                  prepare,
                   transaction,
                   simulate: (request) => viem_call(client, request as never),
                   async complete() {
@@ -1051,28 +1094,35 @@ export function charge<const parameters extends charge.Parameters>(
                         },
                       }),
                     )
-                    return { feePayer: feePayerAccount.address, transaction: sponsored }
+                    PaymentStage.run('assertTransactionPolicy', () =>
+                      FeePayer.assertTransactionPolicy({
+                        challengeExpires: expires,
+                        chainId: chainId ?? client.chain!.id,
+                        details: { amount, currency, recipient },
+                        policy: transactionFeePayerPolicy,
+                        transaction: sponsored as never,
+                      }),
+                    )
+                    // Co-sign before the final simulation so the broadcast can be prepared
+                    // beside it. Nothing is broadcast until that simulation passes.
+                    return {
+                      feePayer: feePayerAccount.address,
+                      serializedTransaction: (await signTransaction(
+                        client,
+                        sponsored as never,
+                      )) as `0x${string}`,
+                      transaction: sponsored,
+                    }
                   },
                 })
-                PaymentStage.run('assertTransactionPolicy', () =>
-                  FeePayer.assertTransactionPolicy({
-                    challengeExpires: expires,
-                    chainId: chainId ?? client.chain!.id,
-                    details: { amount, currency, recipient },
-                    policy: transactionFeePayerPolicy,
-                    transaction: completed.transaction as never,
-                  }),
-                )
                 return {
-                  serializedTransaction: await signTransaction(
-                    client,
-                    completed.transaction as never,
-                  ),
+                  serializedTransaction: completed.serializedTransaction,
                   sponsor: completed.feePayer,
                 }
               }
               if (remoteFeePayer && isFeePayerTx) {
                 const completed = await FeePayer.preflightSponsorship({
+                  prepare,
                   transaction,
                   simulate: (request) => viem_call(client, request as never),
                   async complete() {
@@ -1157,14 +1207,25 @@ export function charge<const parameters extends charge.Parameters>(
               Expires.assert(challenge.expires, challenge.id)
             }
 
-            // Pre-broadcast simulation for non-sponsored transactions.
-            if (!isFeePayerTx)
-              await PaymentStage.run('simulateTempoTransaction', () =>
-                viem_call(
-                  client,
-                  FeePayer.simulationTransaction(transaction, { feePayer: false }) as never,
-                ),
-              )
+            // Pre-broadcast simulation for non-sponsored transactions, beside any preparation.
+            if (!completedTransaction.sponsor) {
+              const preparing = prepareBroadcast?.(serializedTransaction_final)
+              preparing?.catch(() => {})
+              try {
+                if (!isFeePayerTx && simulateBeforeBroadcast)
+                  await PaymentStage.run('simulateTempoTransaction', () =>
+                    viem_call(
+                      client,
+                      FeePayer.simulationTransaction(transaction, { feePayer: false }) as never,
+                    ),
+                  )
+              } catch (error) {
+                // Let preparation settle first, so a caller cleaning up on failure never races it.
+                await preparing?.catch(() => {})
+                throw error
+              }
+              await preparing
+            }
 
             if (
               reservation &&
@@ -1248,6 +1309,16 @@ export function charge<const parameters extends charge.Parameters>(
                   duplicateElsewhere = false
               }
               if (reservation) await SponsorBudget.release(sponsorBudgetStore!, reservation)
+              // A reverted receipt for the signed hash is final: the transaction can never
+              // settle, so the caller may release what it held for this broadcast.
+              if (
+                receipt.status !== 'success' &&
+                receipt.transactionHash.toLowerCase() === finalHash.toLowerCase()
+              )
+                throw new VerificationFailedError({
+                  details: { revertedTransaction: finalHash },
+                  reason: 'transaction reverted',
+                })
               const matchedLogs = await assertTransferLogs(receipt, {
                 currency,
                 sender: transaction.from! as `0x${string}`,
@@ -1518,6 +1589,23 @@ export declare namespace charge {
      * polling for a receipt.
      */
     waitForConfirmation?: boolean | undefined
+    /**
+     * Receives a `transaction` credential's exact final bytes before broadcast, for example to
+     * persist a broadcast fence. It runs beside the final pre-broadcast simulation and must not
+     * broadcast; the broadcast waits for it, and a rejection stops the payment before broadcast.
+     * Not supported with `relay`, which broadcasts credentials itself.
+     */
+    prepareBroadcast?: ((serializedTransaction: `0x${string}`) => Promise<void>) | undefined
+    /**
+     * `false` skips the pre-broadcast simulations of transactions the payer funds itself, for
+     * payers whose sender state the caller has already proven. Sponsored transactions are always
+     * simulated, since the fee payer pays gas for a revert. Applies only with
+     * `waitForConfirmation`: the confirmed receipt gates settlement, and a reverted receipt throws
+     * a `VerificationFailedError` whose `details.revertedTransaction` is the final hash. Not
+     * supported with `relay`.
+     * @default true
+     */
+    simulateBeforeBroadcast?: boolean | undefined
     /**
      * How long, in milliseconds, after its challenge expires a `hash` or `zone` credential is
      * still accepted, for a transaction or withdrawal that settled on Tempo before the challenge
