@@ -79,6 +79,9 @@ export type AdapterOptions = {
  * })
  * ```
  */
+const afterHandlerUnsupported =
+  "mppx/express doesn't support settle: 'after-handler'. Use Hono, Next.js or Elysia's paired hooks, or call withReceipt() with the handler's response."
+
 export function payment<const intent extends Mppx_internal.AnyMethodFn>(
   intent: intent,
   options: intent extends (options: infer options) => any ? options : never,
@@ -126,6 +129,15 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     if (result.status === 402) {
       const challenge = result.challenge as Response
       await ExpressAdapter.sendResponse(res, challenge)
+      return
+    }
+
+    // Express can send the status and headers before the handler finishes, so its response
+    // can't decide whether to settle.
+    if (Mppx_core.settlesAfterHandler(result)) {
+      // Settles nothing and frees the Credential.
+      await result.withReceipt(new Response(null, { status: 500 }))
+      res.status(500).send(afterHandlerUnsupported)
       return
     }
 
