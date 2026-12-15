@@ -1,5 +1,11 @@
 # mppx
 
+## 0.23.2
+
+### Patch Changes
+
+- a0de61f: Tightened `Credential.deserialize` and `Receipt.deserialize` to require unpadded base64url and lowercase ASCII method names, and spaces after the Payment scheme. Kept legacy parsing in `Credential.fromRequest` and `Receipt.fromResponse` with a one-time warning.
+
 ## 0.23.1
 
 ### Patch Changes
