@@ -307,6 +307,109 @@ export declare namespace VerificationFailedError {
 }
 
 /**
+ * A Stripe charge's PaymentIntent was refused or did not succeed.
+ *
+ * `code` says why, and `outcome` says whether money may have moved: `not_charged` when Stripe
+ * definitively refused the request or the PaymentIntent ended without a charge, `unknown` when
+ * the request may have charged (a network failure, a Stripe 5xx, a PaymentIntent still
+ * `processing`). A `not_charged` error is answered as a 402 `verification-failed` problem whose
+ * detail never includes Stripe's message or decline code. An `unknown` one is the `cause` of the
+ * `InternalPaymentError` the server answers with, so the client does not pay again.
+ *
+ * `stripe` holds Stripe's own fields for server-side logs and support. It is never serialized.
+ *
+ * @example
+ * ```ts
+ * const failure = Errors.find(error, Errors.StripeChargeError)
+ * if (failure?.outcome === 'not_charged') log({ code: failure.code, decline: failure.stripe.declineCode })
+ * ```
+ */
+export class StripeChargeError extends VerificationFailedError {
+  override readonly name = 'StripeChargeError'
+
+  /** Whether Stripe may have charged: `not_charged` is definitive, `unknown` needs reconciling. */
+  readonly outcome: StripeChargeError.Outcome
+  /** Stripe's own error and PaymentIntent fields. Server-side only; never serialized. */
+  readonly stripe: StripeChargeError.Stripe
+
+  /** Why the charge failed, such as `stripe.card_declined`. */
+  declare readonly code: StripeChargeError.Code
+
+  constructor(options: StripeChargeError.Options) {
+    const { cause, code, stripe = {} } = options
+    super({ reason: stripeChargeReasons[code] })
+    // Assigning `code` gives this instance its own (see `PaymentError.code`).
+    ;(this as { code: string }).code = code
+    this.outcome = code === 'stripe.outcome_unknown' ? 'unknown' : 'not_charged'
+    this.stripe = stripe
+    if (cause !== undefined)
+      Object.defineProperty(this, 'cause', { configurable: true, value: cause, writable: true })
+  }
+}
+
+export declare namespace StripeChargeError {
+  /**
+   * - `stripe.card_declined`: the card issuer or Stripe declined the payment method.
+   * - `stripe.amount_too_small`: the amount is below Stripe's minimum for the payment method.
+   * - `stripe.token_rejected`: Stripe refused the shared payment token (unknown, expired, used,
+   *   revoked, or outside its usage limits).
+   * - `stripe.request_rejected`: Stripe refused the request for another reason (invalid request,
+   *   authentication, permissions, rate limit).
+   * - `stripe.payment_failed`: the PaymentIntent ended without a charge (`requires_payment_method`,
+   *   `requires_confirmation`, `canceled`).
+   * - `stripe.outcome_unknown`: the request may have charged: no response, a status other than a
+   *   4xx, or a PaymentIntent in any other status, such as `processing` or `requires_capture`.
+   */
+  type Code =
+    | 'stripe.card_declined'
+    | 'stripe.amount_too_small'
+    | 'stripe.token_rejected'
+    | 'stripe.request_rejected'
+    | 'stripe.payment_failed'
+    | 'stripe.outcome_unknown'
+
+  /** Whether money may have moved. */
+  type Outcome = 'not_charged' | 'unknown'
+
+  /** Stripe's fields for a failed charge. */
+  type Stripe = {
+    /** Stripe error type, such as `card_error` or `invalid_request_error`. */
+    type?: string | undefined
+    /** Stripe error code, such as `card_declined` or `amount_too_small`. */
+    code?: string | undefined
+    /** Card issuer's decline reason. Don't show it to the payer. */
+    declineCode?: string | undefined
+    /** Request parameter the error is about, such as `shared_payment_granted_token`. */
+    param?: string | undefined
+    /** HTTP status of Stripe's response, when there was one. */
+    statusCode?: number | undefined
+    /** Stripe request ID, for Stripe support. */
+    requestId?: string | undefined
+    /** PaymentIntent the request created or replayed, when known. */
+    paymentIntent?: string | undefined
+    /** That PaymentIntent's status, when known. */
+    status?: string | undefined
+  }
+
+  type Options = {
+    /** The Stripe error, when Stripe answered with one. Never serialized. */
+    cause?: unknown
+    code: Code
+    stripe?: Stripe | undefined
+  }
+}
+
+/** Fixed, payer-safe reason for each Stripe charge failure, shown in the problem's detail. */
+const stripeChargeReasons: Record<StripeChargeError.Code, string> = {
+  'stripe.card_declined': 'Stripe declined the payment method',
+  'stripe.amount_too_small': 'the amount is below the Stripe minimum for this payment method',
+  'stripe.token_rejected': 'Stripe rejected the shared payment token',
+  'stripe.request_rejected': 'Stripe rejected the payment request',
+  'stripe.payment_failed': 'the Stripe payment did not succeed',
+  'stripe.outcome_unknown': 'the Stripe payment outcome is unknown',
+}
+
+/**
  * The payment behind a credential is already used or bound elsewhere: the
  * credential was consumed by an earlier request, is being settled by a
  * concurrent one, or its Challenge was already answered.
