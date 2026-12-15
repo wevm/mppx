@@ -38,8 +38,9 @@ export declare namespace stripe {
     livemode: boolean
     hostedFeePayer?: boolean | undefined
     /**
-     * Atomic replay store shared by every Stripe-backed Tempo server instance. Only Tempo
-     * charges and sessions use it; SPT and Base charges don't.
+     * Atomic replay store shared by every Stripe-backed Tempo server instance. Tempo charges and
+     * sessions use it for replay protection, and SPT charges to recover a charge whose outcome
+     * was unknown on any instance; Base charges don't use it.
      *
      * If omitted, the first Tempo method throws in live mode. In test mode it throws in production
      * (`NODE_ENV=production`) and on multi-instance platforms, and otherwise warns and keeps
@@ -320,6 +321,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       paymentMethodTypes: params?.paymentMethodTypes ?? ['card', 'link'],
       ...(connect && { connect }),
       ...(metadata && { metadata }),
+      ...(store && { store }),
     } as Parameters<typeof charge_>[0]) as Method.AnyServer
   }
 
