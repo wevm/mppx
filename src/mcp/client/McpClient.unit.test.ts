@@ -986,4 +986,42 @@ describe('MCP client onChallenge', () => {
     expect(createCredential).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenCalledOnce()
   })
+  test('reuses a credential it created with its own context when it returns undefined', async () => {
+    const { createCredential, mcp, sent } = setup({
+      onChallenge: async (_challenge, { createCredential }) => {
+        await createCredential()
+        return undefined
+      },
+    })
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(1)
+  })
+
+  test('error: does not pay again after sending a broadcast credential it returned', async () => {
+    const hash = `0x${'ab'.repeat(32)}`
+    const callTool = vi.fn(async () => {
+      throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+        challenges: [challenge],
+        httpStatus: 402,
+      })
+    })
+    const onChallenge = vi.fn(async (challenge: Challenge.Challenge) =>
+      Credential.serialize({ challenge, payload: { hash, type: 'hash' } }),
+    )
+    const createCredential = vi.fn()
+    const mcp = McpClient.wrap({ callTool } as unknown as Pick<Client, 'callTool'>, {
+      methods: [Method.toClient(Methods.charge, { createCredential })],
+      onChallenge,
+    })
+
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toBeInstanceOf(PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({ challenge: { id: challenge.id }, transactionHash: hash })
+    expect(onChallenge).toHaveBeenCalledOnce()
+    expect(callTool).toHaveBeenCalledTimes(2)
+  })
 })

@@ -325,16 +325,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
     const signal = call.requestOptions?.signal
     // Spending limits, authorization and funding run before any signing work.
     const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods)
-    // mppx's own Credential for this Challenge, created at most once.
-    let own: { context: unknown; credential: Promise<string> } | undefined
+    // mppx's own Credential for this Challenge, created at most once: the first call's context
+    // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
+    let own: Promise<string> | undefined
     const createOwn = (context: unknown = call.context) => {
-      if (own) {
-        if (own.context === context) return own.credential
-        throw new Error(
-          'createCredential was already called for this Challenge with another context.',
-        )
-      }
-      const credential = spend.track(
+      own ??= spend.track(
         (constraints, markFundsMoved) =>
           createCredential(selected.challenge, {
             constraints,
@@ -345,11 +340,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
           }),
         context,
       )
-      own = { context, credential }
-      return credential
+      return own
     }
     let credential: string
     let parsed: Credential.Credential
+    let isOwn = false
     try {
       const chosen = call.onChallenge
         ? await call.onChallenge(selected.challenge, { createCredential: createOwn })
@@ -358,8 +353,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
       credential = chosen ?? (await createOwn())
       parsed = Credential.deserialize(credential)
       // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
-      const isOwn =
-        own !== undefined && (await own.credential.catch(() => undefined)) === credential
+      isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
       if (!isOwn) await spend.commitReplacement(credential, challenges)
     } catch (error) {
       // A no-op once the credential committed it.
@@ -367,12 +361,20 @@ function createPaymentAwareCallTool<methods extends Methods>(
       throw error
     }
     // A push payment moved funds before the server answered: paying a new Challenge would pay
-    // twice, so hand back its transaction hash to reconcile instead.
-    const broadcastHash = MethodResponse.getBroadcastHash(selected.method, credential)
+    // twice, so hand back its transaction hash to reconcile instead. A Credential `onChallenge`
+    // returned is read by the method and Challenge it actually pays.
+    const broadcast = isOwn
+      ? undefined
+      : MethodResponse.getAttachedBroadcastPayment(methods, credential)
+    const broadcastHash = broadcast
+      ? broadcast.transactionHash
+      : isOwn
+        ? MethodResponse.getBroadcastHash(selected.method, credential)
+        : undefined
     const pushedPayment = (cause: unknown) =>
       new PaymentOutcomeUnknownError({
         cause,
-        challenge: selected.challenge,
+        challenge: broadcast?.challenge ?? selected.challenge,
         credential,
         transactionHash: broadcastHash,
       })
