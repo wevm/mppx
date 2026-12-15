@@ -44,6 +44,15 @@ export type Methods = readonly (Method.AnyServer | readonly Method.AnyServer[])[
 type ReceiptWrapper = (response?: unknown) => unknown
 
 const streamingReceiptWrappers = new WeakSet<ReceiptWrapper>()
+const deferredReceiptWrappers = new WeakSet<ReceiptWrapper>()
+
+/**
+ * Returns whether a successful payment result settles in `withReceipt()` (`settle:
+ * 'after-handler'`), so it must get the handler's real response, not a placeholder. @internal
+ */
+export function settlesAfterHandler(result: { withReceipt: ReceiptWrapper }): boolean {
+  return deferredReceiptWrappers.has(result.withReceipt)
+}
 
 /** Returns whether a successful payment result accepts streaming receipt responses. @internal */
 export function supportsStreamingReceipts(result: { withReceipt: ReceiptWrapper }): boolean {
@@ -450,9 +459,14 @@ type RouteIdentity<transport extends Transport.AnyTransport> =
     : { identity?: never }
 
 /** Handler for an intent with multiple methods - takes the intersection of all methods' options. */
-type MultiMethodFn<methods extends Method.AnyServer, transport extends Transport.AnyTransport> = (
-  options: MultiMethodOptions<methods> & RouteIdentity<transport>,
-) => (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+type MultiMethodFn<methods extends Method.AnyServer, transport extends Transport.AnyTransport> = {
+  (
+    options: MultiMethodOptions<methods> & RouteIdentity<transport> & { settle: 'after-handler' },
+  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.DeferredResponse>
+  (
+    options: MultiMethodOptions<methods> & RouteIdentity<transport>,
+  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+}
 
 /**
  * Intersected options of every method for an intent. When a method's options can't be inferred,
@@ -631,10 +645,19 @@ export function create<
   }
 
   function createGroupedHandler(group: readonly Method.AnyServer[]) {
-    return (options: Record<string, unknown>) =>
-      composeConfigured(
+    return (options: Record<string, unknown>) => {
+      // Types can't tell one method from several here (`tempo({ currencies })` gives either).
+      if (
+        options.settle === 'after-handler' &&
+        group.some((method) => !requestSchemaHasKey(method.schema.request, 'settle'))
+      )
+        throw new TypeError(
+          `settle: 'after-handler' needs a route with one method, but ${group[0]!.intent}() offers ${group.length}: ${group.map((method) => `${method.name}/${method.intent}`).join(', ')}. Use one of them, such as mppx['${group[0]!.name}/${group[0]!.intent}'](), instead.`,
+        )
+      return composeConfigured(
         group.map((method) => methodHandlers.get(method)!(options)) as ConfiguredHandler[],
       )
+    }
   }
 
   for (const mi of methods) {
@@ -1177,6 +1200,105 @@ export declare namespace create {
  * Parses a route's payment options when the route is defined. A Zod error's message is its issue
  * array as JSON, so rethrow it as one readable line naming the route's method and each bad field.
  */
+/**
+ * Whether a request schema (an object, possibly piped, optional or intersected) declares `key`
+ * itself.
+ */
+function requestSchemaHasKey(schema: unknown, key: string, depth = 0): boolean {
+  const def = (schema as any)?._zod?.def
+  if (!def || depth > 8) return false
+  if (def.type === 'object') return Object.hasOwn(def.shape ?? {}, key)
+  if (def.type === 'pipe') return requestSchemaHasKey(def.in, key, depth + 1)
+  if (def.type === 'optional' || def.type === 'nullable')
+    return requestSchemaHasKey(def.innerType, key, depth + 1)
+  if (def.type === 'intersection')
+    return (
+      requestSchemaHasKey(def.left, key, depth + 1) ||
+      requestSchemaHasKey(def.right, key, depth + 1)
+    )
+  return false
+}
+
+/** Adds `private` to a `Cache-Control` value, as the HTTP transport does for a Receipt. */
+function withPrivateCacheControl(value: string | null): string {
+  if (!value) return 'private'
+  const directives = value.split(',').map((directive) => directive.trim().toLowerCase())
+  return directives.includes('private') ? value : `${value}, private`
+}
+
+/** Seconds an after-handler authorization must stay valid past admission, to settle it later. */
+const afterHandlerMinValidSeconds = 60n
+
+/** Most pending claims, and most settled claims, kept at once (each key is under 200 bytes). */
+const maxAfterHandlerClaims = 100_000
+
+/**
+ * Process-local claims on Credentials answered by `settle: 'after-handler'` routes, so one
+ * Credential runs the paid handler once. Shared by every route in the process, since framework
+ * middleware defines its route again on each request. A claim ends when it is released (nothing
+ * was charged) or when its Challenge expires (default: 15 minutes).
+ */
+const afterHandlerClaims = createCredentialClaims()
+
+/**
+ * Pending claims (handler not settled yet) are never evicted: when they are full, new Credentials
+ * are refused until some finish. Settled claims are evicted oldest first, since the token has spent
+ * their nonce and the facilitator's `/verify` refuses a copy anyway. @internal
+ */
+export function createCredentialClaims(maxClaims = maxAfterHandlerClaims) {
+  const pending = new Map<string, number>()
+  const settled = new Map<string, number>()
+  // Expired claims are swept at most once a minute, so a claim costs O(1) on average.
+  let nextSweep = 0
+  let nextFullSweep = 0
+  const sweep = (now: number) => {
+    for (const claims of [pending, settled])
+      for (const [key, until] of claims) if (until <= now) claims.delete(key)
+  }
+  return {
+    /** Returns `'replayed'` for a live claim, `'full'` when too many claims are pending. */
+    claim(id: string, expires: string | undefined): true | 'full' | 'replayed' {
+      const now = Date.now()
+      if (now >= nextSweep) {
+        sweep(now)
+        nextSweep = now + 60_000
+      }
+      for (const claims of [pending, settled]) {
+        const until = claims.get(id)
+        if (until === undefined) continue
+        if (until > now) return 'replayed'
+        claims.delete(id)
+      }
+      // When full, expired claims are swept at most once a second, so refusing stays O(1) on average.
+      if (pending.size >= maxClaims && now >= nextFullSweep) {
+        sweep(now)
+        nextFullSweep = now + 1_000
+      }
+      if (pending.size >= maxClaims) return 'full'
+      const until = expires ? Date.parse(expires) : Number.NaN
+      pending.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)
+      return true
+    },
+    /** Marks a claim as settled, which lets it be evicted once settled claims are full. */
+    settle(id: string) {
+      const until = pending.get(id)
+      if (until === undefined) return
+      pending.delete(id)
+      settled.set(id, until)
+      if (settled.size <= maxClaims) return
+      // Evicts the oldest tenth in one pass, so eviction costs O(1) per claim on average.
+      let evict = Math.max(1, Math.floor(maxClaims / 10))
+      for (const key of settled.keys()) {
+        if (evict-- <= 0) break
+        settled.delete(key)
+      }
+    },
+    release(id: string) {
+      pending.delete(id)
+    },
+  }
+}
+
 function routeRequest(method: Method.AnyServer, request: Record<string, unknown>) {
   try {
     return PaymentRequest.fromMethod(method, request as never)
@@ -1238,7 +1360,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     verify,
   } = parameters
 
-  return (routeOptions) => {
+  // One implementation for both overloads: the `settle` option picks the response shape at runtime.
+  return ((routeOptions: Parameters<createMethodFn.ReturnType>[0]) => {
     const { identity, ...options } = routeOptions as typeof routeOptions & {
       identity?: Identity.Route | undefined
     }
@@ -1272,6 +1395,49 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     // request input, which stays in the request.
     const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
     if (digest !== undefined) delete rest.digest
+    // `settle` is the route option unless the Method's request has a `settle` input of its own.
+    const settleOption =
+      'settle' in rest && !requestSchemaHasKey(method.schema.request, 'settle')
+        ? rest.settle
+        : undefined
+    if ('settle' in rest && settleOption !== undefined) delete rest.settle
+    if (
+      settleOption !== undefined &&
+      settleOption !== 'after-handler' &&
+      settleOption !== 'before-handler'
+    )
+      throw new TypeError(
+        `Invalid settle option ${JSON.stringify(settleOption)}: use 'before-handler' or 'after-handler'.`,
+      )
+    const settleAfterHandler = settleOption === 'after-handler'
+    if (settleAfterHandler) {
+      // Only mppx's own evm charge with an x402 facilitator: its `/verify` checks the payer can
+      // pay before the handler runs. Sessions, management Credentials (`respond`) and custom
+      // settlers can't wait for the handler.
+      if (
+        method.name !== 'evm' ||
+        method.intent !== 'charge' ||
+        !(method as { _verifiesBeforeSettle?: boolean })._verifiesBeforeSettle ||
+        !(broadcast && validate) ||
+        respond
+      )
+        throw new TypeError(
+          `${method.name}/${method.intent} can't settle after the handler: settle: 'after-handler' supports evm charges settled by an x402 facilitator only.`,
+        )
+      // The HTTP transport, or the evm charge's own HTTP transport (`evm-http`).
+      if (transport.name !== 'http' && transport.name !== 'evm-http')
+        throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
+      // x402 clients sign for `maxTimeoutSeconds`: leave room for signing, the trip and the handler
+      // beyond the validity the route requires, or no Credential could be admitted.
+      const maxTimeoutSeconds = (method as { _maxTimeoutSeconds?: number })._maxTimeoutSeconds
+      if (
+        maxTimeoutSeconds !== undefined &&
+        maxTimeoutSeconds < Number(afterHandlerMinValidSeconds) * 2
+      )
+        throw new TypeError(
+          `settle: 'after-handler' needs x402 maxTimeoutSeconds of at least ${Number(afterHandlerMinValidSeconds) * 2}, but the evm charge has ${maxTimeoutSeconds}.`,
+        )
+    }
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -1289,6 +1455,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       ],
       _canonicalRequest: routeRequest(method, { ...defaults, ...rest }),
       _digest: digest === true,
+      _settleAfterHandler: settleAfterHandler,
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
       _paymentCheck: paymentCheck,
@@ -1921,30 +2088,17 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return recovered ? replay(recovered) : rejectExpiry(expired)
       }
 
-      // User-provided verification (e.g., check signature, submit tx, verify payment).
-      // If verification fails, re-issue the challenge so the client can retry.
-      let receiptData: Receipt.Receipt
-      let validation: Method.Validation | undefined
-      try {
-        if (broadcast && validate)
-          validation = await validate({
-            credential: parsedCredential,
-            envelope,
-            operation: 'broadcast',
-            request,
-          } as never)
-        const broadcastCredential = broadcast ?? verify
-        receiptData = await broadcastCredential({
-          credential: parsedCredential,
-          envelope,
-          request,
-        } as never)
-      } catch (e) {
+      // Answers a failed verification: re-issue the challenge so the client can retry.
+      const fail = async (
+        e: unknown,
+        options: { recover?: boolean } = {},
+      ): Promise<MethodFn.Response> => {
         // A duplicate of a Credential whose payment already settled for this request gets that
         // payment's Receipt once instead of the replay error, or the expiry error when its
         // Challenge expired while it was being verified.
         if (
           recoverable &&
+          options.recover !== false &&
           (e instanceof Errors.CredentialReplayedError || e instanceof Errors.PaymentExpiredError)
         ) {
           const settled = await PaymentReplay.recover(method, {
@@ -2002,48 +2156,171 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         return { challenge: response, status: 402 }
       }
 
-      // If the method's `respond` hook returns a Response, it means this
-      // request is a management action (e.g. channel open, voucher POST)
-      // and the user's route handler should NOT run. `withReceipt()` will
-      // return the management response directly. If undefined, `withReceipt()`
-      // expects the caller to pass the user handler's response instead.
-      const managementResponse = respond
-        ? await respond({
+      // User-provided verification (e.g., check signature, submit tx, verify payment).
+      const settle = async (): Promise<MethodFn.Response> => {
+        let receiptData: Receipt.Receipt
+        let validation: Method.Validation | undefined
+        try {
+          if (broadcast && validate)
+            validation = await validate({
+              credential: parsedCredential,
+              envelope,
+              operation: 'broadcast',
+              request,
+            } as never)
+          const broadcastCredential = broadcast ?? verify
+          receiptData = await broadcastCredential({
+            credential: parsedCredential,
+            envelope,
+            request,
+          } as never)
+        } catch (e) {
+          return fail(e)
+        }
+
+        // If the method's `respond` hook returns a Response, it means this
+        // request is a management action (e.g. channel open, voucher POST)
+        // and the user's route handler should NOT run. `withReceipt()` will
+        // return the management response directly. If undefined, `withReceipt()`
+        // expects the caller to pass the user handler's response instead.
+        const managementResponse = respond
+          ? await respond({
+              credential: parsedCredential,
+              envelope,
+              input,
+              receipt: receiptData,
+              request,
+            } as never)
+          : undefined
+
+        await events.emit(
+          'payment.success',
+          createPaymentSuccessContext({
+            capturedRequest,
+            challenge: credential.challenge,
             credential: parsedCredential,
             envelope,
             input,
+            method,
+            payer: validation?.payer,
             receipt: receiptData,
-            request,
-          } as never)
-        : undefined
+            request: parsedRequest,
+            requestInput: request,
+          }) as never,
+          method,
+        )
 
-      await events.emit(
-        'payment.success',
-        createPaymentSuccessContext({
-          capturedRequest,
-          challenge: credential.challenge,
+        return success(receiptData, {
+          challengeId: credential.challenge.id,
+          credentialForReceipt: parsedCredential,
+          envelopeForReceipt: envelope,
+          managementResponse,
+        })
+      }
+
+      if (!settleAfterHandler) return settle()
+
+      // settle: 'after-handler': check the Credential now without spending it, and settle only
+      // when the handler's response is a success, so a failing handler charges nothing.
+      // The Credential is claimed before the handler runs, so a copy of it, sent again or
+      // concurrently, can't run the paid handler while this one is in flight or after it settled.
+      // The claim lives in this process: across instances, settlement still accepts it only once.
+      // Keyed on what the token itself spends once (chain, token, payer and EIP-3009 nonce), which
+      // a copy repeats however its payload is re-encoded or its Challenge rebuilt (x402).
+      const authorization = parsedCredential.payload as {
+        from?: unknown
+        nonce?: unknown
+        validBefore?: unknown
+      }
+      const { currency, methodDetails } = parsedCredential.challenge.request as {
+        currency?: unknown
+        methodDetails?: { chainId?: unknown }
+      }
+      const claimKey = [
+        'evm/charge',
+        methodDetails?.chainId,
+        currency,
+        authorization?.from,
+        authorization?.nonce,
+      ]
+        .map((part) => String(part).toLowerCase())
+        .join(':')
+      // The authorization must outlive the handler, or it could expire before it settles and the
+      // handler would have run unpaid.
+      let validBefore: bigint | undefined
+      try {
+        validBefore = BigInt(String(authorization?.validBefore))
+      } catch {}
+      if (
+        validBefore === undefined ||
+        validBefore < BigInt(Math.floor(Date.now() / 1000)) + afterHandlerMinValidSeconds
+      )
+        return fail(
+          new Errors.VerificationFailedError({
+            reason: `authorization must stay valid at least ${afterHandlerMinValidSeconds} seconds to settle after the handler`,
+          }),
+          { recover: false },
+        )
+      // A copy gets no Receipt replay either, which would run the handler without settling.
+      const claimed = afterHandlerClaims.claim(claimKey, credential.challenge.expires)
+      if (claimed === 'replayed')
+        return fail(new Errors.CredentialReplayedError(), { recover: false })
+      if (claimed === 'full')
+        return fail(new Errors.InternalPaymentError({ retryAfter: 1 }), { recover: false })
+      try {
+        await validate!({
           credential: parsedCredential,
           envelope,
-          input,
-          method,
-          payer: validation?.payer,
-          receipt: receiptData,
-          request: parsedRequest,
-          requestInput: request,
-        }) as never,
-        method,
-      )
-
-      return success(receiptData, {
-        challengeId: credential.challenge.id,
-        credentialForReceipt: parsedCredential,
-        envelopeForReceipt: envelope,
-        managementResponse,
-      })
+          operation: 'validate',
+          request,
+        } as never)
+      } catch (e) {
+        afterHandlerClaims.release(claimKey)
+        return fail(e)
+      }
+      let settled: Promise<globalThis.Response> | undefined
+      const withReceipt = (response?: unknown) => {
+        // Answered synchronously, like a settled route's `withReceipt`, so callers that probe for
+        // a management response with `withReceipt()` can catch it.
+        if (!response) throw new MissingReceiptResponseError()
+        const handlerResponse = response as globalThis.Response
+        if (handlerResponse.status >= 400) {
+          // Nothing was charged, so the Credential can be used again.
+          if (!settled) afterHandlerClaims.release(claimKey)
+          // Answered for one payer, like a settled route's response: keep it out of shared caches.
+          const headers = new Headers(handlerResponse.headers)
+          headers.set('Cache-Control', withPrivateCacheControl(headers.get('Cache-Control')))
+          return Promise.resolve(
+            new globalThis.Response(handlerResponse.body, {
+              headers,
+              status: handlerResponse.status,
+              statusText: handlerResponse.statusText,
+            }),
+          )
+        }
+        settled ??= settle().then((result) => {
+          if (result.status === 402) {
+            afterHandlerClaims.release(claimKey)
+            // The handler's response is replaced, so stop a body it already started.
+            handlerResponse.body?.cancel().catch(() => {})
+            return result.challenge as globalThis.Response
+          }
+          afterHandlerClaims.settle(claimKey)
+          return result.withReceipt(handlerResponse as never) as globalThis.Response
+        })
+        return settled
+      }
+      deferredReceiptWrappers.add(withReceipt)
+      return {
+        status: 200,
+        challenge,
+        identity: IdentityServer.results(identityState),
+        withReceipt,
+      } as unknown as MethodFn.Response
     }
 
     return Object.assign(handler, { _internal: internal })
-  }
+  }) as createMethodFn.ReturnType
 }
 
 /**
@@ -3029,9 +3306,16 @@ export type MethodFn<
   method extends Method.Method,
   transport extends Transport.AnyTransport,
   defaults extends Record<string, unknown>,
-> = (
-  options: MethodFn.Options<method, defaults> & RouteIdentity<transport>,
-) => (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+> = {
+  (
+    options: MethodFn.Options<method, defaults> &
+      RouteIdentity<transport> &
+      MethodFn.AfterHandler<z.input<method['schema']['request']>>,
+  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.DeferredResponse>
+  (
+    options: MethodFn.Options<method, defaults> & RouteIdentity<transport>,
+  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+}
 /** @internal */
 export type AnyMethodFn = (options: any) => (input: any) => Promise<any>
 /** A MethodFn tagged with its source Method (set by `create()`). @internal */
@@ -3052,7 +3336,54 @@ declare namespace MethodFn {
     /** Optional route/resource scope bound via reserved challenge metadata. */
     scope?: string | undefined
   } & RouteDigest<z.input<method['schema']['request']>> &
+    RouteSettle<z.input<method['schema']['request']>> &
     Method.WithDefaults<z.input<method['schema']['request']>, defaults>
+
+  /**
+   * The route's `settle` option, unless the Method's request defines its own `settle` input.
+   * @internal
+   */
+  export type RouteSettle<request> = 'settle' extends keyof request
+    ? {}
+    : {
+        /**
+         * When the payment settles. `'before-handler'` (the default) settles before the route's
+         * handler runs. `'after-handler'` checks the Credential first without spending it, runs
+         * the handler, and settles in `withReceipt()` only if the handler's response status is
+         * under 400, as `@x402/hono` does: a failing handler charges nothing. `withReceipt()`
+         * then returns a Promise, and resolves to a 402 if settlement fails. One Credential runs
+         * the handler once.
+         *
+         * Supports `evm` charges settled by an x402 facilitator (including Stripe's Base rail)
+         * only, since its `/verify` checks the payer can pay before the handler runs. The
+         * authorization must stay valid at least 60 seconds after the request, so it can settle
+         * after the handler (x402 `maxTimeoutSeconds` of at least 120): keep handlers on these
+         * routes well under that. If settlement fails, the handler's response is replaced by a 402. Needs HTTP and an
+         * adapter that passes the handler's response to `withReceipt()`: Hono, Next.js or your
+         * own code. Other methods, custom `settle` functions, Express, Elysia,
+         * `Mppx.toNodeListener`, `compose()` and an intent handler that offers several methods
+         * (such as `mppx.charge()` with two charge methods) refuse it.
+         * @default 'before-handler'
+         */
+        settle?: 'before-handler' | 'after-handler' | undefined
+      }
+
+  /** Selects the `settle: 'after-handler'` overload. @internal */
+  export type AfterHandler<request> = 'settle' extends keyof request
+    ? never
+    : { settle: 'after-handler' }
+
+  /** The result of a `settle: 'after-handler'` route, whose `withReceipt()` settles. */
+  export type DeferredResponse =
+    | Extract<Response<Transport.Http>, { status: 402 }>
+    | (Omit<Extract<Response<Transport.Http>, { status: 200 }>, 'withReceipt'> & {
+        /**
+         * Settles the payment unless the handler's `response` failed (status 400 or more), then
+         * attaches the Receipt. Resolves to a 402 Challenge response if settlement fails. Throws
+         * when called without a response.
+         */
+        withReceipt(response: globalThis.Response): Promise<globalThis.Response>
+      })
 
   /**
    * The route's `digest` option, unless the Method's request defines its own `digest` input.
@@ -3110,6 +3441,8 @@ type ConfiguredHandler<transport extends Transport.AnyTransport = Transport.Http
     _stableBinding?: Method.StableBindingFn<Method.Method> | undefined
     /** Whether the route binds its Challenges to the request body. */
     _digest?: boolean | undefined
+    /** Whether the route settles in `withReceipt()`, after its handler. */
+    _settleAfterHandler?: boolean | undefined
     /** Whether the route requires identity (request-stage verifiers or a payment check). */
     _identity?: boolean | undefined
     /** Headers the route's identity protocols send, which a proxy strips. */
@@ -3374,6 +3707,12 @@ function composeHandlers(
     return internal?.selectOffers === selectOffers ? (internal?.handlers ?? [handler]) : [handler]
   })
   if (handlers.length === 0) throw new Error('compose() requires at least one handler')
+  if (
+    handlers.some((handler) =>
+      getConfiguredOffers(handler as ConfiguredHandler).some((offer) => offer._settleAfterHandler),
+    )
+  )
+    throw new TypeError("compose() doesn't support routes with settle: 'after-handler' yet.")
   // A Credential names no offer, so dispatch may send it to any offer with the same terms: every
   // offer with a payment check must use the same one, or a stricter check could be skipped.
   const paymentChecks = new Set(
@@ -4226,6 +4565,11 @@ export function toNodeListener(
     if (result.status === 402) {
       await NodeListener.sendResponse(res, result.challenge as globalThis.Response)
     } else {
+      // The handler runs after this returns, so its response can't decide settlement here.
+      if (settlesAfterHandler(result))
+        throw new TypeError(
+          "Mppx.toNodeListener doesn't support settle: 'after-handler'. Use the Hono or Next.js middleware, or call withReceipt() with the handler's response.",
+        )
       const managementResponse = await getManagementResponse(
         result as { withReceipt: () => globalThis.Response | Promise<globalThis.Response> },
       )

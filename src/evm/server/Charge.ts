@@ -30,115 +30,126 @@ export function charge(parameters: charge.NativeConfig): Method.AnyServer {
   const paths = createPaths(config)
   const transport = httpTransport(paths)
 
-  return Method.toServer<typeof Methods.charge, charge.Defaults, typeof transport>(Methods.charge, {
-    ...(config.x402.siwx ? { authorize: siwxAuthorize(config.x402.siwx) } : {}),
-    canOffer: parameters.canOffer,
-    onPaymentSuccess: parameters.onPaymentSuccess,
-    defaults: {
-      chainId: config.chainId,
-      currency: config.currency,
-      credentialTypes: ['authorization'],
-      decimals: config.decimals,
-      recipient: config.recipient,
-    },
-    transport,
-    async validate({ credential }) {
-      const payload = credential.payload as Types.AuthorizationPayload
-      const request = credential.challenge.request as Types.ChargeRequest
-      const chainId = request.methodDetails.chainId
-      const isX402Credential = X402.isCredential(credential)
+  const server = Method.toServer<typeof Methods.charge, charge.Defaults, typeof transport>(
+    Methods.charge,
+    {
+      ...(config.x402.siwx ? { authorize: siwxAuthorize(config.x402.siwx) } : {}),
+      canOffer: parameters.canOffer,
+      onPaymentSuccess: parameters.onPaymentSuccess,
+      defaults: {
+        chainId: config.chainId,
+        currency: config.currency,
+        credentialTypes: ['authorization'],
+        decimals: config.decimals,
+        recipient: config.recipient,
+      },
+      transport,
+      async validate({ credential }) {
+        const payload = credential.payload as Types.AuthorizationPayload
+        const request = credential.challenge.request as Types.ChargeRequest
+        const chainId = request.methodDetails.chainId
+        const isX402Credential = X402.isCredential(credential)
 
-      if (!request.methodDetails.credentialTypes?.includes('authorization')) {
-        throw new VerificationFailedError({
-          reason: 'EVM authorization credentials are not supported for this challenge',
+        if (!request.methodDetails.credentialTypes?.includes('authorization')) {
+          throw new VerificationFailedError({
+            reason: 'EVM authorization credentials are not supported for this challenge',
+          })
+        }
+
+        if (request.methodDetails.splits?.length) {
+          throw new VerificationFailedError({
+            reason: 'EVM authorization credentials do not support splits',
+          })
+        }
+
+        assertAddressEqual(payload.to, request.recipient, 'EVM authorization recipient mismatch')
+        if (payload.value !== request.amount)
+          throw new VerificationFailedError({ reason: 'EVM authorization amount mismatch' })
+        if (!isX402Credential && payload.nonce !== Types.challengeHash(credential.challenge))
+          throw new VerificationFailedError({ reason: 'EVM authorization challenge hash mismatch' })
+        const now = BigInt(Math.floor(Date.now() / 1000))
+        if (BigInt(payload.validAfter) > now)
+          throw new VerificationFailedError({ reason: 'EVM authorization is not valid yet' })
+        if (BigInt(payload.validBefore) <= now)
+          throw new VerificationFailedError({ reason: 'EVM authorization has expired' })
+
+        const signer = await recoverTypedDataAddress({
+          domain: Types.authorizationDomain({
+            authorization: config.authorization,
+            chainId,
+            currency: request.currency as `0x${string}`,
+          }),
+          message: {
+            from: getAddress(payload.from),
+            nonce: payload.nonce as `0x${string}`,
+            to: getAddress(payload.to),
+            validAfter: BigInt(payload.validAfter),
+            validBefore: BigInt(payload.validBefore),
+            value: BigInt(payload.value),
+          },
+          primaryType: 'TransferWithAuthorization',
+          signature: payload.signature as `0x${string}`,
+          types: Types.authorizationTypes,
         })
-      }
+        assertAddressEqual(signer, payload.from, 'EVM authorization signature mismatch')
 
-      if (request.methodDetails.splits?.length) {
-        throw new VerificationFailedError({
-          reason: 'EVM authorization credentials do not support splits',
+        const source = Types.toSource({ address: getAddress(payload.from), chainId })
+        if (credential.source && credential.source !== source) {
+          throw new VerificationFailedError({ reason: 'EVM authorization source mismatch' })
+        }
+
+        const authorization = {
+          credential,
+          payload,
+          request,
+          source,
+        }
+        await config.validate?.(authorization)
+
+        const payer = getAddress(payload.from)
+        return {
+          challenge: credential.challenge,
+          credential,
+          details: { payer },
+          intent: Methods.charge.intent,
+          method: Methods.charge.name,
+          payer,
+          request: credential.challenge.request,
+          source,
+        }
+      },
+      async broadcast({ credential }) {
+        const payload = credential.payload as Types.AuthorizationPayload
+        const request = credential.challenge.request as Types.ChargeRequest
+        const settled = await config.settle({
+          credential,
+          payload,
+          request,
+          source: Types.toSource({
+            address: getAddress(payload.from),
+            chainId: request.methodDetails.chainId,
+          }),
         })
-      }
 
-      assertAddressEqual(payload.to, request.recipient, 'EVM authorization recipient mismatch')
-      if (payload.value !== request.amount)
-        throw new VerificationFailedError({ reason: 'EVM authorization amount mismatch' })
-      if (!isX402Credential && payload.nonce !== Types.challengeHash(credential.challenge))
-        throw new VerificationFailedError({ reason: 'EVM authorization challenge hash mismatch' })
-      const now = BigInt(Math.floor(Date.now() / 1000))
-      if (BigInt(payload.validAfter) > now)
-        throw new VerificationFailedError({ reason: 'EVM authorization is not valid yet' })
-      if (BigInt(payload.validBefore) <= now)
-        throw new VerificationFailedError({ reason: 'EVM authorization has expired' })
-
-      const signer = await recoverTypedDataAddress({
-        domain: Types.authorizationDomain({
-          authorization: config.authorization,
-          chainId,
-          currency: request.currency as `0x${string}`,
-        }),
-        message: {
-          from: getAddress(payload.from),
-          nonce: payload.nonce as `0x${string}`,
-          to: getAddress(payload.to),
-          validAfter: BigInt(payload.validAfter),
-          validBefore: BigInt(payload.validBefore),
-          value: BigInt(payload.value),
-        },
-        primaryType: 'TransferWithAuthorization',
-        signature: payload.signature as `0x${string}`,
-        types: Types.authorizationTypes,
-      })
-      assertAddressEqual(signer, payload.from, 'EVM authorization signature mismatch')
-
-      const source = Types.toSource({ address: getAddress(payload.from), chainId })
-      if (credential.source && credential.source !== source) {
-        throw new VerificationFailedError({ reason: 'EVM authorization source mismatch' })
-      }
-
-      const authorization = {
-        credential,
-        payload,
-        request,
-        source,
-      }
-      await config.validate?.(authorization)
-
-      const payer = getAddress(payload.from)
-      return {
-        challenge: credential.challenge,
-        credential,
-        details: { payer },
-        intent: Methods.charge.intent,
-        method: Methods.charge.name,
-        payer,
-        request: credential.challenge.request,
-        source,
-      }
+        const extensions = toJsonExtensions(settled.extensions)
+        return Receipt.from({
+          ...(extensions ? { extensions } : {}),
+          method: Types.paymentMethod,
+          reference: settled.reference,
+          status: 'success',
+          timestamp: settled.timestamp ?? new Date().toISOString(),
+        })
+      },
     },
-    async broadcast({ credential }) {
-      const payload = credential.payload as Types.AuthorizationPayload
-      const request = credential.challenge.request as Types.ChargeRequest
-      const settled = await config.settle({
-        credential,
-        payload,
-        request,
-        source: Types.toSource({
-          address: getAddress(payload.from),
-          chainId: request.methodDetails.chainId,
-        }),
-      })
-
-      const extensions = toJsonExtensions(settled.extensions)
-      return Receipt.from({
-        ...(extensions ? { extensions } : {}),
-        method: Types.paymentMethod,
-        reference: settled.reference,
-        status: 'success',
-        timestamp: settled.timestamp ?? new Date().toISOString(),
-      })
-    },
-  })
+  )
+  // `settle: 'after-handler'` runs the handler before settling, so it needs the facilitator's
+  // `/verify` (balance, nonce) first: a custom `settle` has no check that the payer can pay.
+  if (config.validate)
+    Object.assign(server, {
+      _verifiesBeforeSettle: true,
+      _maxTimeoutSeconds: config.x402.maxTimeoutSeconds,
+    })
+  return server
 }
 
 export declare namespace charge {

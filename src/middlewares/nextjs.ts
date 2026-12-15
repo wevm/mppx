@@ -68,7 +68,15 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     if (result.status === 402) return result.challenge
     const managementResponse = await getManagementResponse(result)
     if (managementResponse) return managementResponse
-    const response = await handler(request)
+    let response: Response
+    try {
+      response = await handler(request)
+    } catch (error) {
+      // settle: 'after-handler' settles nothing and frees the Credential for a retry.
+      if (Mppx_core.settlesAfterHandler(result))
+        await result.withReceipt(new Response(null, { status: 500 }))
+      throw error
+    }
     return await result.withReceipt(response)
   }
 }
