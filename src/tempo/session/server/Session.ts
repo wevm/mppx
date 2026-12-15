@@ -18,6 +18,7 @@ import * as ChallengeMeta from '../../../internal/challengeMeta.js'
 import type { MaybePromise } from '../../../internal/types.js'
 import type { LooseOmit, NoExtraKeys } from '../../../internal/types.js'
 import * as Method from '../../../Method.js'
+import * as MethodEvents from '../../../server/internal/methodEvents.js'
 import * as Store from '../../../Store.js'
 import * as Client from '../../../viem/Client.js'
 import * as Account from '../../internal/account.js'
@@ -380,8 +381,25 @@ export function session<const parameters extends session.Parameters>(
   const settlementSchedule = resolveSettlementSchedule(parameters.settlementSchedule, decimals)
   SponsorshipLimit.assertParameters(parameters.sponsorshipLimit)
   const sponsorshipLimit = SponsorshipLimit.resolve(parameters.sponsorshipLimit, rawStore)
-  const onSessionSettlement = parameters.onSessionSettlement
-  const onSessionSettlementFailure = parameters.onSessionSettlementFailure
+  // Settlements reach `mppx.on('settlement.success' | 'settlement.failed')` on every `Mppx`
+  // this method is configured on, after the deprecated callbacks.
+  const events = MethodEvents.create()
+  const onSessionSettlement: OnSessionSettlement = async (context) => {
+    try {
+      await parameters.onSessionSettlement?.(context)
+    } catch {
+      // Errors are isolated: observers cannot break the settlement flow.
+    }
+    await events.emit('settlement.success', context)
+  }
+  const onSessionSettlementFailure: OnSessionSettlementFailure = async (context) => {
+    try {
+      await parameters.onSessionSettlementFailure?.(context)
+    } catch {
+      // Errors are isolated: observers cannot replace the settlement failure.
+    }
+    await events.emit('settlement.failed', context)
+  }
 
   const store = ChannelStore.fromStore(rawStore)
   // Charges and credits need writes serialized across processes. Rejecting other stores here,
@@ -746,6 +764,7 @@ export function session<const parameters extends session.Parameters>(
     },
   })
   streamVerifiers.set(method, beforeStreamCharge)
+  MethodEvents.attach(method, events)
   return method
 }
 
@@ -851,9 +870,19 @@ export namespace session {
     chainId?: number | undefined
     /** Escrow contract advertised to clients. Defaults to the canonical TIP20EscrowChannel address. */
     escrowContract?: Address | undefined
-    /** Callback invoked after any on-chain settlement or close transaction is confirmed. */
+    /**
+     * Callback invoked after any on-chain settlement or close transaction is confirmed.
+     *
+     * @deprecated Use `mppx.on('settlement.success', handler)` on the server `Mppx`. Will be
+     * removed in a later release.
+     */
     onSessionSettlement?: OnSessionSettlement | undefined
-    /** Callback invoked when a scheduled settlement or close transaction fails. Observer errors are ignored. */
+    /**
+     * Callback invoked when a scheduled settlement or close transaction fails. Observer errors are ignored.
+     *
+     * @deprecated Use `mppx.on('settlement.failed', handler)` on the server `Mppx`. Will be
+     * removed in a later release.
+     */
     onSessionSettlementFailure?: OnSessionSettlementFailure | undefined
     /** Server-owned automatic settlement cadence. Clients do not receive or control this schedule. */
     settlementSchedule?: SettlementSchedule | undefined

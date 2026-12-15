@@ -31,6 +31,7 @@ import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
+import * as MethodEvents from './internal/methodEvents.js'
 import * as Problem from './internal/problem.js'
 import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
@@ -66,6 +67,8 @@ export type ServerEventMap<
   'challenge.created': ChallengeContext<methods[number], transport>
   'payment.failed': PaymentFailedContext<methods[number], transport>
   'payment.success': PaymentSuccessContext<methods[number], transport>
+  'settlement.failed': SettlementFailedContext<methods[number]>
+  'settlement.success': SettlementSuccessContext<methods[number]>
 }
 
 export type ServerEventName<
@@ -151,6 +154,41 @@ export type SelectOffers<methods extends readonly Method.Method[]> = (
   offers: readonly ServerOffer<methods[number]>[],
   context: Readonly<{ request: globalThis.Request }>,
 ) => MaybePromise<readonly ServerOffer<methods[number]>[]>
+
+/**
+ * Context passed to `settlement.success` handlers: an on-chain settlement or close
+ * transaction of a payment channel, such as a Tempo session's, was confirmed. It can fire
+ * outside any payment request, such as for a scheduled settlement.
+ */
+export type SettlementSuccessContext<method extends Method.Method = Method.Method> = Readonly<{
+  /** Cumulative amount settled on-chain to the payee (raw token units). */
+  amount: bigint
+  /** Channel that was settled. */
+  channelId: `0x${string}`
+  /** Incremental amount settled in this transaction (raw token units). */
+  delta: bigint
+  method: ServerMethodDescriptor<method>
+  /** What caused the settlement. */
+  trigger: 'settle' | 'close' | 'scheduled'
+  /** On-chain transaction hash. */
+  txHash: `0x${string}`
+}>
+
+/**
+ * Context passed to `settlement.failed` handlers: a scheduled settlement or close transaction
+ * of a payment channel, such as a Tempo session's, failed.
+ */
+export type SettlementFailedContext<method extends Method.Method = Method.Method> = Readonly<{
+  /** Chain ID of the channel. */
+  chainId: number
+  /** Channel whose settlement or close failed. */
+  channelId: `0x${string}`
+  /** Error thrown by the settlement or close. */
+  error: unknown
+  method: ServerMethodDescriptor<method>
+  /** `close` for a failed close transaction; `scheduled` for a failed scheduled settlement. */
+  trigger: 'close' | 'scheduled'
+}>
 
 /** Context passed to `onChallengeCreated`. */
 export type ChallengeContext<
@@ -678,6 +716,7 @@ export function create<
   assertNoReservedMppxKeys(methods as readonly Method.AnyServer[])
 
   for (const mi of methods) {
+    MethodEvents.get(mi)?.subscribe(serverEvents as never, mi)
     const fn = createMethodFn({
       authorize: mi.authorize as never,
       challengeNonce,
@@ -2437,6 +2476,8 @@ type ServerEventDispatcher<
   ): Unsubscribe
 }
 
+const dispatcherKey = Symbol('dispatcher')
+
 /** Dispatches instance events and scopes success hooks to the supplied configured method. */
 function createServerEventDispatcher<
   methods extends readonly Method.Method[],
@@ -2447,6 +2488,8 @@ function createServerEventDispatcher<
     'challenge.created': new Set<ServerEventHandler<methods, transport, 'challenge.created'>>(),
     'payment.failed': new Set<ServerEventHandler<methods, transport, 'payment.failed'>>(),
     'payment.success': new Set<ServerEventHandler<methods, transport, 'payment.success'>>(),
+    'settlement.failed': new Set<ServerEventHandler<methods, transport, 'settlement.failed'>>(),
+    'settlement.success': new Set<ServerEventHandler<methods, transport, 'settlement.success'>>(),
   }
 
   const on: ServerEventDispatcher<methods, transport>['on'] = (name, handler) => {
@@ -2455,6 +2498,8 @@ function createServerEventDispatcher<
       case 'challenge.created':
       case 'payment.failed':
       case 'payment.success':
+      case 'settlement.failed':
+      case 'settlement.success':
         handlers[name].add(handler as never)
         return () => handlers[name].delete(handler as never)
       default:
@@ -2462,7 +2507,7 @@ function createServerEventDispatcher<
     }
   }
 
-  return {
+  const dispatcher: ServerEventDispatcher<methods, transport> = {
     async emit(name, context, method) {
       if (name === 'payment.success' && method?.onPaymentSuccess) {
         const success = context as PaymentSuccessContext
@@ -2484,6 +2529,10 @@ function createServerEventDispatcher<
     },
     on,
   }
+  // Methods hold this dispatcher weakly to forward settlement events. `on` and every unsubscribe
+  // it returns reach `handlers`, so this keeps the dispatcher alive while anyone can still listen.
+  Object.defineProperty(handlers, dispatcherKey, { value: dispatcher })
+  return dispatcher
 }
 
 function toServerEventEnvelope<

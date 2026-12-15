@@ -1,3 +1,19 @@
+# Session settlement callbacks are deprecated
+
+`tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure` are deprecated. Listen with `mppx.on('settlement.success')` and `mppx.on('settlement.failed')` on the server `Mppx` instead. The payloads are the same, plus `method`. The callbacks still work and will be removed in a later release.
+
+```ts
+// Before
+const mppx = Mppx.create({
+  methods: [tempo.session({ onSessionSettlement: record, onSessionSettlementFailure: alert })],
+})
+
+// After
+const mppx = Mppx.create({ methods: [tempo.session()] })
+mppx.on('settlement.success', record)
+mppx.on('settlement.failed', alert)
+```
+
 # MCP client: `onPaymentRequired` is deprecated
 
 `McpClient.wrap` now takes `onChallenge`, with the same signature as on `Mppx.create`. `onPaymentRequired` still works and will be removed in a later release.
