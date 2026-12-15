@@ -1212,11 +1212,17 @@ const afterHandlerClaims = createCredentialClaims()
 
 function createCredentialClaims() {
   const claims = new Map<string, number>()
+  // Expired claims are swept at most once a minute, so a claim costs O(1) on average.
+  let nextSweep = 0
   return {
     claim(id: string, expires: string | undefined) {
       const now = Date.now()
-      for (const [key, until] of claims) if (until <= now) claims.delete(key)
-      if (claims.has(id)) return false
+      if (now >= nextSweep) {
+        for (const [key, until] of claims) if (until <= now) claims.delete(key)
+        nextSweep = now + 60_000
+      }
+      const existing = claims.get(id)
+      if (existing !== undefined && existing > now) return false
       const until = expires ? Date.parse(expires) : Number.NaN
       claims.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)
       return true
@@ -1225,6 +1231,12 @@ function createCredentialClaims() {
       claims.delete(id)
     },
   }
+}
+
+/** Whether a Credential's payload reports a payment the client already made (Tempo `hash`, `zone`). */
+function isAlreadyPaid(payload: unknown): boolean {
+  const type = (payload as { type?: unknown } | null)?.type
+  return type === 'hash' || type === 'zone'
 }
 
 function routeRequest(method: Method.AnyServer, request: Record<string, unknown>) {
@@ -2124,7 +2136,9 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         })
       }
 
-      if (!settleAfterHandler) return settle()
+      // A Credential for a payment the client already made (a Tempo `hash` or `zone`
+      // Credential) has nothing to hold back, so it settles now, as with 'before-handler'.
+      if (!settleAfterHandler || isAlreadyPaid(parsedCredential.payload)) return settle()
 
       // settle: 'after-handler': check the Credential now without spending it, and settle only
       // when the handler's response is a success, so a failing handler charges nothing.
@@ -2132,7 +2146,8 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // concurrently, can't run the paid handler while this one is in flight or after it settled.
       // The claim lives in this process: across instances, settlement still accepts it only once.
       // Keyed on the signed payload, which a copy repeats even when its Challenge is rebuilt (x402).
-      const claimKey = `${method.name}/${method.intent}:${JSON.stringify(parsedCredential.payload)}`
+      // Hex is compared in lowercase, since a copy may spell it in another case.
+      const claimKey = `${method.name}/${method.intent}:${JSON.stringify(parsedCredential.payload).replace(/0x[0-9a-fA-F]+/g, (hex) => hex.toLowerCase())}`
       // A copy gets no Receipt replay either, which would run the handler without settling.
       if (!afterHandlerClaims.claim(claimKey, credential.challenge.expires))
         return fail(new Errors.CredentialReplayedError(), { recover: false })
@@ -3214,11 +3229,12 @@ declare namespace MethodFn {
          * Needs a charge method with separate `validate` and `broadcast`, such as `evm` and
          * `tempo` charges (including Stripe's Base and Tempo rails, but not Stripe SPT charges),
          * the HTTP transport, and an adapter that passes the handler's response to
-         * `withReceipt()`: Express, Hono, Next.js, Elysia's paired hooks, or your own code.
-         * Sessions, `Mppx.toNodeListener`, `compose()` and an intent handler that offers
-         * several methods (such as `mppx.charge()` with two charge methods) don't support it. It only holds back payments the server submits, such
-         * as x402/EVM authorizations and Tempo `transaction` Credentials; a Tempo `hash`
-         * Credential was already paid by the client.
+         * `withReceipt()`: Hono, Next.js, Elysia's paired hooks (not streamed responses), or
+         * your own code. Express, sessions, `Mppx.toNodeListener`, `compose()` and an intent
+         * handler that offers several methods (such as `mppx.charge()` with two charge methods)
+         * don't support it. It only holds back payments the server submits, such as x402/EVM
+         * authorizations and Tempo `transaction` Credentials; a Tempo `hash` or `zone`
+         * Credential was already paid by the client, so it settles before the handler.
          * @default 'before-handler'
          */
         settle?: 'before-handler' | 'after-handler' | undefined
@@ -4410,7 +4426,7 @@ export function toNodeListener(
       // The handler runs after this returns, so its response can't decide settlement here.
       if (settlesAfterHandler(result))
         throw new TypeError(
-          "Mppx.toNodeListener doesn't support settle: 'after-handler'. Use a framework middleware (Express, Hono, Next.js or Elysia's afterHandle) or call withReceipt() with the handler's response.",
+          "Mppx.toNodeListener doesn't support settle: 'after-handler'. Use a framework middleware (Hono, Next.js or Elysia's afterHandle) or call withReceipt() with the handler's response.",
         )
       const managementResponse = await getManagementResponse(
         result as { withReceipt: () => globalThis.Response | Promise<globalThis.Response> },

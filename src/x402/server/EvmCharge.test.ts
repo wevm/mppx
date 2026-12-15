@@ -1,4 +1,4 @@
-import { Challenge, Method, type Receipt, Store, z } from 'mppx'
+import { Challenge, Credential, Method, type Receipt, Store, z } from 'mppx'
 import { Types as evm_Types } from 'mppx/evm'
 import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
@@ -1400,6 +1400,71 @@ describe('x402 evm charge with settle: after-handler', () => {
     const first = await define()(paid.clone())
     if (first.status !== 200) throw new Error()
     expect((await define()(paid.clone())).status).toBe(402)
+  })
+
+  test('a copy with its hex in another case runs the handler once', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    const header = paid.headers.get(x402_Types.paymentSignatureHeader)!
+    const payload = JSON.parse(Buffer.from(header, 'base64').toString())
+    payload.payload.signature = `0x${payload.payload.signature.slice(2).toUpperCase()}`
+    const copy = request(url, Buffer.from(JSON.stringify(payload)).toString('base64'))
+    expect((await route(copy)).status).toBe(402)
+    // Refused before it was checked, so the handler never ran for it.
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('settles a Credential the client already paid before the handler', async () => {
+    const settled: string[] = []
+    const pushed = Method.toServer(
+      Method.from({
+        name: 'pushed',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ hash: z.string(), type: z.literal('hash') }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async validate() {
+          return {}
+        },
+        async broadcast({ credential }: { credential: { payload: { hash: string } } }) {
+          settled.push(credential.payload.hash)
+          return {
+            method: 'pushed',
+            reference: credential.payload.hash,
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+        async verify() {
+          throw new Error('unused')
+        },
+      } as never,
+    )
+    const mppx = Mppx.create({ methods: [pushed], secretKey })
+    const route = mppx.pushed.charge({ amount: '1', settle: 'after-handler' })
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = Challenge.fromResponse(challenged.challenge)
+    const result = await route(
+      new Request(url, {
+        headers: {
+          Authorization: Credential.serialize({
+            challenge,
+            payload: { hash: '0xab', type: 'hash' },
+          }),
+        },
+      }),
+    )
+    expect(result.status).toBe(200)
+    // Already paid, so it settles now rather than after the handler.
+    expect(settled).toEqual(['0xab'])
   })
 
   test('a failed handler frees the Credential for a retry', async () => {

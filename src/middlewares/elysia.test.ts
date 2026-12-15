@@ -73,6 +73,30 @@ describe('payment', () => {
     },
   )
 
+  test("refuses a streamed response with settle: 'after-handler'", async () => {
+    const wrap = vi.fn(async (response?: unknown) => {
+      if (!response)
+        throw Object.assign(new Error('withReceipt() requires a response argument'), {
+          name: 'MissingReceiptResponseError',
+        })
+      return response as Response
+    })
+    vi.spyOn(MppxCore, 'settlesAfterHandler').mockReturnValue(true)
+    const intent = () => async () => ({ status: 200 as const, withReceipt: wrap })
+    const app = new Elysia().guard(payment(intent as any, {} as any), (app) =>
+      app.get('/', () =>
+        (async function* () {
+          yield 'original'
+        })(),
+      ),
+    )
+    const response = await app.handle(new Request('http://localhost/'))
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain("can't settle a streamed Elysia response")
+    // Released with a failing status, so nothing settles.
+    expect((wrap.mock.calls.at(-1)![0] as Response).status).toBe(500)
+  })
+
   test.each(['guard', 'onBeforeHandle'] as const)(
     'rejects streaming with legacy %s registration',
     async (registration) => {

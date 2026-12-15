@@ -123,6 +123,16 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     const { result, supportsStreamingReceipts } = entry
 
     if (isAsyncIterableResponse(responseValue)) {
+      // A streamed response's status isn't known yet, so it can't decide whether to settle.
+      if (Mppx_core.settlesAfterHandler(result)) {
+        // Settles nothing and frees the Credential.
+        await result.withReceipt(new Response(null, { status: 500 }))
+        pending.delete(request)
+        return new Response(
+          "settle: 'after-handler' can't settle a streamed Elysia response. Return a Response or a value.",
+          { status: 500 },
+        )
+      }
       if (supportsStreamingReceipts) {
         const response = await result.withReceipt(responseValue)
         pending.delete(request)
