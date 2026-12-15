@@ -21,6 +21,7 @@ import {
 import { Abis, Actions, Addresses } from 'viem/tempo'
 import { tempo as tempo_chain } from 'viem/tempo/chains'
 
+import * as ChargeFallback from '../../client/internal/ChargeFallback.js'
 import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as SpendHooks from '../../client/internal/SpendHooks.js'
@@ -594,15 +595,17 @@ export function charge(parameters: charge.Parameters = {}) {
       assertSponsorable()
       // Preparation estimates gas, which simulates the calls as the signing key. A spending-limit
       // or balance revert there would also revert on chain, at the fee payer's cost, so stop here.
-      const prepared = await Simulation.run({ account }, () =>
-        prepareTransactionRequest(client, {
-          account,
-          calls,
-          ...(feeToken ? { feeToken } : {}),
-          nonceKey: 'expiring',
-          validBefore,
-        } as never),
-      )
+      const prepared = await prepareTransactionRequest(client, {
+        account,
+        calls,
+        ...(feeToken ? { feeToken } : {}),
+        nonceKey: 'expiring',
+        validBefore,
+      } as never).catch((error: unknown) => {
+        const failure = Simulation.toClientError(error, { account })
+        if (!failure) throw error
+        throw ChargeFallback.unfunded(failure, challenge, Object.values(defaults.tokens))
+      })
       // Estimate before enabling fee-payer mode so Tempo includes sender
       // signature and access-key verification costs in the gas budget.
       prepared.gas = (prepared.gas ?? 0n) + 5_000n
