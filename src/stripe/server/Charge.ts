@@ -2,8 +2,10 @@ import type * as Challenge from '../../Challenge.js'
 import type * as Credential from '../../Credential.js'
 import {
   CredentialReplayedError,
+  InternalPaymentError,
   InvalidChallengeError,
   PaymentActionRequiredError,
+  StripeChargeError,
   VerificationFailedError,
 } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
@@ -239,7 +241,15 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       if (pi.status === 'requires_action') {
         throw new PaymentActionRequiredError({ reason: 'Stripe PaymentIntent requires action' })
       }
-      if (pi.status !== 'succeeded') throw new Error(`Stripe PaymentIntent status: ${pi.status}`)
+      if (pi.status !== 'succeeded')
+        throw failure(
+          new StripeChargeError({
+            code: notChargedStatuses.has(pi.status)
+              ? 'stripe.payment_failed'
+              : 'stripe.outcome_unknown',
+            stripe: { paymentIntent: pi.id, status: pi.status },
+          }),
+        )
 
       return {
         method: 'stripe',
@@ -406,19 +416,19 @@ async function createWithClient(parameters: {
     const replayed = result.lastResponse?.headers?.['idempotent-replayed'] === 'true'
     return { id: result.id, status: result.status, replayed }
   } catch (error) {
+    const fields = sdkErrorFields(error)
     // The first request may still complete. A different Challenge would use a different key.
     if (
-      error &&
-      typeof error === 'object' &&
-      (('statusCode' in error && error.statusCode === 409) ||
-        ('code' in error && error.code === 'idempotency_key_in_use') ||
-        ('type' in error && error.type === 'StripeIdempotencyError'))
+      fields.statusCode === 409 ||
+      fields.code === 'idempotency_key_in_use' ||
+      fields.type === 'idempotency_error' ||
+      (error &&
+        typeof error === 'object' &&
+        'type' in error &&
+        error.type === 'StripeIdempotencyError')
     )
       throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new VerificationFailedError({
-      reason: `Stripe PaymentIntent failed: ${detail}`,
-    })
+    throw failure(chargeError(fields, error))
   }
 }
 
@@ -470,6 +480,9 @@ async function createWithSecretKey(parameters: {
     method: 'POST',
     headers,
     body,
+  }).catch((error: unknown) => {
+    // No response: Stripe may have created and confirmed the PaymentIntent.
+    throw failure(chargeError({}, error))
   })
 
   if (!response.ok) {
@@ -487,25 +500,128 @@ async function createWithSecretKey(parameters: {
     const body = await response.text().catch(() => '')
     const error = (() => {
       try {
-        const parsed = JSON.parse(body) as {
-          error?: { code?: string; type?: string; message?: string }
-        }
-        return parsed?.error
+        return (JSON.parse(body) as { error?: StripeApiError })?.error
       } catch {
         return undefined
       }
     })()
     if (error?.type === 'idempotency_error' || error?.code === 'idempotency_key_in_use')
       throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
-    const detail = error?.message ?? body
-    throw new VerificationFailedError({
-      reason: `Stripe PaymentIntent failed: ${detail}`,
-    })
+    const requestId = response.headers.get('request-id')
+    // Without a readable error, nothing shows the request was refused.
+    if (!error || typeof error !== 'object')
+      throw failure(
+        new StripeChargeError({
+          code: 'stripe.outcome_unknown',
+          stripe: { statusCode: response.status, ...(requestId && { requestId }) },
+        }),
+      )
+    throw failure(
+      chargeError(
+        {
+          ...apiErrorFields(error),
+          statusCode: response.status,
+          ...(response.headers.get('request-id') && {
+            requestId: response.headers.get('request-id')!,
+          }),
+        },
+        error,
+      ),
+    )
   }
   // https://docs.stripe.com/error-low-level#idempotency
   const replayed = response.headers.get('idempotent-replayed') === 'true'
   const result = (await response.json()) as { id: string; status: string }
   return { ...result, replayed }
+}
+
+/**
+ * PaymentIntent statuses that hold no charge. Any other status that isn't `succeeded`
+ * (`processing`, `requires_capture`, or one this code doesn't know) may still charge.
+ */
+const notChargedStatuses = new Set(['canceled', 'requires_confirmation', 'requires_payment_method'])
+
+/** Stripe API error object, as in a REST error body. */
+type StripeApiError = {
+  code?: unknown
+  decline_code?: unknown
+  param?: unknown
+  payment_intent?: { id?: unknown; status?: unknown } | null
+  type?: unknown
+}
+
+const string = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
+
+/** Stripe's fields from a REST error body's `error` object. */
+function apiErrorFields(error: StripeApiError | undefined): StripeChargeError.Stripe {
+  if (!error || typeof error !== 'object') return {}
+  const fields: StripeChargeError.Stripe = {
+    type: string(error.type),
+    code: string(error.code),
+    declineCode: string(error.decline_code),
+    param: string(error.param),
+    paymentIntent: string(error.payment_intent?.id),
+    status: string(error.payment_intent?.status),
+  }
+  return Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
+  ) as StripeChargeError.Stripe
+}
+
+/**
+ * Stripe's fields from an error the Stripe SDK threw. A `StripeConnectionError` or any error
+ * without an HTTP status got no answer from Stripe, so it carries no `statusCode`.
+ */
+function sdkErrorFields(error: unknown): StripeChargeError.Stripe {
+  if (!error || typeof error !== 'object') return {}
+  const value = error as Record<string, unknown>
+  // The SDK copies the body's fields onto the error and keeps the body as `raw`; either can lack one.
+  const raw = {
+    ...value,
+    ...(value.raw && typeof value.raw === 'object' ? value.raw : {}),
+  } as StripeApiError
+  const statusCode = typeof value.statusCode === 'number' ? value.statusCode : undefined
+  return {
+    ...apiErrorFields({ ...raw, type: value.rawType ?? raw.type }),
+    ...(statusCode !== undefined && { statusCode }),
+    ...(string(value.requestId) && { requestId: string(value.requestId) }),
+  }
+}
+
+/**
+ * Classifies a failed PaymentIntent request. Only a 4xx is a definitive refusal, and only when any
+ * PaymentIntent it carries holds no charge; without an HTTP status, with any other status (a 5xx,
+ * or a value an SDK error should not carry), or with a PaymentIntent that may still charge (such
+ * as `processing`), the request may have charged (`stripe.outcome_unknown`).
+ *
+ * @see https://docs.stripe.com/error-low-level
+ */
+function chargeError(stripe: StripeChargeError.Stripe, cause: unknown): StripeChargeError {
+  const { code, param, status, statusCode, type } = stripe
+  const refused =
+    statusCode !== undefined &&
+    statusCode >= 400 &&
+    statusCode < 500 &&
+    type !== 'api_error' &&
+    (status === undefined || notChargedStatuses.has(status))
+  const reason: StripeChargeError.Code = (() => {
+    if (!refused) return 'stripe.outcome_unknown'
+    if (code === 'amount_too_small') return 'stripe.amount_too_small'
+    if (type === 'card_error') return 'stripe.card_declined'
+    if (param?.includes('shared_payment_granted_token')) return 'stripe.token_rejected'
+    return 'stripe.request_rejected'
+  })()
+  return new StripeChargeError({ cause, code: reason, stripe })
+}
+
+/**
+ * The error a verification throws for a Stripe charge failure: the `StripeChargeError` itself when
+ * Stripe did not charge, so the client gets a 402 and may pay another way, or an
+ * `InternalPaymentError` caused by it when Stripe may have charged, so the client does not pay
+ * again.
+ */
+function failure(error: StripeChargeError) {
+  return error.outcome === 'unknown' ? new InternalPaymentError({ cause: error }) : error
 }
 
 function validateConnectSettlement(parameters: {

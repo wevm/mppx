@@ -164,8 +164,11 @@ describe.skipIf(!stripeSecretKey)('stripe', () => {
           headers: { Authorization: Credential.serialize(credential) },
         })
         expect(response.status).toBe(402)
-        const body = (await response.json()) as { detail: string }
-        expect(body.detail).toContain('Stripe PaymentIntent failed')
+        const body = (await response.json()) as { code: string; detail: string }
+        expect(body.code).toBe('stripe.token_rejected')
+        expect(body.detail).toBe(
+          'Payment verification failed: Stripe rejected the shared payment token.',
+        )
       }
     })
 
