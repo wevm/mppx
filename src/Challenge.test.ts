@@ -996,6 +996,12 @@ describe('deserialize', () => {
     'Payment id=a, realm=api, method=tempo, intent=charge, request="e30="',
     'Payment id=a, realm="a\x1bb", method=tempo, intent=charge, request=e30',
     'Payment id=a, realm="a\\\x7fb", method=tempo, intent=charge, request=e30',
+    'Payment id\u00a0=a, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=\u00a0a, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a,\u2028realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a\u000b, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a,\u000crealm=api, method=tempo, intent=charge, request=e30',
+    'Payment\u00a0id=a, realm=api, method=tempo, intent=charge, request=e30',
   ])('rejects malformed Payment syntax (%s)', (value) => {
     expect(() => Challenge.deserialize(value)).toThrow()
   })
