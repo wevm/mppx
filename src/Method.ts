@@ -214,6 +214,12 @@ export type Server<
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice.
+     *
+     * @internal
+     */
     preflight?: PreflightFn<method> | undefined
     /**
      * Runs the `request` hook again, with a `null` Credential, to build the
@@ -225,15 +231,28 @@ export type Server<
      */
     rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice.
+     *
+     * @internal
+     */
     respond?: RespondFn<method> | undefined
     broadcast?: BroadcastFn<method> | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice.
+     *
+     * @internal
+     */
     stableBinding?: StableBindingFn<method> | undefined
     transport?: transportOverride | undefined
     validate?: ValidateFn<method> | undefined
     /**
      * @deprecated Use `validate` for the non-mutating pre-check and `broadcast`
      * for settlement. `verify` combines both operations and may consume payment
-     * state, so it cannot support a safe pre-check endpoint.
+     * state, so it cannot support a safe pre-check endpoint. It will be removed
+     * in a later release.
      */
     verify: VerifyFn<method>
   }
@@ -348,10 +367,15 @@ export type AuthorizeResult = {
 }
 
 /**
- * Optional HTTP preflight hook for method-specific management requests.
+ * HTTP preflight hook for method-specific management requests.
  *
  * Called before the normal challenge/verification path. Returning a response
  * fully handles the request.
+ *
+ * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+ * own methods: it may change or be removed in any release without notice.
+ *
+ * @internal
  */
 export type PreflightFn<method extends Method> = (parameters: {
   capturedRequest?: CapturedRequest | undefined
@@ -371,6 +395,11 @@ export type PreflightFn<method extends Method> = (parameters: {
  *
  * Methods can override this to opt into additional request fields beyond the
  * default amount/currency/recipient binding used by generic methods.
+ *
+ * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+ * own methods: it may change or be removed in any release without notice.
+ *
+ * @internal
  */
 export type StableBindingFn<method extends Method> = (
   request: z.output<method['schema']['request']>,
@@ -381,7 +410,8 @@ export type StableBindingFn<method extends Method> = (
  *
  * @deprecated Implement `validate` and `broadcast` instead. `validate` must
  * be non-mutating; `broadcast` performs the terminal payment operation. This
- * hook remains only for existing methods that cannot yet split those phases.
+ * hook remains only for existing methods that cannot yet split those phases,
+ * and will be removed in a later release.
  */
 export type VerifyFn<method extends Method> = (
   parameters: VerifyContext<method>,
@@ -499,9 +529,12 @@ function prepareCredential(
 }
 
 /**
- * Optional respond function for a server-side method.
+ * Respond function for a server-side method.
  *
- * Called after `verify` succeeds. If it returns a `Response`, the library
+ * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+ * own methods: it may change or be removed in any release without notice.
+ *
+ * Called after payment verification succeeds. If it returns a `Response`, the library
  * treats the request as fully handled (e.g. channel open/close) and
  * `withReceipt()` will short-circuit — returning the management response
  * with the receipt header attached without invoking any user-supplied
@@ -512,6 +545,8 @@ function prepareCredential(
  * authorization, billing, or routing decisions. The raw `input` should only
  * be used for transport-specific response shaping (for example, HTTP content
  * negotiation).
+ *
+ * @internal
  */
 export type RespondFn<method extends Method> = (
   parameters: RespondContext<method>,
@@ -572,7 +607,11 @@ export declare namespace toClient {
 }
 
 /**
- * Extends a method with server-side verification logic.
+ * Extends a method with server-side validation and settlement logic.
+ *
+ * `validate` checks a Credential without consuming payment state; `broadcast`
+ * completes the payment and returns its Receipt. The combined `verify` hook is
+ * deprecated and will be removed in a later release.
  *
  * @example
  * ```ts
@@ -580,9 +619,13 @@ export declare namespace toClient {
  * import { Methods } from 'mppx/tempo'
  *
  * const tempoCharge = Method.toServer(Methods.charge, {
- *   async verify({ credential }) {
- *     // verification logic
- *     return { status: 'success', ... }
+ *   async validate({ credential, request }) {
+ *     // non-mutating checks
+ *     return { challenge: credential.challenge, credential, details: {}, intent: 'charge', method: 'tempo', request }
+ *   },
+ *   async broadcast({ credential }) {
+ *     // settle the payment
+ *     return { method: 'tempo', reference: '0x...', status: 'success', timestamp: new Date().toISOString() }
  *   },
  * })
  * ```
@@ -667,6 +710,12 @@ export declare namespace toServer {
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice.
+     *
+     * @internal
+     */
     preflight?: PreflightFn<method> | undefined
     /**
      * Runs the `request` hook again, with a `null` Credential, to build the
@@ -678,7 +727,19 @@ export declare namespace toServer {
      */
     rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice.
+     *
+     * @internal
+     */
     respond?: RespondFn<method> | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice.
+     *
+     * @internal
+     */
     stableBinding?: StableBindingFn<method> | undefined
     transport?: transportOverride | Transport.AnyTransport | undefined
   } & (
@@ -693,7 +754,7 @@ export declare namespace toServer {
           /**
            * @deprecated Use `validate` and `broadcast` for new methods. This
            * combined hook may mutate payment state and cannot power a safe
-           * validation-only endpoint.
+           * validation-only endpoint. It will be removed in a later release.
            */
           verify: VerifyFn<method>
         }
