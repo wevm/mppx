@@ -121,6 +121,11 @@ export function charge<const parameters extends charge.Parameters>(
   // credential settled before its challenge expired, so it can't honor the grace safely.
   if (relay && credentialGraceMs > 0)
     throw new Error('`credentialGraceMs` is not supported with `relay`.')
+  // A relay broadcasts credentials itself, so the local broadcast that runs these never does.
+  if (relay && (parameters.prepareBroadcast || parameters.simulateBeforeBroadcast === false))
+    throw new Error(
+      '`prepareBroadcast` and `simulateBeforeBroadcast: false` are not supported with `relay`.',
+    )
   /**
    * Grace for a credential presented after its challenge expired: only a `hash` or `zone`
    * credential gets one, and only for a challenge issued with the grace on. A challenge issued
@@ -1588,6 +1593,7 @@ export declare namespace charge {
      * Receives a `transaction` credential's exact final bytes before broadcast, for example to
      * persist a broadcast fence. It runs beside the final pre-broadcast simulation and must not
      * broadcast; the broadcast waits for it, and a rejection stops the payment before broadcast.
+     * Not supported with `relay`, which broadcasts credentials itself.
      */
     prepareBroadcast?: ((serializedTransaction: `0x${string}`) => Promise<void>) | undefined
     /**
@@ -1595,7 +1601,8 @@ export declare namespace charge {
      * payers whose sender state the caller has already proven. Sponsored transactions are always
      * simulated, since the fee payer pays gas for a revert. Applies only with
      * `waitForConfirmation`: the confirmed receipt gates settlement, and a reverted receipt throws
-     * a `VerificationFailedError` whose `details.revertedTransaction` is the final hash.
+     * a `VerificationFailedError` whose `details.revertedTransaction` is the final hash. Not
+     * supported with `relay`.
      * @default true
      */
     simulateBeforeBroadcast?: boolean | undefined
