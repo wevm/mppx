@@ -415,9 +415,22 @@ describe('Mppx type tests', () => {
       expectTypeOf(context.error).toMatchTypeOf<Error>()
       expectTypeOf(context.credential).toMatchTypeOf<unknown>()
     })
+    mppx.on('settlement.success', (context) => {
+      expectTypeOf(context.delta).toEqualTypeOf<bigint>()
+      expectTypeOf(context.method.name).toEqualTypeOf<'alpha'>()
+      expectTypeOf(context.trigger).toEqualTypeOf<'settle' | 'close' | 'scheduled'>()
+    })
+    mppx.on('settlement.failed', (context) => {
+      expectTypeOf(context.error).toEqualTypeOf<unknown>()
+      expectTypeOf(context.trigger).toEqualTypeOf<'close' | 'scheduled'>()
+    })
     mppx.on('*', (event) => {
       expectTypeOf(event.name).toMatchTypeOf<
-        'challenge.created' | 'payment.failed' | 'payment.success'
+        | 'challenge.created'
+        | 'payment.failed'
+        | 'payment.success'
+        | 'settlement.failed'
+        | 'settlement.success'
       >()
       if (event.name === 'payment.failed') expectTypeOf(event.payload.error).toMatchTypeOf<Error>()
       if (event.name === 'challenge.created')
