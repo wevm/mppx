@@ -92,8 +92,15 @@ type SptServer = ServerOf<'stripe', 'charge'>
 type EvmServer = ServerOf<'evm', 'charge'>
 
 type BaseConfig = {
-  x402: NonNullable<Parameters<typeof evmCharge>[0]['x402']>
+  /**
+   * x402 options. In test mode the facilitator defaults to x402.org's public testnet facilitator
+   * (`https://x402.org/facilitator`). Live mode needs one, such as Coinbase CDP's.
+   */
+  x402?: NonNullable<Parameters<typeof evmCharge>[0]['x402']> | undefined
 } & Partial<Omit<Parameters<typeof evmCharge>[0], 'currency' | 'recipient' | 'x402'>>
+
+/** x402.org's public facilitator, which settles on testnets such as Base Sepolia. */
+const testnetFacilitator = 'https://x402.org/facilitator'
 
 type CustomRailNetwork = Exclude<stripe.Network, 'tempo' | 'base'>
 
@@ -404,6 +411,15 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     params: { recipient: string; metadata?: Record<string, string> } & BaseConfig,
   ): Method.AnyServer {
     const { recipient, x402, metadata: callMetadata, ...rest } = params
+    // A custom `settle` replaces the facilitator, so only default one without it. Headers are
+    // meant for a specific facilitator, so never send them to the public one.
+    const facilitator =
+      x402?.facilitator ??
+      (livemode || rest.settle || x402?.headers ? undefined : testnetFacilitator)
+    if (!facilitator && !rest.settle)
+      throw new Error(
+        "stripe base.charge() needs `x402.facilitator` in live mode or with `x402.headers`, such as Coinbase CDP's from `createFacilitatorConfig()` in `@coinbase/x402`. Test mode defaults to x402.org's testnet facilitator.",
+      )
     const handler = callMetadata
       ? createPaymentSuccessHandler(
           client,
@@ -417,7 +433,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       evmCharge({
         currency: livemode ? EvmAssets.base.USDC : EvmAssets.baseSepolia.USDC,
         recipient: recipient as `0x${string}`,
-        x402,
+        x402: facilitator === x402?.facilitator ? x402 : { ...x402, facilitator },
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
         ...rest,

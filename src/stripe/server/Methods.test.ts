@@ -47,6 +47,52 @@ function findMethod(methods: readonly AnyServer[], name: string, intent: string)
 
 const mockResolver = async () => '0xabc'
 
+describe('stripe base.charge() facilitator', () => {
+  const recipient = '0x0000000000000000000000000000000000000001' as stripe.DepositAddress<'base'>
+  const create = (livemode: boolean) =>
+    createStripe({ client: createMockStripeClient(), networkId: 'test-profile', livemode })
+
+  test('defaults to the testnet facilitator in test mode', () => {
+    expect(create(false).base.charge({ recipient })).toBeDefined()
+    const methods = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+      depositAddresses: { base: recipient },
+    })
+      .defaultMethods({ exclude: ['tempo', 'spt'] })
+      .additional({ base: {} })
+    expect(findMethod(methods, 'evm', 'charge')).toBeDefined()
+  })
+
+  test('requires a facilitator in live mode', () => {
+    expect(() => create(true).base.charge({ recipient })).toThrow(
+      /needs `x402\.facilitator` in live mode/,
+    )
+    expect(
+      create(true).base.charge({
+        recipient,
+        x402: { facilitator: 'https://facilitator.example' },
+      }),
+    ).toBeDefined()
+  })
+
+  test('does not default the facilitator when headers are set', () => {
+    expect(() =>
+      create(false).base.charge({ recipient, x402: { headers: { Authorization: 'key' } } }),
+    ).toThrow(/needs `x402\.facilitator`/)
+  })
+
+  test('a custom settle needs no facilitator', () => {
+    expect(
+      create(true).base.charge({
+        recipient,
+        settle: async () => ({ reference: '0x' }) as never,
+      }),
+    ).toBeDefined()
+  })
+})
+
 describe('stripe.create() defaultMethods', () => {
   test('rejects a store without atomic updates', () => {
     const parameters = {
