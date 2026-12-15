@@ -4415,22 +4415,22 @@ function mergeX402PaymentRequiredHeaders(values: readonly string[]): readonly st
       ),
   )
   const incompatible = rest.filter((value) => !compatible(value))
-  // One header carries one `extensions.mppx`, so it cannot advertise offers that bind the request
-  // body together with offers that do not.
-  if (
-    incompatible.some(
-      (value) => (bodyDigestOf(value) === undefined) !== (bodyDigestOf(first) === undefined),
-    )
+  // One header carries one `extensions.mppx`, so offers that bind the request body cannot share it
+  // with offers that do not. Keep the first offer and say why instead of failing the 402.
+  const mixedDigest = incompatible.some(
+    (value) => (bodyDigestOf(value) === undefined) !== (bodyDigestOf(first) === undefined),
   )
-    throw new TypeError(
-      'x402 offers advertised together in a composed route must use the same `digest` setting.',
-    )
   const extensions = incompatible.length === 0 ? mergeExtensions([first, ...rest]) : undefined
   if (!extensions)
     return [
       x402_Header.encodePaymentRequired({
         ...first,
-        error: [first.error, 'Cannot merge x402 payment requirements with different resources.']
+        error: [
+          first.error,
+          mixedDigest
+            ? 'Cannot merge x402 payment requirements with different digest settings.'
+            : 'Cannot merge x402 payment requirements with different resources.',
+        ]
           .filter((value): value is string => value !== undefined && value.length > 0)
           .join('; '),
       }),
