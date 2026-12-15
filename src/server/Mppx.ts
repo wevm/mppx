@@ -1268,10 +1268,8 @@ export function createCredentialClaims(maxClaims = maxAfterHandlerClaims) {
         if (until > now) return 'replayed'
         claims.delete(id)
       }
-      if (pending.size >= maxClaims) {
-        sweep(now)
-        if (pending.size >= maxClaims) return 'full'
-      }
+      // Expired claims leave at the next sweep, so refusing stays O(1).
+      if (pending.size >= maxClaims) return 'full'
       const until = expires ? Date.parse(expires) : Number.NaN
       pending.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)
       return true
