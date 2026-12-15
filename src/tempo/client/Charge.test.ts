@@ -2638,6 +2638,37 @@ describe('challenge selection policy', () => {
     else expect((await prepared).challenge.id).toBe(`offer-${selected}`)
   })
 
+  test('names each rejected offer and why when none is payable', async () => {
+    const mppx = Mppx.create({
+      methods: [charge({ account, currencies: [currency], decimals: 6, maxAmount: '1' })],
+      polyfill: false,
+    })
+    const challenges = [
+      { ...createChallenge({ amount: '0.5', currency: defaults.tokens.ousd }), id: 'offer-0' },
+      { ...createChallenge({ amount: '2' }), id: 'offer-1' },
+    ]
+    await expect(
+      mppx.preparePayment(
+        new Response(null, {
+          headers: { 'WWW-Authenticate': challenges.map(Challenge.serialize).join(', ') },
+          status: 402,
+        }),
+      ),
+    ).rejects.toThrow(
+      `No method found for challenges: tempo.charge, tempo.charge. Available: tempo.charge. Rejected: tempo.charge: currency ${defaults.tokens.ousd} (OUSD) is not one of the client's currencies: ${currency}; tempo.charge: Tempo charge amount exceeds maxAmount`,
+    )
+  })
+
+  test('names a rejected currency with a token from viem/tokens', () => {
+    const method = charge({
+      account,
+      currencies: [defineToken({ addresses: { 4217: currency }, decimals: 6, symbol: 'TEST' })],
+    })
+    expect(
+      method.rejectionReason!({ challenge: createChallenge({ currency: otherCurrency }) }),
+    ).toBe(`currency ${otherCurrency} is not one of the client's currencies: TEST`)
+  })
+
   describe('an offer with an oversized amount', () => {
     const amount = '9'.repeat(100_000)
 

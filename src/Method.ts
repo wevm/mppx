@@ -63,6 +63,7 @@ export type Client<
 > = method & {
   canHandleChallenge?: CanHandleChallengeFn | undefined
   context?: context
+  rejectionReason?: RejectionReasonFn | undefined
   createCredential: CreateCredentialFn<
     method,
     context extends z.ZodMiniType ? z.output<context> : Record<never, never>
@@ -337,6 +338,16 @@ export type CanHandleChallengeFn = (parameters: {
   context?: unknown
 }) => boolean
 
+/**
+ * Returns why a client method can't sign a challenge, such as a currency outside the client's
+ * `currencies`, or `undefined` when it gives no reason. The client lists the reasons in the
+ * error it throws when it can pay none of the offered challenges.
+ */
+export type RejectionReasonFn = (parameters: {
+  challenge: Challenge.Challenge
+  context?: unknown
+}) => string | undefined
+
 /** Request transform function for a single method. */
 export type RequestFn<method extends Method> = (
   options: RequestContext<method>,
@@ -590,11 +601,12 @@ export function toClient<
   const method extends Method,
   const context extends z.ZodMiniType | undefined = undefined,
 >(method: method, options: toClient.Options<method, context>): Client<method, context> {
-  const { canHandleChallenge, context, createCredential } = options
+  const { canHandleChallenge, context, createCredential, rejectionReason } = options
   return {
     ...method,
     canHandleChallenge,
     context,
+    rejectionReason,
     // Refuse a legacy `\uXXXX`-escaped challenge before the method signs or broadcasts anything.
     async createCredential(this: unknown, parameters: Parameters<typeof createCredential>[0]) {
       Challenge.assertNotLegacyUnicodeEscaped(parameters.challenge)
@@ -611,6 +623,7 @@ export declare namespace toClient {
       method,
       context extends z.ZodMiniType ? z.output<context> : Record<never, never>
     >
+    rejectionReason?: RejectionReasonFn | undefined
   }
 }
 
