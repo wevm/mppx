@@ -5,7 +5,7 @@ import type { Account, LocalAccount } from 'viem'
 import { decodeFunctionData, encodeFunctionData, maxUint256, toFunctionSelector, toHex } from 'viem'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 
-import { PaymentSimulationError } from '../../Errors.js'
+import { MppxError, PaymentSimulationError } from '../../Errors.js'
 import * as PaymentStage from '../../internal/PaymentStage.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
 import { escrowAbi } from '../session/precompile/escrow.abi.js'
@@ -1134,8 +1134,23 @@ export function prepareSponsoredTransaction(parameters: {
   }
 }
 
-export class FeePayerValidationError extends Error {
+/**
+ * A fee payer refused to co-sign a fee-sponsored transaction: the transaction failed one of its
+ * checks (fee token, gas, calls, expiry), or a hosted fee payer did not sponsor it.
+ *
+ * Read `reason` and `details`, never the message: `reason` is fixed text naming the failed
+ * check, such as `fee-sponsored transaction feeToken is not allowed`, and `details` holds the
+ * transaction fields it checked, such as `feeToken` or `gas`. This is not a `PaymentError`:
+ * HTTP handlers answer with a generic 500 `InternalPaymentError`, whose `cause` is this error.
+ */
+export class FeePayerValidationError extends MppxError {
   override readonly name = 'FeePayerValidationError'
+  readonly code = 'tempo.fee_payer_rejected'
+
+  /** Fixed text naming the check the transaction failed. */
+  readonly reason: string
+  /** Transaction fields the failed check read, such as `feeToken` or `gas`. */
+  readonly details: Readonly<Record<string, string>>
 
   constructor(reason: string, details: Record<string, string>) {
     super(
@@ -1144,5 +1159,7 @@ export class FeePayerValidationError extends Error {
         ...Object.entries(details).map(([k, v]) => `  - ${k}: ${v}`),
       ].join('\n'),
     )
+    this.reason = reason
+    this.details = details
   }
 }
