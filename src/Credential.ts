@@ -2,6 +2,7 @@ import { Base64 } from 'ox'
 
 import * as Challenge from './Challenge.js'
 import * as Constants from './Constants.js'
+import { warnOnce } from './internal/warnOnce.js'
 import * as PaymentRequest from './PaymentRequest.js'
 
 // Allow the echoed challenge and payment payload to expand during JSON/base64 encoding.
@@ -48,11 +49,13 @@ export class InvalidCredentialEncodingError extends Error {
 
 /**
  * Deserializes a Payment credential header value to a credential.
+ * Requires spaces after the scheme, unpadded base64url and a lowercase ASCII method.
+ * Use `fromRequest` to read requests from legacy clients.
  * Rejects values longer than 64 KiB before decoding.
  * Accepts the spec-compliant base64url `opaque` string shape and the legacy
  * object-shaped `opaque` form emitted by older mppx versions.
  *
- * @param header - The Authorization header value.
+ * @param value - The Authorization header value.
  * @returns The deserialized credential.
  *
  * @example
@@ -63,10 +66,21 @@ export class InvalidCredentialEncodingError extends Error {
  * ```
  */
 export function deserialize<payload = unknown>(value: string): Credential<payload> {
+  return parse<payload>(value, false)
+}
+
+/** @internal Accept legacy client encodings on servers during the migration. */
+export function deserializeForServer<payload = unknown>(value: string): Credential<payload> {
+  return parse<payload>(value, true)
+}
+
+function parse<payload>(value: string, allowLegacy: boolean): Credential<payload> {
   if (value.length > maxAuthorizationLength) throw new InvalidCredentialEncodingError()
   const prefixMatch = value.match(new RegExp(`^${Constants.Schemes.payment}\\s+(.+)$`, 'i'))
   if (!prefixMatch?.[1]) throw new MissingPaymentSchemeError()
   try {
+    const legacy = !/^Payment +[A-Za-z0-9_-]+$/i.test(value)
+    if (legacy && !allowLegacy) throw new InvalidCredentialEncodingError()
     const json = Base64.toString(prefixMatch[1])
     const parsed = JSON.parse(json) as {
       challenge: Omit<Challenge.Challenge, 'meta' | 'opaque' | 'request'> & {
@@ -89,6 +103,12 @@ export function deserialize<payload = unknown>(value: string): Credential<payloa
       ...(opaque !== undefined && { opaque }),
       request: PaymentRequest.deserialize(request),
     })
+    if (!allowLegacy) Challenge.assertMethod(challenge.method)
+    else if (legacy || !/^[a-z]+$/.test(challenge.method))
+      warnOnce(
+        'legacy-payment-credential',
+        'Received a nonstandard Payment Credential. Use spaces, unpadded base64url and a lowercase method name.',
+      )
     return {
       challenge,
       payload: parsed.payload,
@@ -184,7 +204,7 @@ export function fromRequest<payload = unknown>(
   if (!header) throw new MissingAuthorizationHeaderError(options.header)
   const payment = extractPaymentScheme(header)
   if (!payment) throw new MissingPaymentSchemeError()
-  return deserialize<payload>(payment)
+  return deserializeForServer<payload>(payment)
 }
 
 export declare namespace fromRequest {

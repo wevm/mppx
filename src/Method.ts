@@ -508,7 +508,7 @@ function prepareCredential(
   method: AnyServer
   request: Record<string, unknown>
 } {
-  const credential = typeof input === 'string' ? Credential.deserialize(input) : input
+  const credential = typeof input === 'string' ? Credential.deserializeForServer(input) : input
   const candidates = methods.filter(
     (method) =>
       method.name === credential.challenge.method && method.intent === credential.challenge.intent,

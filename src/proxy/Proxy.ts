@@ -203,7 +203,7 @@ export function create(config: create.Config): Proxy {
 
     let selected: Credential.Credential | undefined
     try {
-      selected = paymentCredential ? Credential.deserialize(paymentCredential) : undefined
+      selected = paymentCredential ? Credential.deserializeForServer(paymentCredential) : undefined
     } catch {}
     const manualGeneration = requiresManualGeneration(handler, selected?.challenge)
     const payload = selected?.payload
@@ -720,7 +720,7 @@ function getPaymentBinding(request: Request): PaymentBinding | null {
     const payment = Credential.extractPaymentScheme(value)
     if (!payment) continue
     try {
-      const credential = Credential.deserialize(payment)
+      const credential = Credential.deserializeForServer(payment)
       return {
         intent: credential.challenge.intent,
         method: credential.challenge.method,

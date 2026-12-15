@@ -804,7 +804,7 @@ export function create<
     parameters: { emitFailures?: boolean | undefined; requireValidate?: boolean | undefined } = {},
   ) {
     const credential = hydrateCredentialMeta(
-      typeof input === 'string' ? Credential.deserialize(input) : input,
+      typeof input === 'string' ? Credential.deserializeForServer(input) : input,
     )
 
     const emitFailures = parameters.emitFailures === true
@@ -3851,7 +3851,7 @@ function composeHandlers(
       // Parse the credential to find method+intent for dispatch.
       let credential: Credential.Credential | undefined
       try {
-        credential = hydrateCredentialMeta(Credential.deserialize(paymentHeader))
+        credential = hydrateCredentialMeta(Credential.deserializeForServer(paymentHeader))
       } catch {}
 
       if (credential) {
