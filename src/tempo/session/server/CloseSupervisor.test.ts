@@ -14,7 +14,12 @@ import { settle as settleQueue } from '../../../cloudflare/Channels.js'
 import { VerificationFailedError } from '../../../Errors.js'
 import * as Store from '../../../Store.js'
 import * as defaults from '../../internal/defaults.js'
-import { defaultFeeTokens, settlementFeeTokens } from '../../internal/fee-token.js'
+import {
+  accessKeyFeeTokens,
+  defaultFeeTokens,
+  paysWithAccessKey,
+  settlementFeeTokens,
+} from '../../internal/fee-token.js'
 import * as Chain from '../precompile/Chain.js'
 import { escrowAbi } from '../precompile/escrow.abi.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
@@ -185,6 +190,23 @@ describe('settlementFeeTokens', () => {
     expect(settlementFeeTokens({ chainId: 4217, token: mach })).toEqual(defaultFeeTokens(4217))
     expect(settlementFeeTokens({ chainId: 42431, token: mach })).toEqual(defaultFeeTokens(42431))
     expect(defaultFeeTokens(4217)).not.toContainEqual(mach)
+  })
+
+  test('pays a machine-token channel paid by an access key in the fee tokens its limits cover', () => {
+    expect(settlementFeeTokens({ accessKey: true, chainId: 4217, token: mach })).toEqual(
+      accessKeyFeeTokens(4217),
+    )
+    expect(accessKeyFeeTokens(4217)).not.toContainEqual(defaults.tokens.ousd)
+    expect(settlementFeeTokens({ accessKey: true, chainId: 4217, token })).toEqual([token])
+  })
+
+  test('paysWithAccessKey reads the account that pays the fee', () => {
+    const key = { accessKeyAddress: '0x0000000000000000000000000000000000000009', address: token }
+    expect(paysWithAccessKey(key, undefined)).toBe(true)
+    expect(paysWithAccessKey(account, key)).toBe(true)
+    expect(paysWithAccessKey(key, account)).toBe(false)
+    expect(paysWithAccessKey(key, true)).toBe(false)
+    expect(paysWithAccessKey(undefined, undefined)).toBe(false)
   })
 
   test('treats the machine-token address as an ordinary token on a chain without MACH', () => {

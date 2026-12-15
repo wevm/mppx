@@ -2,7 +2,7 @@ import { getAbiItem, type Hex } from 'viem'
 import { getBlock, getLogs } from 'viem/actions'
 
 import { VerificationFailedError } from '../../../Errors.js'
-import { settlementFeeTokens } from '../../internal/fee-token.js'
+import { paysWithAccessKey, settlementFeeTokens } from '../../internal/fee-token.js'
 import * as Chain from '../precompile/Chain.js'
 import { escrowAbi } from '../precompile/escrow.abi.js'
 import * as ChannelStore from './ChannelStore.js'
@@ -490,7 +490,11 @@ async function closeAtSpend(
             ...validity,
             candidateFeeTokens:
               parameters.candidateFeeTokens ??
-              settlementFeeTokens({ chainId: channel.chainId, token: channel.token }),
+              settlementFeeTokens({
+                accessKey: paysWithAccessKey(account, parameters.feePayer),
+                chainId: channel.chainId,
+                token: channel.token,
+              }),
             ...(parameters.feePayer ? { feePayer: parameters.feePayer } : {}),
             ...(parameters.feePayerPolicy ? { feePayerPolicy: parameters.feePayerPolicy } : {}),
             ...(parameters.feeToken ? { feeToken: parameters.feeToken } : {}),

@@ -32,7 +32,7 @@ import type { MaybePromise } from '../../../internal/types.js'
 import type * as Method from '../../../Method.js'
 import * as Store from '../../../Store.js'
 import type * as FeePayer from '../../internal/fee-payer.js'
-import { settlementFeeTokens } from '../../internal/fee-token.js'
+import { paysWithAccessKey, settlementFeeTokens } from '../../internal/fee-token.js'
 import { isSessionContentRequest } from '../../server/internal/request-body.js'
 import * as Chain from '../precompile/Chain.js'
 import { readSettledReceiptFields } from '../precompile/Chain.js'
@@ -718,7 +718,11 @@ export async function settle(
                 ...(options?.feeToken ? { feeToken: options.feeToken } : {}),
                 candidateFeeTokens:
                   options?.candidateFeeTokens ??
-                  settlementFeeTokens({ chainId: channel.chainId, token: channel.token }),
+                  settlementFeeTokens({
+                    accessKey: paysWithAccessKey(account, options?.feePayer),
+                    chainId: channel.chainId,
+                    token: channel.token,
+                  }),
                 validBefore,
               }
             : { validBefore },
