@@ -26,7 +26,9 @@ function withFundingUrl(message: string, fundingUrl: string | undefined) {
  */
 export abstract class MppxError extends Error {
   /** Stable, machine-readable error code. */
-  abstract readonly code: string
+  // An abstract accessor, not a field: transforms that emit uninitialized fields as assignments
+  // would otherwise set `code` to `undefined` on every instance.
+  abstract get code(): string
 }
 
 /** Prefix of the problem type URIs of the core payment problems. */
