@@ -41,7 +41,7 @@ function codeFromType(type: string) {
   const slug = type.startsWith(problemTypePrefix)
     ? type.slice(problemTypePrefix.length)
     : type.slice(type.lastIndexOf('/') + 1)
-  return slug.replaceAll('/', '.').replaceAll('-', '_')
+  return slug.replace(/\//g, '.').replace(/-/g, '_')
 }
 
 /**
