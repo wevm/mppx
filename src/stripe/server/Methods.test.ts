@@ -77,6 +77,12 @@ describe('stripe base.charge() facilitator', () => {
     ).toBeDefined()
   })
 
+  test('does not default the facilitator when headers are set', () => {
+    expect(() =>
+      create(false).base.charge({ recipient, x402: { headers: { Authorization: 'key' } } }),
+    ).toThrow(/needs `x402\.facilitator`/)
+  })
+
   test('a custom settle needs no facilitator', () => {
     expect(
       create(true).base.charge({

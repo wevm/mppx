@@ -411,12 +411,14 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     params: { recipient: string; metadata?: Record<string, string> } & BaseConfig,
   ): Method.AnyServer {
     const { recipient, x402, metadata: callMetadata, ...rest } = params
-    // A custom `settle` replaces the facilitator, so only default one without it.
+    // A custom `settle` replaces the facilitator, so only default one without it. Headers are
+    // meant for a specific facilitator, so never send them to the public one.
     const facilitator =
-      x402?.facilitator ?? (livemode || rest.settle ? undefined : testnetFacilitator)
+      x402?.facilitator ??
+      (livemode || rest.settle || x402?.headers ? undefined : testnetFacilitator)
     if (!facilitator && !rest.settle)
       throw new Error(
-        "stripe base.charge() needs `x402.facilitator` in live mode, such as Coinbase CDP's from `createFacilitatorConfig()` in `@coinbase/x402`. Test mode defaults to x402.org's testnet facilitator.",
+        "stripe base.charge() needs `x402.facilitator` in live mode or with `x402.headers`, such as Coinbase CDP's from `createFacilitatorConfig()` in `@coinbase/x402`. Test mode defaults to x402.org's testnet facilitator.",
       )
     const handler = callMetadata
       ? createPaymentSuccessHandler(
@@ -431,7 +433,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       evmCharge({
         currency: livemode ? EvmAssets.base.USDC : EvmAssets.baseSepolia.USDC,
         recipient: recipient as `0x${string}`,
-        x402: { ...x402, ...(facilitator && { facilitator }) },
+        x402: facilitator === x402?.facilitator ? x402 : { ...x402, facilitator },
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
         ...rest,
