@@ -418,7 +418,7 @@ export function fromRequest(request: Request): fromRequest.Context {
   const payment = Credential.extractPaymentScheme(header)
   if (!payment) throw new Error('Missing Payment credential in Authorization header.')
 
-  const credential = Credential.deserializeForServer(payment)
+  const credential = Credential.deserializeReceived(payment)
   const payload = requireSessionCredentialContext(credential.payload)
   return {
     challengeId: credential.challenge.id,

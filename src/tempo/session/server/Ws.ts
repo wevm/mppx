@@ -236,7 +236,7 @@ export async function serve(options: serve.Options): Promise<void> {
 
   const processAuthorization = async (authorization: string) => {
     if (runtime.closed) return
-    const credential = Credential.deserializeForServer(authorization)
+    const credential = Credential.deserializeReceived(authorization)
     const payload = requireSessionCredentialContext(credential.payload)
     if (payload.action === 'close') runtime.closeRequested = true
 

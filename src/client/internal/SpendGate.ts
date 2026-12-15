@@ -761,7 +761,7 @@ export function replacedChallenge(
 function mppOffers(credential: string, offered: readonly Challenge.Challenge[]) {
   let echoed: Challenge.Challenge
   try {
-    echoed = Credential.deserialize(credential).challenge
+    echoed = Credential.deserializeReceived(credential).challenge
   } catch {
     return undefined
   }

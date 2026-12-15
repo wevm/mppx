@@ -235,7 +235,7 @@ export function mcp(): Protocol {
     },
     setCredential(request, credential) {
       const message = JSON.parse(request.body as string) as Mcp.Request
-      const parsed = Credential.deserialize(credential)
+      const parsed = Credential.deserializeReceived(credential)
       return {
         ...request,
         body: JSON.stringify({

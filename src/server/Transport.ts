@@ -175,7 +175,7 @@ export function http(options: http.Options = {}): Http {
       if (!header) return null
       const payment = Credential.extractPaymentScheme(header)
       if (!payment) return null
-      return Credential.deserializeForServer(payment)
+      return Credential.deserializeReceived(payment)
     },
 
     async respondChallenge(options) {

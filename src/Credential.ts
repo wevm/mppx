@@ -69,8 +69,8 @@ export function deserialize<payload = unknown>(value: string): Credential<payloa
   return parse<payload>(value, false)
 }
 
-/** @internal Accept legacy client encodings on servers during the migration. */
-export function deserializeForServer<payload = unknown>(value: string): Credential<payload> {
+/** @internal Read legacy encodings without losing details of an already submitted payment. */
+export function deserializeReceived<payload = unknown>(value: string): Credential<payload> {
   return parse<payload>(value, true)
 }
 
@@ -204,7 +204,7 @@ export function fromRequest<payload = unknown>(
   if (!header) throw new MissingAuthorizationHeaderError(options.header)
   const payment = extractPaymentScheme(header)
   if (!payment) throw new MissingPaymentSchemeError()
-  return deserializeForServer<payload>(payment)
+  return deserializeReceived<payload>(payment)
 }
 
 export declare namespace fromRequest {

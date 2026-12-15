@@ -812,7 +812,7 @@ function pushedHashFromPayload(payload: unknown): Hex.Hex | undefined {
 }
 
 function pushedHash(credential: string): Hex.Hex | undefined {
-  const { payload } = Credential.deserialize<{ hash?: Hex.Hex; type?: string }>(credential)
+  const { payload } = Credential.deserializeReceived<{ hash?: Hex.Hex; type?: string }>(credential)
   return pushedHashFromPayload(payload)
 }
 
@@ -826,7 +826,7 @@ function pushedHash(credential: string): Hex.Hex | undefined {
  */
 function transactionHash(credential: string): Hex.Hex | undefined {
   const parsed = Methods.charge.schema.credential.payload.safeParse(
-    Credential.deserialize(credential).payload,
+    Credential.deserializeReceived(credential).payload,
   )
   if (!parsed.success) return undefined
   const payload = parsed.data
@@ -859,7 +859,9 @@ function recordSettledZoneFee(settledFees: Map<string, bigint>, key: string, fee
 
 function isUnverifiedZoneCredential(credential: string): boolean {
   try {
-    const payload = Credential.deserialize(credential).payload as { type?: unknown } | undefined
+    const payload = Credential.deserializeReceived(credential).payload as
+      | { type?: unknown }
+      | undefined
     return payload?.type === 'zone'
   } catch {
     return false
@@ -948,7 +950,7 @@ const placeholderHash = `0x${'00'.repeat(32)}` as const
  */
 function assertCredentialFits(credential: Parameters<typeof Credential.serialize>[0]) {
   try {
-    Credential.deserialize(Credential.serialize(credential))
+    Credential.deserializeReceived(Credential.serialize(credential))
   } catch (error) {
     if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
     throw new Error(
@@ -1696,7 +1698,7 @@ type ChargeRequest = z.output<typeof Methods.charge.schema.request>
 /** Parses a serialized Tempo charge credential payload, or returns `undefined` if unrecognized. */
 function parseChargePayload(credential: string) {
   try {
-    const parsed = Credential.deserialize(credential)
+    const parsed = Credential.deserializeReceived(credential)
     const payload = Methods.charge.schema.credential.payload.safeParse(parsed.payload)
     return payload.success ? payload.data : undefined
   } catch {

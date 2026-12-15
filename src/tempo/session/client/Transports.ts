@@ -1521,7 +1521,7 @@ export function createActiveSocketSession(
   return {
     challenge,
     channelId:
-      PaymentCredential.deserialize<SessionCredentialPayload>(credential).payload.channelId,
+      PaymentCredential.deserializeReceived<SessionCredentialPayload>(credential).payload.channelId,
     closeReadyReceipt: null,
     deliveredChunks: 0n,
     expectedCloseAmount: null,

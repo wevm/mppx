@@ -619,7 +619,7 @@ export function session(parameters: session.Parameters = {}) {
       if (!isTip1034SessionChallenge(challenge)) return response
       if (!isEventStream(response)) {
         const credentialContext = requireSessionCredentialContext(
-          Credential.deserialize(credential).payload,
+          Credential.deserializeReceived(credential).payload,
         )
         if (
           credentialContext.action === 'open' &&

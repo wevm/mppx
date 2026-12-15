@@ -406,7 +406,7 @@ function resendableChallenge(
     const payment = Credential.extractPaymentScheme(value)
     if (!payment) continue
     try {
-      if (Credential.deserialize(payment).challenge.id === challenge.id) return challenge
+      if (Credential.deserializeReceived(payment).challenge.id === challenge.id) return challenge
     } catch {}
   }
   return undefined
@@ -566,7 +566,7 @@ function credentialChallenge(headers: Headers): Challenge.Challenge | undefined 
     const payment = Credential.extractPaymentScheme(value)
     if (!payment) continue
     try {
-      return Credential.deserialize(payment).challenge
+      return Credential.deserializeReceived(payment).challenge
     } catch {}
   }
   return undefined
