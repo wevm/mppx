@@ -199,6 +199,13 @@ export function mergeSessionCredentialContext(
 
 function resolveSessionManagerConfig(parameters: sessionManager.Parameters): SessionManagerConfig {
   const decimals = parameters.decimals ?? 6
+  // The manager parses `maxDeposit` and `topUpAmount` with `decimals`, and the session method
+  // with each token's own decimals, so they must agree for every token currency.
+  for (const currency of parameters.currencies ?? [])
+    if (typeof currency !== 'string' && currency.decimals !== decimals)
+      throw new Error(
+        `sessionManager currencies must use \`decimals\` (${decimals}); a token has ${currency.decimals}. Set \`decimals\` to match.`,
+      )
   const WebSocket =
     parameters.webSocket ??
     (globalThis as typeof globalThis & { WebSocket?: WebSocketConstructor }).WebSocket
@@ -1276,7 +1283,8 @@ export namespace sessionManager {
        * Allowlist of currencies this client opens sessions in: TIP-20 addresses, compared
        * case-insensitively, or `viem/tokens` tokens. Offers in other currencies are skipped, over
        * HTTP and when opening a WebSocket, so the client opens its channel in the server's first
-       * offer in an allowed currency rather than its first offer. @default every currency
+       * offer in an allowed currency rather than its first offer. Tokens must have `decimals`
+       * decimals, which `maxDeposit` and `topUpAmount` are parsed with. @default every currency
        */
       currencies?: sessionPlugin.Parameters['currencies']
       /** Enables same-route HEAD bootstrap from a server session snapshot before opening a new channel. */

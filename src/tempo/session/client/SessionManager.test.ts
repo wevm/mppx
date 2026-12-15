@@ -2509,6 +2509,16 @@ describe('Session', () => {
       expect(toppedUp).toEqual([allowed])
     })
 
+    test('requires token currencies to share the manager decimals', () => {
+      const token = { address: '0x20c0000000000000000000000000000000000001', decimals: 18 } as never
+      expect(() => sessionManager({ account, client, currencies: [token] })).toThrow(
+        'sessionManager currencies must use `decimals` (6); a token has 18.',
+      )
+      expect(() =>
+        sessionManager({ account, client, currencies: [token], decimals: 18 }),
+      ).not.toThrow()
+    })
+
     test('rejects a WebSocket whose offers are all in currencies the client does not allow', async () => {
       const s = sessionManager({
         account,
