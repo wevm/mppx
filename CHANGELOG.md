@@ -1,5 +1,16 @@
 # mppx
 
+## 0.23.0
+
+### Minor Changes
+
+- 6c1fc8b: Matched slash-terminated routes consistently, checked split transaction transfers, and required an API-specific audience for Tempo ID verification.
+
+### Patch Changes
+
+- 9de20ee: Exported `SponsorshipLimit` from `mppx/tempo` as `Session.Server.SponsorshipLimit`, so a server can call `verifiedPayer` to check a payer's sponsorship quota before it presents a sponsored open or top-up.
+- cfba8a4: Added `settlement.success` and `settlement.failed` server events: `mppx.on('settlement.success', handler)` runs when a session settlement or close transaction is confirmed, and `settlement.failed` when one fails. Deprecated `tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure`; they still work and will be removed in a later release.
+
 ## 0.22.27
 
 ### Patch Changes
