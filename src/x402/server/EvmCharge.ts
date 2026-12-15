@@ -146,19 +146,38 @@ export function resolveOptions(parameters: {
  * Facilitators resolved from each x402 options object. `evm({ currencies })` passes one options
  * object to every currency's offer, so they share one facilitator and its `GET /supported` check.
  */
-const resolvedFacilitators = new WeakMap<Options, x402_Types.Facilitator>()
+const resolvedFacilitators = new WeakMap<
+  Options,
+  {
+    facilitator: Options['facilitator']
+    headers: Options['headers']
+    fetch: Options['fetch']
+    resolved: x402_Types.Facilitator
+  }
+>()
 
 function resolveFacilitator(options: Options): x402_Types.Facilitator {
-  let facilitator = resolvedFacilitators.get(options)
-  if (!facilitator) {
-    facilitator = x402_Facilitator.resolve(
-      options.facilitator!,
-      'EVM authorization x402 requires `facilitator`.',
-      { headers: options.headers, fetch: options.fetch },
-    )
-    resolvedFacilitators.set(options, facilitator)
-  }
-  return facilitator
+  const cached = resolvedFacilitators.get(options)
+  // Reuse only while the options still name the same facilitator, so editing them takes effect.
+  if (
+    cached &&
+    cached.facilitator === options.facilitator &&
+    cached.headers === options.headers &&
+    cached.fetch === options.fetch
+  )
+    return cached.resolved
+  const resolved = x402_Facilitator.resolve(
+    options.facilitator!,
+    'EVM authorization x402 requires `facilitator`.',
+    { headers: options.headers, fetch: options.fetch },
+  )
+  resolvedFacilitators.set(options, {
+    facilitator: options.facilitator,
+    headers: options.headers,
+    fetch: options.fetch,
+    resolved,
+  })
+  return resolved
 }
 
 /** The `GET /supported` check for each facilitator, shared by every offer that uses it. */

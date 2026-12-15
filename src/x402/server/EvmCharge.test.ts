@@ -1362,6 +1362,35 @@ describe('x402 evm charge facilitator network check', () => {
     expect(calls).toBe(1)
   })
 
+  test('uses a facilitator swapped into reused options', async () => {
+    const asked: string[] = []
+    const facilitatorNamed = (name: string) => ({
+      ...createFacilitator().facilitator,
+      async supported() {
+        asked.push(name)
+        return { kinds: [{ network: 'eip155:84532', scheme: 'exact' as const, x402Version: 2 }] }
+      },
+    })
+    const x402: evm.Parameters['x402'] = { facilitator: facilitatorNamed('old') }
+    const build = () =>
+      Mppx.create({
+        methods: [
+          evm({
+            authorization: { name: 'USDC', version: '2' },
+            chainId: 84532,
+            currency: evm.assets.baseSepolia.USDC,
+            recipient,
+            x402,
+          }),
+        ],
+        secretKey,
+      })
+    await build().charge({ amount: '0.25' })(request(url))
+    x402!.facilitator = facilitatorNamed('new')
+    await build().charge({ amount: '0.25' })(request(url))
+    expect(asked).toEqual(['old', 'new'])
+  })
+
   test('counts only x402 v2 exact kinds', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
