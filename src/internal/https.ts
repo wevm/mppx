@@ -13,17 +13,17 @@ export function required(): boolean {
 /**
  * Throws unless a Credential may be sent to `url` in HTTPS-only mode: `http:` and `ws:` URLs are
  * refused unless their host is loopback (`localhost`, `127.0.0.0/8`, `::1`). A relative URL
- * outside a browser has no scheme, so it is refused too.
+ * outside a browser has no scheme, so it is refused too. `subject` names what would be sent.
  */
-export function assertSecureUrl(url: string | URL): void {
+export function assertSecureUrl(url: string | URL, subject = 'a payment credential'): void {
   let parsed: URL
   try {
     parsed = new URL(url, typeof location === 'undefined' ? undefined : location.href)
   } catch {
-    throw new Error(`Refusing to send a payment credential to "${url}": HTTPS is required.`)
+    throw new Error(`Refusing to send ${subject} to "${url}": HTTPS is required.`)
   }
   if ((parsed.protocol === 'http:' || parsed.protocol === 'ws:') && !isLoopback(parsed.hostname))
-    throw new Error(`Refusing to send a payment credential to ${parsed.origin}: HTTPS is required.`)
+    throw new Error(`Refusing to send ${subject} to ${parsed.origin}: HTTPS is required.`)
 }
 
 /**

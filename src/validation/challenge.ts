@@ -201,8 +201,26 @@ export async function validateChallenge(
       ),
     )
 
+  results.push(...validateChallengeFields(challenges, new URL(baseUrl).hostname))
+
+  if (verbose) {
+    for (const ch of challenges) {
+      console.log(
+        pc.dim(`    Challenge (${ch.method}/${ch.intent}): ${JSON.stringify(ch, null, 2)}`),
+      )
+    }
+  }
+
+  return { results, resolvedBody: fetchBody, challenges }
+}
+
+/** Checks decoded offers without another request or a payment attempt. */
+export function validateChallengeFields(
+  challenges: Challenge.Challenge[],
+  serverHost: string,
+): CheckResult[] {
   // Validate common fields across all challenges
-  const serverHost = new URL(baseUrl).hostname
+  const results: CheckResult[] = []
   validateIds(challenges, results)
   validateRealms(challenges, results)
   validateExpiration(challenges, results)
@@ -215,15 +233,7 @@ export async function validateChallenge(
     validateMethodFields(ch, request, results, hasMultipleMethods)
   }
 
-  if (verbose) {
-    for (const ch of challenges) {
-      console.log(
-        pc.dim(`    Challenge (${ch.method}/${ch.intent}): ${JSON.stringify(ch, null, 2)}`),
-      )
-    }
-  }
-
-  return { results, resolvedBody: fetchBody, challenges }
+  return results
 }
 
 function validateIds(challenges: Challenge.Challenge[], results: CheckResult[]): void {
@@ -508,6 +518,9 @@ function validateAmount(
   }
 }
 
+/** A Payment value that decodes to non-JSON, shared by the negative probes. */
+export const malformedCredential = `${Constants.Schemes.payment} dGhpcyBpcyBnYXJiYWdl`
+
 export async function validateErrorHandling(
   baseUrl: string,
   endpoint: EndpointSpec,
@@ -526,7 +539,7 @@ export async function validateErrorHandling(
   const credentialHeader = options?.challenge
     ? Challenge.credentialHeader(options.challenge)
     : Constants.Headers.authorization
-  fetchHeaders[credentialHeader.toLowerCase()] = `${Constants.Schemes.payment} dGhpcyBpcyBnYXJiYWdl`
+  fetchHeaders[credentialHeader.toLowerCase()] = malformedCredential
   let fetchBody: string | undefined
   if (options?.body) {
     fetchBody = options.body

@@ -67,6 +67,33 @@ test('proved requests do not follow redirects; unproved requests are sent unchan
   ])
 })
 
+test('keeps the redirect mode when a prover rebuilds the request', async () => {
+  const client = Identity.Client.from([
+    {
+      scope: '*',
+      prove: (request) =>
+        new Request(request.url, {
+          headers: { ...Object.fromEntries(request.headers), 'X-Proof': 'p' },
+          method: request.method,
+        }),
+    },
+  ])
+  const seen: Request[] = []
+  const fetch = vi.fn(async (request: Request) => {
+    seen.push(request)
+    return new Response('ok')
+  })
+  await client.send(fetch as never, new Request('https://merchant.example/a'))
+  await client.send(
+    fetch as never,
+    new Request('https://merchant.example/b', { redirect: 'manual' }),
+  )
+  expect(seen.map((request) => [request.redirect, request.headers.get('X-Proof')])).toEqual([
+    ['error', 'p'],
+    ['manual', 'p'],
+  ])
+})
+
 test('resends a rejected request once when a prover asks, with a new context', async () => {
   const nonces: string[] = []
   const retry = vi.fn(async (response: Response) => (await response.json()).retry === true)

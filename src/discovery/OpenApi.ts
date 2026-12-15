@@ -38,6 +38,7 @@ export type GenerateProxyConfig = {
   info?: { title?: string; version?: string } | undefined
   routes: Array<{
     method: string
+    parameters?: readonly Record<string, unknown>[]
     path: string
     payment: Record<string, unknown> | null
     requestBody?: Record<string, unknown>
@@ -48,6 +49,7 @@ export type GenerateProxyConfig = {
 
 type ResolvedRoute = {
   method: string
+  parameters?: readonly Record<string, unknown>[]
   path: string
   payment: Record<string, unknown> | null
   requestBody?: Record<string, unknown>
@@ -122,6 +124,7 @@ function createDocument(config: {
 
     if (route.payment) operation['x-payment-info'] = PaymentInfo.parse(route.payment)
     if (route.summary) operation.summary = route.summary
+    if (route.parameters?.length) operation.parameters = route.parameters
     if (route.requestBody) operation.requestBody = route.requestBody
 
     if (!paths[route.path]) paths[route.path] = {}

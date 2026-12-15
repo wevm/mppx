@@ -142,7 +142,7 @@ describeLocalnet('Coinbase x402 client interoperability', () => {
         )
         expect(harness.facilitator.stats).toEqual({
           settleRequests: 1,
-          supportedRequests: 1,
+          supportedRequests: 2,
           verifyRequests: 1,
         })
       } finally {

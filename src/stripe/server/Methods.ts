@@ -1,9 +1,11 @@
+import * as Errors from '../../Errors.js'
 import * as EvmAssets from '../../evm/Assets.js'
 import { charge as evmCharge } from '../../evm/server/Charge.js'
 import type * as Method from '../../Method.js'
 import type * as Store from '../../Store.js'
 import * as tempoDefaults from '../../tempo/internal/defaults.js'
 import { charge as tempoCharge } from '../../tempo/server/Charge.js'
+import { fallbackStore } from '../../tempo/server/internal/fallback-store.js'
 import { session as tempoSession } from '../../tempo/session/server/Session.js'
 import * as z from '../../zod.js'
 import * as PaymentIntent from '../internal/payment-intent.js'
@@ -36,9 +38,15 @@ export declare namespace stripe {
     livemode: boolean
     hostedFeePayer?: boolean | undefined
     /**
-     * Atomic replay store shared by every Stripe-backed Tempo server instance.
+     * Atomic replay store shared by every Stripe-backed Tempo server instance. Only Tempo
+     * charges and sessions use it; SPT and Base charges don't.
+     *
+     * If omitted, the first Tempo method throws in live mode. In test mode it throws in production
+     * (`NODE_ENV=production`) and on multi-instance platforms, and otherwise warns and keeps
+     * replay protection in memory, as `tempo.charge()` does. Pass `Store.memory()` to accept
+     * instance-local state anywhere.
      */
-    store: Store.AtomicStore
+    store?: Store.AtomicStore | undefined
     connect?: ConnectConfig
     depositAddresses?: Partial<Record<Network, string>> | ((network: Network) => Promise<string>)
     metadata?: Record<string, string> | undefined
@@ -100,7 +108,8 @@ interface StripeMachinePayments<P extends stripe.Parameters = stripe.Parameters>
   tempo: {
     charge: (
       params: {
-        recipient: stripe.DepositAddress<'tempo'>
+        /** The account's Tempo deposit address: from `findOrCreateDepositAddress('tempo')`, `mppx stripe address` or an env var. */
+        recipient: stripe.DepositAddress<'tempo'> | string
         metadata?: Record<string, string>
       } & Partial<
         Omit<
@@ -110,16 +119,17 @@ interface StripeMachinePayments<P extends stripe.Parameters = stripe.Parameters>
       >,
     ) => TempoServer
     session: (
-      params: { recipient: stripe.DepositAddress<'tempo'> } & Omit<
-        tempoSession.Parameters,
-        'currency' | 'recipient' | 'store'
-      >,
+      params: {
+        /** The account's Tempo deposit address: from `findOrCreateDepositAddress('tempo')`, `mppx stripe address` or an env var. */
+        recipient: stripe.DepositAddress<'tempo'> | string
+      } & Omit<tempoSession.Parameters, 'currency' | 'recipient' | 'store'>,
     ) => TempoSessionServer
   }
   base: {
     charge: (
       params: {
-        recipient: stripe.DepositAddress<'base'>
+        /** The account's Base deposit address: from `findOrCreateDepositAddress('base')`, `mppx stripe address -n base` or an env var. */
+        recipient: stripe.DepositAddress<'base'> | string
         metadata?: Record<string, string>
       } & BaseConfig,
     ) => EvmServer
@@ -225,8 +235,25 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     throw new Error('stripe.create() requires a Stripe SDK client with rawRequest() (v15+)')
   if (hostedFeePayer && connect)
     throw new Error('Stripe hosted fee payer does not support Connect account routing.')
-  if (typeof store?.update !== 'function')
+  if (store !== undefined && typeof store?.update !== 'function')
     throw new Error('stripe.create() requires a shared atomic `store` for replay protection.')
+  let tempoStore = store
+  /**
+   * The Tempo replay store, resolved on first use so rails that don't need one never ask. Only a
+   * test-mode method on Tempo testnet falls back to memory. Anything that can take real money
+   * (live mode, or a test-mode method pointed at another chain) needs a shared store: a replica
+   * the environment checks can't recognize would otherwise accept a Credential another replica
+   * already accepted.
+   */
+  const replayStore = (chainId: number | undefined) => {
+    if (tempoStore) return tempoStore
+    if (livemode || chainId !== tempoDefaults.chainId.testnet)
+      throw new Error(
+        `stripe.create() needs a shared atomic \`store\` for Tempo charges and sessions ${livemode ? 'in live mode' : `on chain ${chainId ?? 'from the client'}`}, such as \`Store.redis()\` or \`Store.postgres()\`. Pass \`store: Store.memory()\` to accept replay protection scoped to this instance.`,
+      )
+    tempoStore = fallbackStore('stripe.create')
+    return tempoStore
+  }
   const tempoCurrency = (
     livemode ? tempoDefaults.tokens.usdc : tempoDefaults.tokens.pathUsd
   ) as `0x${string}`
@@ -253,7 +280,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   }
 
   function makeTempoCharge(
-    params: { recipient: `0x${string}`; metadata?: Record<string, string> } & Partial<
+    params: { recipient: string; metadata?: Record<string, string> } & Partial<
       Omit<Parameters<typeof tempoCharge>[0], 'currency' | 'recipient' | 'store' | 'storeKeyPrefix'>
     >,
   ): Method.AnyServer {
@@ -281,19 +308,24 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     return withPaymentIntentInput(
       tempoCharge({
         currency: tempoCurrency,
-        recipient,
+        recipient: recipient as `0x${string}`,
         ...(!livemode && { testnet: true }),
         ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
         ...rest,
-        store,
+        store: replayStore(
+          (rest as { chainId?: number }).chainId ??
+            (!livemode && (rest as { testnet?: boolean }).testnet !== false
+              ? tempoDefaults.chainId.testnet
+              : undefined),
+        ),
       }) as Method.AnyServer,
     )
   }
 
   function makeTempoSession(
-    params: { recipient: `0x${string}` } & Omit<
+    params: { recipient: string } & Omit<
       tempoSession.Parameters,
       'currency' | 'recipient' | 'store'
     >,
@@ -306,11 +338,11 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     const { recipient, canOffer, onSessionSettlement, ...rest } = params
     return tempoSession({
       currency: tempoCurrency,
-      recipient,
+      recipient: recipient as `0x${string}`,
       ...(!livemode && { chainId: tempoDefaults.chainId.testnet }),
       ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
       ...rest,
-      store,
+      store: replayStore(rest.chainId ?? (livemode ? undefined : tempoDefaults.chainId.testnet)),
       canOffer: canOffer
         ? async (context) => cryptoCanOffer(context) && (await canOffer(context))
         : cryptoCanOffer,
@@ -326,7 +358,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   }
 
   function makeBaseCharge(
-    params: { recipient: `0x${string}`; metadata?: Record<string, string> } & BaseConfig,
+    params: { recipient: string; metadata?: Record<string, string> } & BaseConfig,
   ): Method.AnyServer {
     const { recipient, x402, metadata: callMetadata, ...rest } = params
     const handler = callMetadata
@@ -335,7 +367,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     return withPaymentIntentInput(
       evmCharge({
         currency: livemode ? EvmAssets.base.USDC : EvmAssets.baseSepolia.USDC,
-        recipient,
+        recipient: recipient as `0x${string}`,
         x402,
         canOffer: cryptoCanOffer,
         onPaymentSuccess: handler,
@@ -351,7 +383,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     tempo: (addresses) => {
       const address = addresses.get('tempo')
       if (!address) return null
-      return makeTempoCharge({ recipient: address as `0x${string}` })
+      return makeTempoCharge({ recipient: address })
     },
     spt: () => makeSptCharge(),
   }
@@ -364,13 +396,13 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       if (!config.base) return null
       const address = addresses.get('base')
       if (!address) return null
-      return makeBaseCharge({ recipient: address as `0x${string}`, ...config.base })
+      return makeBaseCharge({ recipient: address, ...config.base })
     },
     tempo: (addresses, config) => {
       if (!config.tempo?.session) return null
       const address = addresses.get('tempo')
       if (!address) return null
-      return makeTempoSession({ recipient: address as `0x${string}`, ...config.tempo.session })
+      return makeTempoSession({ recipient: address, ...config.tempo.session })
     },
   }
 
@@ -560,6 +592,24 @@ function createPaymentSuccessHandler(
 }
 
 /**
+ * Refuses a crypto charge Stripe can't record. `canOffer` drops such offers from a composed route
+ * before they're built, but a route with one method doesn't run it, so without this check a
+ * sub-cent charge is offered, paid and never recorded. Runs on each request's resolved amount,
+ * so it never sees an offer `canOffer` already dropped. When a `request` hook quotes under
+ * 0.01, a composed route drops only this offer (see `Errors.OfferUnavailableError`). A
+ * zero-amount proof moves no funds and is allowed.
+ */
+function assertRecordableAmount(request: unknown) {
+  const amount = (request as { amount?: unknown } | undefined)?.amount
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
+  const raw = BigInt(amount)
+  if (raw > 0n && raw < 10_000n)
+    throw new Errors.OfferUnavailableError(
+      `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
+    )
+}
+
+/**
  * Extends a rail's server-only input with Stripe PaymentIntent options while
  * keeping its canonical request unchanged. The schema strips the options
  * before challenge serialization, and delegated lifecycle hooks receive the
@@ -597,6 +647,11 @@ function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
     async request(context: Method.RequestContext<Method.AnyServer>) {
       const { paymentIntentOptions, ...request } = context.request
       const resolved = baseRequest ? await baseRequest({ ...context, request }) : request
+      let parsed: unknown
+      try {
+        parsed = baseSchema.parse(resolved)
+      } catch {}
+      assertRecordableAmount(parsed)
       // Keep the server-only value in requestInput for the success hook. The
       // schema transform above still excludes it from the signed challenge.
       return { ...resolved, paymentIntentOptions }

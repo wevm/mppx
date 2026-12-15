@@ -1,5 +1,47 @@
 # mppx
 
+## 0.22.20
+
+### Patch Changes
+
+- 5e0556d: Added `prepareBroadcast` and `simulateBeforeBroadcast` options to the Tempo `charge` server method, to receive a transaction's exact final bytes before broadcast and to skip pre-broadcast simulations of payer-funded transactions when the confirmed receipt gates settlement (sponsored transactions always simulate). A reverted receipt now throws a `VerificationFailedError` with `details.revertedTransaction`.
+- 3d74482: Added a `validBefore` session context option that bounds when an automatic channel open may land, and an `onChannelOpening` hook on `tempo.session()` that receives a signed open before it is sent.
+
+## 0.22.19
+
+### Patch Changes
+
+- 40927e1: Added `stage` to the server's `payment.failed` event context: the verification step that raised the failure (such as `simulateTempoTransaction` or `sendRawTransaction` for Tempo charges), so an internal failure no longer needs stack matching to locate.
+- 291acea: Added `hidden`, `parameters` and `offers` to proxy endpoint objects, to leave a route out of `/openapi.json`, emit its OpenAPI parameters, and advertise discovery offers (such as amount-less offers) for a handler whose price depends on the request.
+- 3577fc8: Changed an invalid route `amount`, such as `"$0.01"`, to throw one readable error when the route is defined, naming the method, the field and the value (and saying to drop a leading `$`), instead of a raw Zod issue array.
+- 2e99f6a: Fixed Stripe's crypto rails offering and taking a charge under 0.01 on a route with one method, where `canOffer` doesn't run, then skipping the PaymentIntent. Such a route now fails the request with `Errors.OfferUnavailableError` instead of offering the charge. Zero-amount proofs are still offered. A composed route still drops only the sub-cent Stripe offer, including when a `request` hook quotes under 0.01, and serves the others.
+- 8622b90: Changed `stripe.create()` to need a `store` only for Tempo charges and sessions. SPT and Base rails work without one. Without a `store`, only a test-mode Tempo method on Tempo testnet falls back to memory (warning, and still throwing in production and on multi-instance platforms, as `tempo.charge()` does); live mode or any other chain throws.
+- ceb99bc: Changed `evm.charge` with an x402 facilitator to check the facilitator's `GET /supported` before offering x402 on a network. If the facilitator doesn't list `exact` x402 v2 payments on it, such as a Base mainnet charge on a testnet facilitator, the route withholds its x402 offer, keeps its other offers and logs why. Routes with a custom `settle` or SIWX, facilitator clients without `supported()`, and a `GET /supported` that fails, times out after 5 seconds or is unreadable aren't blocked. Each answer is remembered for a minute and shared by every offer on the same facilitator, such as each currency of `evm({ currencies })`.
+
+## 0.22.18
+
+### Patch Changes
+
+- 257a9f9: Added structured request diagnostics, optional OpenAPI lookup, interactive example retries and JavaScript templates to `mppx inspect`. Grouped matching Tempo offers, formatted known USDC prices and distinguished realm compatibility warnings from signing failures.
+- 2cf3dd7: Added `spendRequestId` and `create` options to `Link.Client.spt` to pay with an existing Link spend request or pass extra create fields. The callback now retries reading a Shared Payment Token that Link hasn't attached to an approved request yet.
+- 2675eab: Fixed x402 payments forwarding a facilitator's free-text `invalidMessage` or `errorMessage`, such as a raw contract revert with its call arguments, to the client in the 402. The 402 now names the facilitator's reason code, such as `insufficient_funds`, or a generic reason.
+- 91e0c55: Changed `stripe.create()`'s `base.charge()`, `tempo.charge()` and `tempo.session()` to accept the deposit address as a plain string, such as an env var, without a cast to `stripe.DepositAddress`. A Base-only server can now pass `[machinePayments.base.charge({ recipient, x402 })]` as its methods.
+
+## 0.22.17
+
+### Patch Changes
+
+- 34b21c3: Added prices, payment methods and retry instructions to HTTP 402 problem hints, including the offers selected for a composed route.
+- 201291b: Changed `prepareRequest` with `requireHttps` to refuse a plain `http:` URL, or a redirect to one, before sending it, so the unpaid request's headers and body never go out in the clear.
+- 1ab2628: Updated `structured-headers` from 2.1.0 to 2.1.1.
+
+## 0.22.16
+
+### Patch Changes
+
+- 3a85c0d: Updated the x402 adapter and example dependencies to 2.33.0 and aligned Hono on 4.13.23.
+- 609834e: Added `mppx inspect <url>` to decode offers without paying, test invalid Credentials with `--failures`, and trace one Moderato charge with `--pay-testnet` and optional `--replay`.
+
 ## 0.22.15
 
 ### Patch Changes
