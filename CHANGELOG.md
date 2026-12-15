@@ -1,5 +1,16 @@
 # mppx
 
+## 0.22.19
+
+### Patch Changes
+
+- 40927e1: Added `stage` to the server's `payment.failed` event context: the verification step that raised the failure (such as `simulateTempoTransaction` or `sendRawTransaction` for Tempo charges), so an internal failure no longer needs stack matching to locate.
+- 291acea: Added `hidden`, `parameters` and `offers` to proxy endpoint objects, to leave a route out of `/openapi.json`, emit its OpenAPI parameters, and advertise discovery offers (such as amount-less offers) for a handler whose price depends on the request.
+- 3577fc8: Changed an invalid route `amount`, such as `"$0.01"`, to throw one readable error when the route is defined, naming the method, the field and the value (and saying to drop a leading `$`), instead of a raw Zod issue array.
+- 2e99f6a: Fixed Stripe's crypto rails offering and taking a charge under 0.01 on a route with one method, where `canOffer` doesn't run, then skipping the PaymentIntent. Such a route now fails the request with `Errors.OfferUnavailableError` instead of offering the charge. Zero-amount proofs are still offered. A composed route still drops only the sub-cent Stripe offer, including when a `request` hook quotes under 0.01, and serves the others.
+- 8622b90: Changed `stripe.create()` to need a `store` only for Tempo charges and sessions. SPT and Base rails work without one. Without a `store`, only a test-mode Tempo method on Tempo testnet falls back to memory (warning, and still throwing in production and on multi-instance platforms, as `tempo.charge()` does); live mode or any other chain throws.
+- ceb99bc: Changed `evm.charge` with an x402 facilitator to check the facilitator's `GET /supported` before offering x402 on a network. If the facilitator doesn't list `exact` x402 v2 payments on it, such as a Base mainnet charge on a testnet facilitator, the route withholds its x402 offer, keeps its other offers and logs why. Routes with a custom `settle` or SIWX, facilitator clients without `supported()`, and a `GET /supported` that fails, times out after 5 seconds or is unreadable aren't blocked. Each answer is remembered for a minute and shared by every offer on the same facilitator, such as each currency of `evm({ currencies })`.
+
 ## 0.22.18
 
 ### Patch Changes
