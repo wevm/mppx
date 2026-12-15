@@ -382,7 +382,7 @@ function getBroadcastPayment(
   credential: string,
 ): { transactionHash: string | undefined } | undefined {
   try {
-    Credential.deserialize(credential)
+    Credential.deserializeReceived(credential)
   } catch {
     return { transactionHash: undefined }
   }

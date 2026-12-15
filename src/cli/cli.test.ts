@@ -1977,7 +1977,7 @@ describe('challenge rounds', () => {
     })
   }
 
-  function writeAlphaConfig() {
+  function writeAlphaConfig(suffix = '') {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mppx-cli-rounds-'))
     const configPath = path.join(configDir, 'mppx.config.mjs')
     const mppxModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/index.ts')).href
@@ -2000,7 +2000,7 @@ const alpha = Method.toClient(Method.from({
 }), {
   async createCredential({ challenge }) {
     signed += 1
-    return Credential.serialize({ challenge, payload: { token: 'alpha-' + challenge.id + '-' + signed } })
+    return Credential.serialize({ challenge, payload: { token: 'alpha-' + challenge.id + '-' + signed } }) + ${JSON.stringify(suffix)}
   },
 })
 
@@ -2046,7 +2046,7 @@ export default defineConfig({ methods: [alpha] })
         header: req.headers['x-round-test'] as string | undefined,
         method: req.method,
       })
-      const credential = authorization ? Credential.deserialize(authorization) : undefined
+      const credential = authorization ? Credential.deserializeReceived(authorization) : undefined
       const answer = respond(credential, requests.length - 1)
       if (answer.paid !== undefined) {
         res.end(answer.paid)
@@ -2286,6 +2286,26 @@ export default defineConfig({ methods: [alpha] })
       ])
       expect(exitCode, output).toBeUndefined()
       expect(output).toContain('paid-empty-header')
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
+  test('continues after a padded non-broadcast Credential', async () => {
+    const config = writeAlphaConfig('=')
+    const first = alphaChallenge({ amount: '0' })
+    const second = alphaChallenge({ amount: '10000' })
+    const { httpServer, requests } = await roundsServer((credential) => {
+      if (!credential) return { challenges: [first] }
+      if (credential.challenge.id === first.id) return { challenges: [second] }
+      return { paid: 'paid-second-round' }
+    })
+    try {
+      const { output, exitCode } = await serve([httpServer.url, '--config', config.configPath])
+      expect(exitCode, output).toBeUndefined()
+      expect(output).toContain('paid-second-round')
+      expect(requests).toHaveLength(3)
     } finally {
       httpServer.close()
       config.cleanup()
