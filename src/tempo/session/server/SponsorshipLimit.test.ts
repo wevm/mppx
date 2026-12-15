@@ -1,3 +1,4 @@
+import { Session } from 'mppx/tempo'
 import { P256, Secp256k1 } from 'ox'
 import { AccountConfig, KeyAuthorization, SignatureEnvelope, TxEnvelopeTempo } from 'ox/tempo'
 import type { Hex } from 'viem'
@@ -85,6 +86,13 @@ function openPayload(transaction: Hex = openTransaction): SessionCredentialPaylo
 }
 
 describe('SponsorshipLimit.verifiedPayer', () => {
+  test('is exported at runtime from the session server entry', () => {
+    expect(Session.Server.SponsorshipLimit.verifiedPayer).toBe(SponsorshipLimit.verifiedPayer)
+    expect(Session.Server.SponsorshipLimit.verifiedPayer(openTransaction)).toBe(
+      payer.address.toLowerCase(),
+    )
+  })
+
   test('keys on the recovered transaction signer', () => {
     expect(SponsorshipLimit.verifiedPayer(openTransaction)).toBe(payer.address.toLowerCase())
   })

@@ -15,6 +15,12 @@ export type {
   CreditResult,
   State as ChannelState,
 } from './ChannelStore.js'
+/**
+ * Limits on fee-payer-sponsored channel opens and top-ups, and `verifiedPayer`, the payer a
+ * serialized Tempo transaction's signatures prove, so a server can check a payer's quota before
+ * it presents a sponsored open or top-up.
+ */
+export * as SponsorshipLimit from './SponsorshipLimit.js'
 /** Limits on fee-payer-sponsored channel opens and top-ups. */
 export type { Parameters as SponsorshipLimitParameters } from './SponsorshipLimit.js'
 /** SSE helpers and types for Tempo session streams. */
