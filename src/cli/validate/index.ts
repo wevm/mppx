@@ -54,7 +54,12 @@ const validate = Cli.create('validate', {
       })
       console.log(JSON.stringify(result, null, 2))
       const noEndpoints = result.endpoints.length === 0 && !c.options.endpoint
-      if (result.summary.failed > 0 || !result.discovery.found || noEndpoints) process.exit(1)
+      if (
+        result.summary.failed > 0 ||
+        (!result.discovery.found && !result.discovery.direct) ||
+        noEndpoints
+      )
+        process.exit(1)
       return
     }
 
@@ -89,7 +94,7 @@ const validate = Cli.create('validate', {
           printSection('Discovery (/openapi.json)')
           printResults(event.results, counts)
           discoveryFound = event.discovery.found
-          if (!discoveryFound && !c.options.endpoint) {
+          if (!discoveryFound && !c.options.endpoint && !event.discovery.direct) {
             console.log('')
             const [headline, ...lines] = missingDiscoverySuggestion.split('\n')
             console.log(pc.yellow(`  ${headline}`))

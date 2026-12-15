@@ -772,6 +772,34 @@ describe('validate: error handling', () => {
 })
 
 describe('validate: --endpoint flag', () => {
+  test('validates a route URL directly without discovery', { timeout: 15_000 }, async () => {
+    const challenge = makeChallenge()
+    const paths: string[] = []
+    const server = await testServer((req, res) => {
+      const url = new URL(req.url!, 'http://localhost')
+      paths.push(`${req.method} ${url.pathname}`)
+      if (url.pathname !== '/paid') {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      res.writeHead(402, { [Constants.Headers.wwwAuthenticate]: Challenge.serialize(challenge) })
+      res.end()
+    })
+    const { output } = await serve(['validate', `${server.url}/paid`, '--outputJson'])
+    const result = JSON.parse(output.slice(output.indexOf('{'), output.lastIndexOf('}') + 1))
+    expect(result.discovery.direct).toBe(true)
+    expect(result.discovery.checks).toContainEqual(
+      expect.objectContaining({ label: 'Document found', severity: 'warn' }),
+    )
+    expect(result.endpoints[0]).toMatchObject({ method: 'GET', path: '/paid' })
+    expect(result.endpoints[0].challenge).toContainEqual(
+      expect.objectContaining({ label: 'Challenge parseable', severity: 'pass' }),
+    )
+    expect(result.suggestions).not.toContain(missingDiscoverySuggestion)
+    expect(paths).toContain('GET /paid')
+  })
+
   test('checks discovery even with --endpoint', { timeout: 15_000 }, async () => {
     const challenge = makeChallenge()
     const server = await testServer((_req, res) => {

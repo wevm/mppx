@@ -113,6 +113,13 @@ function createMppx<const methods extends Mppx.Methods>(methods: methods) {
 }
 
 describe('generate', () => {
+  test('defaults the title when the realm is unset', () => {
+    const doc = generate({ methods: [charge], realm: undefined as never }, { routes: [] }) as {
+      info: { title: string }
+    }
+    expect(doc.info.title).toBe('API')
+  })
+
   test('generates a valid OpenAPI 3.1.0 document for legacy route config', () => {
     const mppx = createMppx([charge])
     const doc = generate(mppx, {
