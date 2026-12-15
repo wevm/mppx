@@ -14,7 +14,7 @@ import { Abis, Addresses, Transaction } from 'viem/tempo'
 
 import { BadRequestError, VerificationFailedError } from '../../../Errors.js'
 import * as FeePayer from '../../internal/fee-payer.js'
-import { resolveFeeToken } from '../../internal/fee-token.js'
+import { defaultFeeBudget, resolveFeeToken } from '../../internal/fee-token.js'
 import * as ChannelOps from '../server/ChannelOps.js'
 import * as ChannelUtils from './Channel.js'
 import type { ChannelDescriptor } from './Channel.js'
@@ -1367,6 +1367,9 @@ async function sendPrecompileTransaction(
         account: feePayer.address,
         candidateTokens: options.candidateFeeTokens,
         client,
+        // A balance that cannot cover a fee loses to a later candidate that can.
+        minBalance: defaultFeeBudget,
+        minBalanceIsEstimate: true,
       }))
     const prepared = await prepareFeePayerCallTransaction(client, {
       account,
@@ -1398,6 +1401,8 @@ async function sendPrecompileTransaction(
           account: account.address,
           candidateTokens: options?.candidateFeeTokens,
           client,
+          minBalance: defaultFeeBudget,
+          minBalanceIsEstimate: true,
         })
       : undefined)
 

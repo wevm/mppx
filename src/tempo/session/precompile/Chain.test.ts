@@ -18,6 +18,7 @@ import { tempo } from 'viem/tempo/chains'
 import { describe, expect, test, vi } from 'vp/test'
 
 import { VerificationFailedError } from '../../../Errors.js'
+import * as FeeToken from '../../internal/fee-token.js'
 import * as ServerChannelOps from '../server/ChannelOps.js'
 import * as Chain from './Chain.js'
 import * as Channel from './Channel.js'
@@ -481,6 +482,54 @@ describe('precompile server transactions', () => {
 
     expect(rpcMethods).toContain('eth_sendTransaction')
     expect(rpcMethods).not.toContain('eth_sendRawTransactionSync')
+  })
+
+  test('pays the fee in a funded candidate rather than one holding only dust', async () => {
+    const dust = '0x20c0000000000000000000000000000000000002' as const
+    const funded = '0x20c0000000000000000000000000000000000000' as const
+    const sent: { feeToken?: string }[] = []
+    const client = createClient({
+      account: feePayer,
+      chain: tempo,
+      transport: custom({
+        async request(args) {
+          if (args.method === 'eth_chainId') return `0x${tempo.id.toString(16)}`
+          if (args.method === 'eth_sendTransaction') {
+            sent.push((args.params as [{ feeToken?: string }])[0])
+            return txHash
+          }
+          if (args.method === 'eth_call') {
+            const { data, to } = (args.params as [{ data: string; to: string }])[0]
+            const word = (value: bigint) => `0x${value.toString(16).padStart(64, '0')}`
+            // `decimals()`: every token has 6.
+            if (data.startsWith('0x313ce567')) return word(6n)
+            // Token balances by contract; the fee manager reports no fee-token preference.
+            const balance =
+              to.toLowerCase() === dust ? 1n : to.toLowerCase() === funded ? 1_000_000n : 0n
+            return word(balance)
+          }
+          throw new Error(`unexpected rpc request: ${args.method}`)
+        },
+      }),
+    })
+    const sender = { address: feePayer.address, type: 'json-rpc' } as const
+
+    await Chain.closeOnChain(
+      client,
+      descriptor,
+      1n,
+      1n,
+      `0x${'11'.repeat(65)}`,
+      tip20ChannelEscrow,
+      {
+        account: sender,
+        candidateFeeTokens: [dust, funded],
+        feePayer,
+      },
+    )
+
+    expect(FeeToken.defaultFeeBudget).toBeGreaterThan(1n)
+    expect(sent.map(({ feeToken }) => feeToken?.toLowerCase())).toEqual([funded])
   })
 })
 

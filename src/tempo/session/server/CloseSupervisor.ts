@@ -142,8 +142,9 @@ export type SuperviseClosesParameters = Pick<
  * Each run reads the escrow state of every channel at one pinned block, in batches. A close request
  * is answered with a payee close capturing `max(spent, settled)`, bounded by the highest voucher and
  * the deposit, which pays the accepted charges and refunds the rest; the close pays fees as
- * configured (`feeToken`, `candidateFeeTokens`), else in the channel token, or for a machine-token
- * (MACH) channel, which cannot pay fees, in the default fee stablecoins. A deposit that already left
+ * configured (`feeToken`, `candidateFeeTokens`). A sponsored close otherwise pays in the channel
+ * token, or for a machine-token (MACH) channel, which cannot pay fees, in the first default fee
+ * stablecoin whose balance covers the fee. A deposit that already left
  * the escrow is finalized from its `ChannelClosed` event, searched in pages of `logBlockRange`
  * blocks. A close request cancelled on-chain reopens the channel.
  */

@@ -472,9 +472,12 @@ export type SettlementTransactionOptions = {
   /** Account used to send the settlement transaction. Defaults to the viem client account. */
   account?: viem_Account | undefined
   /**
-   * Candidate fee tokens for the settlement transaction. Defaults to the channel token, or for a
-   * machine-token (MACH) channel, which cannot pay fees, to the default fee stablecoins (OUSD, the
-   * chain's default currency, then pathUSD).
+   * Candidate fee tokens for a settlement transaction a local `feePayer` sponsors: the first one
+   * whose balance covers the fee is used, after the fee payer's and the chain's fee-token
+   * preference. Defaults to the channel token, or for a machine-token (MACH) channel, which cannot
+   * pay fees, to the default fee stablecoins (OUSD, the chain's default currency, then pathUSD).
+   * Without a fee payer, the sending account pays in its own fee-token preference, else the
+   * chain's default; a hosted fee payer (`feePayer: true`) picks the token itself.
    */
   candidateFeeTokens?: readonly Address[] | undefined
   /** TIP20EscrowChannel precompile address override. */
