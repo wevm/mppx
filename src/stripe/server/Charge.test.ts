@@ -1,4 +1,4 @@
-import { Challenge, Credential, Errors, Receipt } from 'mppx'
+import { Challenge, Credential, Errors, Receipt, Store } from 'mppx'
 import { Mppx as Mppx_client, stripe as stripe_client } from 'mppx/client'
 import { Mppx, stripe } from 'mppx/server'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
@@ -795,7 +795,7 @@ describe('stripe.charge with client', () => {
     ['client', 409, { code: 'idempotency_key_in_use' }],
     ['client', 400, { type: 'StripeIdempotencyError' }],
     ['fetch', 409, { code: 'idempotency_key_in_use' }],
-    ['fetch', 500, {}],
+    ['fetch', 402, {}],
     ['fetch', 400, { type: 'idempotency_error' }],
     ['fetch', 400, { code: 'idempotency_key_in_use' }],
   ] as const)(
@@ -804,10 +804,10 @@ describe('stripe.charge with client', () => {
       const { client, create } = createMockStripeClient()
       const cancel = vi.fn()
       if (mode === 'client') create.mockRejectedValueOnce({ statusCode: status, ...error })
-      else if (status === 409 || status === 500) {
+      else if (status === 409 || status === 402) {
         const response = new Response(new ReadableStream({ cancel }), {
           status,
-          headers: status === 500 ? { 'idempotent-replayed': 'true' } : {},
+          headers: status === 402 ? { 'idempotent-replayed': 'true' } : {},
         })
         vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response)
       } else
@@ -840,7 +840,7 @@ describe('stripe.charge with client', () => {
       if (result.status !== 402) throw new Error()
       expect(await result.challenge.json()).toMatchObject({
         detail: expect.stringContaining(
-          mode === 'fetch' && status === 500 ? 'already been processed' : 'already being processed',
+          mode === 'fetch' && status === 402 ? 'already been processed' : 'already being processed',
         ),
         type: 'https://paymentauth.org/problems/invalid-challenge',
       })
@@ -1181,6 +1181,175 @@ describe('stripe.charge failures', () => {
       })
     },
   )
+})
+
+describe('stripe.charge unknown outcomes', () => {
+  const replayedSuccess = (id = 'pi_retry') => ({
+    id,
+    lastResponse: { headers: { 'idempotent-replayed': 'true' } },
+    status: 'succeeded',
+  })
+  const connectionError = () =>
+    Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' })
+
+  /** A charge route and one Credential for it, which `send` presents (again). */
+  async function setup(parameters: { client?: StripeClient; store?: Store.AtomicStore } = {}) {
+    const route = (client = parameters.client) =>
+      Mppx.create({
+        methods: [
+          stripe.charge({
+            networkId: 'internal',
+            paymentMethodTypes: ['card'],
+            ...(client ? { client } : { secretKey }),
+            ...(parameters.store ? { store: parameters.store } : {}),
+          }),
+        ],
+        realm,
+        secretKey,
+      }).charge({ amount: '1', currency: 'usd', decimals: 2 })
+    const handle = route()
+    const first = await handle(new Request('https://example.com'))
+    if (first.status !== 402) throw new Error()
+    const credential = Credential.from({
+      challenge: Challenge.fromResponse(first.challenge),
+      payload: { spt: 'spt_test_token' },
+    })
+    const send = (to = handle) =>
+      to(
+        new Request('https://example.com', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+    return { credential, route, send }
+  }
+
+  test('answers no response with a 500 and Retry-After, then the same Credential recovers the charge', async () => {
+    const { client, create } = createMockStripeClient()
+    create.mockRejectedValueOnce(connectionError()).mockResolvedValueOnce(replayedSuccess())
+    const { credential, send } = await setup({ client })
+
+    const unknown = await send()
+    expect(unknown.status).toBe(402)
+    if (unknown.status !== 402) throw new Error()
+    expect(unknown.challenge.status).toBe(500)
+    expect(unknown.challenge.headers.get('Retry-After')).toBe('2')
+    expect(await unknown.challenge.json()).toMatchObject({ code: 'internal_payment_error' })
+
+    const recovered = await send()
+    expect(recovered.status).toBe(200)
+    if (recovered.status !== 200) throw new Error()
+    expect(Receipt.fromResponse(recovered.withReceipt(new Response('OK')))).toMatchObject({
+      method: 'stripe',
+      reference: 'pi_retry',
+      status: 'success',
+    })
+    // Both attempts sent the same idempotency key, so Stripe replayed the first request's result.
+    const keys = create.mock.calls.map((call) => (call as unknown[])[1])
+    expect(keys).toEqual([
+      expect.objectContaining({ idempotencyKey: `mpp_${credential.challenge.id}_spt_test_token` }),
+      expect.objectContaining({ idempotencyKey: `mpp_${credential.challenge.id}_spt_test_token` }),
+    ])
+  })
+
+  test('recovers a charge once: a later copy of the Credential is a replay', async () => {
+    const { client, create } = createMockStripeClient()
+    create
+      .mockRejectedValueOnce(connectionError())
+      .mockResolvedValueOnce(replayedSuccess())
+      .mockResolvedValueOnce(replayedSuccess())
+    const { send } = await setup({ client })
+
+    await send()
+    expect((await send()).status).toBe(200)
+    const copy = await send()
+
+    expect(copy.status).toBe(402)
+    if (copy.status !== 402) throw new Error()
+    expect(await copy.challenge.json()).toMatchObject({ code: 'credential_replayed' })
+  })
+
+  test('keeps a PaymentIntent that is still processing unknown until it succeeds', async () => {
+    const { client, create } = createMockStripeClient()
+    create
+      .mockResolvedValueOnce({ id: 'pi_slow', status: 'processing' })
+      .mockResolvedValueOnce({ ...replayedSuccess('pi_slow'), status: 'processing' })
+      .mockResolvedValueOnce(replayedSuccess('pi_slow'))
+    const { send } = await setup({ client })
+
+    for (const _ of [1, 2]) {
+      const pending = await send()
+      if (pending.status !== 402) throw new Error()
+      expect(pending.challenge.status).toBe(500)
+      expect(pending.challenge.headers.get('Retry-After')).toBe('2')
+    }
+    expect((await send()).status).toBe(200)
+  })
+
+  test('recovers through the secretKey fetch path', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(
+        Response.json(
+          { id: 'pi_fetch_retry', status: 'succeeded' },
+          { headers: { 'idempotent-replayed': 'true' } },
+        ),
+      )
+    const { send } = await setup()
+
+    const unknown = await send()
+    if (unknown.status !== 402) throw new Error()
+    expect(unknown.challenge.status).toBe(500)
+    const recovered = await send()
+    expect(recovered.status).toBe(200)
+  })
+
+  test('answers a replayed Stripe 5xx as unknown without Retry-After', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ error: { type: 'api_error' } }, { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, {
+          headers: { 'idempotent-replayed': 'true', 'request-id': 'req_500' },
+          status: 500,
+        }),
+      )
+    const { send } = await setup()
+
+    const first = await send()
+    if (first.status !== 402) throw new Error()
+    expect(first.challenge.headers.get('Retry-After')).toBe('2')
+    const again = await send()
+    if (again.status !== 402) throw new Error()
+    expect(again.challenge.status).toBe(500)
+    expect(again.challenge.headers.get('Retry-After')).toBeNull()
+    expect(await again.challenge.json()).toMatchObject({ code: 'internal_payment_error' })
+  })
+
+  test('recovers on another instance that shares the store', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    expect((await send(route(second.client))).status).toBe(200)
+  })
+
+  test('rejects a replay as before when this server never answered it as unknown', async () => {
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const other = createMockStripeClient()
+    other.create.mockResolvedValueOnce(replayedSuccess())
+    const { route, send } = await setup({ client: first.client })
+
+    await send()
+    // A separate in-memory store never recorded the unknown outcome.
+    const replay = await send(route(other.client))
+    expect(replay.status).toBe(402)
+    if (replay.status !== 402) throw new Error()
+    expect(await replay.challenge.json()).toMatchObject({ code: 'credential_replayed' })
+  })
 })
 
 describe('stripe.charge challenge binding', () => {

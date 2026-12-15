@@ -12,6 +12,7 @@ import * as Expires from '../../Expires.js'
 import type * as Html from '../../internal/html/config.ts'
 import type { ConfiguredDefaults, LooseOmit, MaybePromise, OneOf } from '../../internal/types.js'
 import * as Method from '../../Method.js'
+import * as Store from '../../Store.js'
 import type * as z from '../../zod.js'
 import { stripePreviewVersion } from '../internal/constants.js'
 import * as PaymentIntent from '../internal/payment-intent.js'
@@ -110,6 +111,40 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
   const client = 'client' in parameters ? parameters.client : undefined
   const connect = parameters.connect
   const secretKey = 'secretKey' in parameters ? parameters.secretKey : undefined
+  const store = (parameters.store ?? Store.memory()) as Store.AtomicStore<charge.StoreItemMap>
+
+  /**
+   * Answers a charge that may have succeeded with an `InternalPaymentError` caused by it, and
+   * records the Challenge so the same Credential sent again after `Retry-After` can take Stripe's
+   * replayed result once (see `takePending`). Other errors pass through.
+   */
+  async function unsettled(
+    error: unknown,
+    challenge: { id: string; expires?: string | undefined },
+  ) {
+    if (!(error instanceof StripeChargeError) || error.outcome !== 'unknown') return error
+    const ttlMs = Math.max(
+      (challenge.expires ? Date.parse(challenge.expires) : Number.NaN) - Date.now(),
+      0,
+    )
+    await store
+      .put(
+        pendingKey(challenge.id),
+        { type: 'mppx:stripe:pending' },
+        { ttlMs: Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs + 60_000 : pendingTtlMs },
+      )
+      .catch(() => {})
+    return new InternalPaymentError({ cause: error, retryAfter: retryAfterSeconds })
+  }
+
+  /** Takes the record of an unknown outcome for a Challenge, once. */
+  function takePending(challengeId: string) {
+    return store
+      .update(pendingKey(challengeId), (current) =>
+        current ? { op: 'delete', result: true } : { op: 'noop', result: false },
+      )
+      .catch(() => false)
+  }
 
   type Defaults = charge.DeriveDefaults<parameters>
   return Method.toServer<typeof Methods.charge, Defaults>(Methods.charge, {
@@ -217,39 +252,44 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         },
         ...(receipt_email !== undefined && { receipt_email }),
       }
-      const pi = client
-        ? await createWithClient({
-            client,
-            challenge,
-            paymentIntentOptions: resolvedPaymentIntentOptions,
-            request: resolvedRequest,
-            spt,
-            settlement,
-          })
-        : await createWithSecretKey({
-            secretKey: secretKey!,
-            challenge,
-            paymentIntentOptions: resolvedPaymentIntentOptions,
-            request: resolvedRequest,
-            spt,
-            settlement,
-          })
+      // The same Credential always sends the same idempotency key, so sending it again after an
+      // unknown outcome gets Stripe's stored result for the first request instead of a new charge.
+      const pi = await (
+        client
+          ? createWithClient({
+              client,
+              challenge,
+              paymentIntentOptions: resolvedPaymentIntentOptions,
+              request: resolvedRequest,
+              spt,
+              settlement,
+            })
+          : createWithSecretKey({
+              secretKey: secretKey!,
+              challenge,
+              paymentIntentOptions: resolvedPaymentIntentOptions,
+              request: resolvedRequest,
+              spt,
+              settlement,
+            })
+      ).catch(async (error: unknown) => {
+        throw await unsettled(error, challenge)
+      })
 
-      if (pi.replayed)
-        throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
+      if (pi.replayed) {
+        // Stripe's stored result for a Credential this server answered with an unknown outcome:
+        // a success pays for this request once, and a PaymentIntent still pending stays unknown.
+        // Any other replay is a Credential used again.
+        if (pendingStatuses.has(pi.status) && (await store.get(pendingKey(challenge.id))))
+          throw await unsettled(statusError(pi), challenge)
+        if (pi.status !== 'succeeded' || !(await takePending(challenge.id)))
+          throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
+      }
 
       if (pi.status === 'requires_action') {
         throw new PaymentActionRequiredError({ reason: 'Stripe PaymentIntent requires action' })
       }
-      if (pi.status !== 'succeeded')
-        throw failure(
-          new StripeChargeError({
-            code: pendingStatuses.has(pi.status)
-              ? 'stripe.outcome_unknown'
-              : 'stripe.payment_failed',
-            stripe: { paymentIntent: pi.id, status: pi.status },
-          }),
-        )
+      if (pi.status !== 'succeeded') throw await unsettled(statusError(pi), challenge)
 
       return {
         method: 'stripe',
@@ -283,6 +323,11 @@ function chargeBinding(request: z.output<typeof Methods.charge.schema.request>) 
 export declare namespace charge {
   type Defaults = LooseOmit<Method.RequestDefaults<typeof Methods.charge>, 'recipient'>
 
+  /** Records a Stripe charge keeps in its `store`. */
+  type StoreItemMap = {
+    [key: `mppx:stripe:pending:${string}`]: { type: 'mppx:stripe:pending' }
+  }
+
   type Parameters = {
     /** Render payment page when Accept header is text/html (e.g. in browsers) */
     html?:
@@ -302,6 +347,16 @@ export declare namespace charge {
     metadata?: Record<string, string> | undefined
     /** Optional server-side Stripe Connect settlement policy. Not included in MPP challenges. */
     connect?: ConnectSettlement | ResolveConnectSettlement | undefined
+    /**
+     * Atomic store that records charges answered with an unknown outcome (no response from
+     * Stripe, a Stripe 5xx, or a PaymentIntent still `processing`). Those are answered with a 500
+     * and `Retry-After`, and the same Credential sent again gets Stripe's stored result for the
+     * first request (same idempotency key): a success pays for that request once, instead of being
+     * rejected as a replay. Share one store across instances so a retry can land on any of them.
+     *
+     * @default an in-memory store for this method instance
+     */
+    store?: Store.AtomicStore | undefined
   } & Method.ComposableHooks<typeof Methods.charge> &
     Defaults &
     OneOf<
@@ -425,7 +480,13 @@ async function createWithClient(parameters: {
         ('type' in error && error.type === 'StripeIdempotencyError'))
     )
       throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
-    throw failure(chargeError(sdkErrorFields(error), error))
+    const fields = sdkErrorFields(error)
+    const replayed =
+      (error as { headers?: Record<string, string> } | null)?.headers?.['idempotent-replayed'] ===
+      'true'
+    if (replayed && fields.statusCode !== undefined && fields.statusCode >= 500)
+      throw replayedUnknown(fields, error)
+    throw chargeError(fields, error)
   }
 }
 
@@ -479,10 +540,21 @@ async function createWithSecretKey(parameters: {
     body,
   }).catch((error: unknown) => {
     // No response: Stripe may have created and confirmed the PaymentIntent.
-    throw failure(chargeError({}, error))
+    throw chargeError({}, error)
   })
 
   if (!response.ok) {
+    // Stripe stored a 5xx for this idempotency key: the first request's outcome stays unknown, and
+    // sending it again replays the same 5xx, so it is answered without `Retry-After`.
+    if (response.status >= 500 && response.headers.get('idempotent-replayed') === 'true') {
+      void response.body?.cancel().catch(() => {})
+      throw replayedUnknown({
+        statusCode: response.status,
+        ...(response.headers.get('request-id') && {
+          requestId: response.headers.get('request-id')!,
+        }),
+      })
+    }
     if (response.status === 409 || response.headers.get('idempotent-replayed') === 'true') {
       // Release the connection without waiting for an unused error body.
       void response.body?.cancel().catch(() => {})
@@ -504,17 +576,15 @@ async function createWithSecretKey(parameters: {
     })()
     if (error?.type === 'idempotency_error' || error?.code === 'idempotency_key_in_use')
       throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
-    throw failure(
-      chargeError(
-        {
-          ...apiErrorFields(error),
-          statusCode: response.status,
-          ...(response.headers.get('request-id') && {
-            requestId: response.headers.get('request-id')!,
-          }),
-        },
-        error,
-      ),
+    throw chargeError(
+      {
+        ...apiErrorFields(error),
+        statusCode: response.status,
+        ...(response.headers.get('request-id') && {
+          requestId: response.headers.get('request-id')!,
+        }),
+      },
+      error,
     )
   }
   // https://docs.stripe.com/error-low-level#idempotency
@@ -588,14 +658,34 @@ function chargeError(stripe: StripeChargeError.Stripe, cause: unknown): StripeCh
   return new StripeChargeError({ cause, code: reason, stripe })
 }
 
+/** Seconds a client waits before sending a Credential with an unknown outcome again. */
+const retryAfterSeconds = 2
+
+/** How long an unknown outcome is kept for a Challenge without an expiry: Stripe keeps idempotent results 24 hours. */
+const pendingTtlMs = 24 * 60 * 60 * 1000
+
+/** Store key recording that a Challenge's charge was answered with an unknown outcome. */
+function pendingKey(challengeId: string) {
+  return `mppx:stripe:pending:${challengeId}` as const
+}
+
 /**
- * The error a verification throws for a Stripe charge failure: the `StripeChargeError` itself when
- * Stripe did not charge, so the client gets a 402 and may pay another way, or an
- * `InternalPaymentError` caused by it when Stripe may have charged, so the client does not pay
- * again.
+ * The error for a Stripe 5xx replayed for an idempotency key: the outcome is unknown, and sending
+ * the Credential again replays the same 5xx, so it carries no `Retry-After`. Reconcile with
+ * `stripe.requestId`.
  */
-function failure(error: StripeChargeError) {
-  return error.outcome === 'unknown' ? new InternalPaymentError({ cause: error }) : error
+function replayedUnknown(stripe: StripeChargeError.Stripe, cause?: unknown) {
+  return new InternalPaymentError({
+    cause: new StripeChargeError({ cause, code: 'stripe.outcome_unknown', stripe }),
+  })
+}
+
+/** The error for a PaymentIntent that did not succeed: unknown while it may still charge. */
+function statusError(pi: { id: string; status: string }) {
+  return new StripeChargeError({
+    code: pendingStatuses.has(pi.status) ? 'stripe.outcome_unknown' : 'stripe.payment_failed',
+    stripe: { paymentIntent: pi.id, status: pi.status },
+  })
 }
 
 function validateConnectSettlement(parameters: {
