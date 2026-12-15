@@ -1229,6 +1229,9 @@ function withPrivateCacheControl(value: string | null): string {
 /** Seconds an after-handler authorization must stay valid past admission, to settle it later. */
 const afterHandlerMinValidSeconds = 60n
 
+/** Most pending claims, and most settled claims, kept at once (each key is under 200 bytes). */
+const maxAfterHandlerClaims = 100_000
+
 /**
  * Process-local claims on Credentials answered by `settle: 'after-handler'` routes, so one
  * Credential runs the paid handler once. Shared by every route in the process, since framework
@@ -1237,31 +1240,58 @@ const afterHandlerMinValidSeconds = 60n
  */
 const afterHandlerClaims = createCredentialClaims()
 
-/** Most claims kept at once (each key is under 200 bytes). */
-const maxAfterHandlerClaims = 100_000
-
-function createCredentialClaims() {
-  const claims = new Map<string, number>()
+/**
+ * Pending claims (handler not settled yet) are never evicted: when they are full, new Credentials
+ * are refused until some finish. Settled claims are evicted oldest first, since the token has spent
+ * their nonce and the facilitator's `/verify` refuses a copy anyway. @internal
+ */
+export function createCredentialClaims(maxClaims = maxAfterHandlerClaims) {
+  const pending = new Map<string, number>()
+  const settled = new Map<string, number>()
   // Expired claims are swept at most once a minute, so a claim costs O(1) on average.
   let nextSweep = 0
+  const sweep = (now: number) => {
+    for (const claims of [pending, settled])
+      for (const [key, until] of claims) if (until <= now) claims.delete(key)
+  }
   return {
-    claim(id: string, expires: string | undefined) {
+    /** Returns `'replayed'` for a live claim, `'full'` when too many claims are pending. */
+    claim(id: string, expires: string | undefined): true | 'full' | 'replayed' {
       const now = Date.now()
       if (now >= nextSweep) {
-        for (const [key, until] of claims) if (until <= now) claims.delete(key)
+        sweep(now)
         nextSweep = now + 60_000
       }
-      const existing = claims.get(id)
-      if (existing !== undefined && existing > now) return false
+      for (const claims of [pending, settled]) {
+        const until = claims.get(id)
+        if (until === undefined) continue
+        if (until > now) return 'replayed'
+        claims.delete(id)
+      }
+      if (pending.size >= maxClaims) {
+        sweep(now)
+        if (pending.size >= maxClaims) return 'full'
+      }
       const until = expires ? Date.parse(expires) : Number.NaN
-      // Capped: the oldest claim goes first. It is almost always a settled payment, whose nonce the
-      // token has spent, so the facilitator's `/verify` refuses a copy of it anyway.
-      if (claims.size >= maxAfterHandlerClaims) claims.delete(claims.keys().next().value!)
-      claims.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)
+      pending.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)
       return true
     },
+    /** Marks a claim as settled, which lets it be evicted once settled claims are full. */
+    settle(id: string) {
+      const until = pending.get(id)
+      if (until === undefined) return
+      pending.delete(id)
+      settled.set(id, until)
+      if (settled.size <= maxClaims) return
+      // Evicts the oldest tenth in one pass, so eviction costs O(1) per claim on average.
+      let evict = Math.max(1, Math.floor(maxClaims / 10))
+      for (const key of settled.keys()) {
+        if (evict-- <= 0) break
+        settled.delete(key)
+      }
+    },
     release(id: string) {
-      claims.delete(id)
+      pending.delete(id)
     },
   }
 }
@@ -2229,8 +2259,11 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           { recover: false },
         )
       // A copy gets no Receipt replay either, which would run the handler without settling.
-      if (!afterHandlerClaims.claim(claimKey, credential.challenge.expires))
+      const claimed = afterHandlerClaims.claim(claimKey, credential.challenge.expires)
+      if (claimed === 'replayed')
         return fail(new Errors.CredentialReplayedError(), { recover: false })
+      if (claimed === 'full')
+        return fail(new Errors.InternalPaymentError({ retryAfter: 1 }), { recover: false })
       try {
         await validate!({
           credential: parsedCredential,
@@ -2269,6 +2302,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
             handlerResponse.body?.cancel().catch(() => {})
             return result.challenge as globalThis.Response
           }
+          afterHandlerClaims.settle(claimKey)
           return result.withReceipt(handlerResponse as never) as globalThis.Response
         })
         return settled
