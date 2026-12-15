@@ -465,9 +465,10 @@ async function runDiscovery(baseUrl: string, options: ValidateOptions): Promise<
   }
 
   // No discovery document: validate the URL itself when it names a route, as `--endpoint` would.
-  const pathname = new URL(baseUrl).pathname
+  const { pathname, search } = new URL(baseUrl)
   if (!options.endpoint && !discoveryDoc && pathname !== '/' && pathname !== '') {
-    endpoints.push({ method: 'GET', path: pathname })
+    // Keep the URL's query, which can select the resource or its price; `--query` still overrides it.
+    endpoints.push({ method: 'GET', path: pathname + search })
     const missing = checks.find((check) => check.label === 'Document found')
     if (missing) {
       missing.severity = 'warn'

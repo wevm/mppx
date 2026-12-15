@@ -54,10 +54,19 @@ const validate = Cli.create('validate', {
       })
       console.log(JSON.stringify(result, null, 2))
       const noEndpoints = result.endpoints.length === 0 && !c.options.endpoint
+      // A directly validated route must return a parseable Payment challenge, as in human output.
+      const noChallenge =
+        result.discovery.direct &&
+        !result.endpoints.some((endpoint) =>
+          endpoint.challenge.some(
+            (check) => check.label === 'Challenge parseable' && check.severity === 'pass',
+          ),
+        )
       if (
         result.summary.failed > 0 ||
         (!result.discovery.found && !result.discovery.direct) ||
-        noEndpoints
+        noEndpoints ||
+        noChallenge
       )
         process.exit(1)
       return
