@@ -27,7 +27,7 @@ import { escrowAbi } from '../precompile/escrow.abi.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
 import * as Types from '../precompile/Protocol.js'
 import * as Voucher from '../precompile/Voucher.js'
-import { channelKey, createChannelStore, persistChannel } from './ChannelStore.js'
+import { channelKey, createChannelStore, entryKey, persistChannel } from './ChannelStore.js'
 import { session } from './Session.js'
 
 const account = privateKeyToAccount(
@@ -1288,6 +1288,29 @@ describe('precompile client session', () => {
     ).rejects.toThrow('could not persist channel')
     expect(opened).toHaveLength(2)
     expect(updates).toEqual([])
+  })
+
+  test('undoes an open the onChannelOpening hook stored before throwing', async () => {
+    const channelStore = createChannelStore()
+    let key: string | undefined
+    const method = session({
+      account,
+      channelStore,
+      decimals: 0,
+      maxDeposit: '1000',
+      getClient: () => client,
+      onChannelOpening: async ({ entry }) => {
+        await persistChannel(channelStore, entry)
+        key = entryKey(entry)
+        throw new Error('could not persist channel')
+      },
+    })
+
+    await expect(
+      method.createCredential({ challenge: makeChallenge(), context: {} }),
+    ).rejects.toThrow('could not persist channel')
+    expect(key).toBeDefined()
+    expect(await channelStore.get(key!)).toBeUndefined()
   })
 
   test('reports an open only after onChannelOpening accepts it', async () => {

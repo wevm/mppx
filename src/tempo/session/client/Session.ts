@@ -28,6 +28,7 @@ import {
 import { serializeCredential, type ChannelEntry } from './ChannelOps.js'
 import {
   createChannelStore,
+  deleteChannel,
   entryKey,
   persistChannel,
   withFundingLock,
@@ -420,9 +421,23 @@ export function session(parameters: session.Parameters = {}) {
           onChannelOpening &&
           payload.action === 'open' &&
           pendingOpen?.channelId.toLowerCase() === payload.channelId.toLowerCase()
-        )
-          // Throwing aborts the credential before the open is stored or reported.
-          await onChannelOpening({ entry: pendingOpen, transaction: payload.transaction })
+        ) {
+          const opening = pendingOpen
+          const prior = await store.get(resolved.key)
+          try {
+            // Throwing aborts the credential before the open is stored or reported.
+            await onChannelOpening({ entry: opening, transaction: payload.transaction })
+          } catch (error) {
+            // The open is never sent: undo an entry the hook stored for it in the channel store.
+            const current = await store.get(resolved.key)
+            if (current?.channelId.toLowerCase() === opening.channelId.toLowerCase()) {
+              if (prior && prior.channelId.toLowerCase() !== opening.channelId.toLowerCase())
+                await persistChannel(store, prior)
+              else await deleteChannel(store, resolved.key)
+            }
+            throw error
+          }
+        }
         if (!attempt && pendingOpen) {
           // Without a Fetch attempt, the accepted open is stored as soon as it is returned.
           await persistChannel(store, pendingOpen)
@@ -740,9 +755,11 @@ export declare namespace session {
       topUpAmount?: string | undefined
       /**
        * Called with a new channel's entry and signed open transaction after the open credential
-       * is signed and before it is returned to be sent. Persist the entry here to recover the
-       * channel if the response is lost: the open may still land on chain until its
-       * `validBefore`. Throwing aborts the credential, so it is never sent.
+       * is signed and before it is returned to be sent. Persist the entry here, in a recovery
+       * record of your own rather than `channelStore` (whose entries the session treats as
+       * opened), to recover the channel if the response is lost: the open may still land on chain
+       * until its `validBefore`. Throwing aborts the credential, so it is never sent, and undoes
+       * an entry the hook stored for it in `channelStore`.
        */
       onChannelOpening?: ((opening: ChannelOpening) => MaybePromise<void>) | undefined
       /** Called whenever channel state changes. */
