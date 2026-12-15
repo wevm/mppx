@@ -1678,11 +1678,28 @@ describe('x402 evm charge with settle: after-handler', () => {
       ],
       secretKey,
     })
-    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
-
-    const result = await route(await paidRequest(route))
+    expect(() => mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })).toThrow(
+      'needs x402 maxTimeoutSeconds of at least 120, but the evm charge has 30',
+    )
+    // A Credential signed for less than the route requires is refused before verification.
+    const { mppx: other, reached: otherReached } = createMppx()
+    const route = other.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: { ...challenge.accepts[0]!, maxTimeoutSeconds: 30 },
+          nonce: randomNonce(),
+          resource: challenge.resource,
+        }),
+      ),
+    )
     expect(result.status).toBe(402)
     expect(reached).toEqual([])
+    expect(otherReached).toEqual([])
   })
 
   test('refuses a custom settle function and an unknown settle value', () => {

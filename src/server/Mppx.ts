@@ -1237,6 +1237,9 @@ const afterHandlerMinValidSeconds = 60n
  */
 const afterHandlerClaims = createCredentialClaims()
 
+/** Most claims kept at once (each key is under 200 bytes). */
+const maxAfterHandlerClaims = 100_000
+
 function createCredentialClaims() {
   const claims = new Map<string, number>()
   // Expired claims are swept at most once a minute, so a claim costs O(1) on average.
@@ -1251,6 +1254,9 @@ function createCredentialClaims() {
       const existing = claims.get(id)
       if (existing !== undefined && existing > now) return false
       const until = expires ? Date.parse(expires) : Number.NaN
+      // Capped: the oldest claim goes first. It is almost always a settled payment, whose nonce the
+      // token has spent, so the facilitator's `/verify` refuses a copy of it anyway.
+      if (claims.size >= maxAfterHandlerClaims) claims.delete(claims.keys().next().value!)
       claims.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)
       return true
     },
@@ -1388,6 +1394,16 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // The HTTP transport, or the evm charge's own HTTP transport (`evm-http`).
       if (transport.name !== 'http' && transport.name !== 'evm-http')
         throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
+      // x402 clients sign for `maxTimeoutSeconds`: leave room for signing, the trip and the handler
+      // beyond the validity the route requires, or no Credential could be admitted.
+      const maxTimeoutSeconds = (method as { _maxTimeoutSeconds?: number })._maxTimeoutSeconds
+      if (
+        maxTimeoutSeconds !== undefined &&
+        maxTimeoutSeconds < Number(afterHandlerMinValidSeconds) * 2
+      )
+        throw new TypeError(
+          `settle: 'after-handler' needs x402 maxTimeoutSeconds of at least ${Number(afterHandlerMinValidSeconds) * 2}, but the evm charge has ${maxTimeoutSeconds}.`,
+        )
     }
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
@@ -3304,7 +3320,8 @@ declare namespace MethodFn {
          * Supports `evm` charges settled by an x402 facilitator (including Stripe's Base rail)
          * only, since its `/verify` checks the payer can pay before the handler runs. The
          * authorization must stay valid at least 60 seconds after the request, so it can settle
-         * after the handler: keep handlers on these routes well under that. Needs HTTP and an
+         * after the handler (x402 `maxTimeoutSeconds` of at least 120): keep handlers on these
+         * routes well under that. If settlement fails, the handler's response is replaced by a 402. Needs HTTP and an
          * adapter that passes the handler's response to `withReceipt()`: Hono, Next.js or your
          * own code. Other methods, custom `settle` functions, Express, Elysia,
          * `Mppx.toNodeListener`, `compose()` and an intent handler that offers several methods

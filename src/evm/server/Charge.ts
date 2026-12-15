@@ -144,7 +144,11 @@ export function charge(parameters: charge.NativeConfig): Method.AnyServer {
   )
   // `settle: 'after-handler'` runs the handler before settling, so it needs the facilitator's
   // `/verify` (balance, nonce) first: a custom `settle` has no check that the payer can pay.
-  if (config.validate) Object.assign(server, { _verifiesBeforeSettle: true })
+  if (config.validate)
+    Object.assign(server, {
+      _verifiesBeforeSettle: true,
+      _maxTimeoutSeconds: config.x402.maxTimeoutSeconds,
+    })
   return server
 }
 
