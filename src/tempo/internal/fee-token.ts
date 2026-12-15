@@ -148,8 +148,8 @@ export async function payerFeeToken(parameters: {
  * it, then the first with any balance. Without it, the first token with any balance.
  *
  * `minBalanceIsEstimate` marks `minBalance` as a fixed estimate made before gas estimation, not the
- * transaction's computed fee: a funded balance below it may still pay the fee, so it is kept over a
- * token whose balance could not be read, unless that token is the fallback.
+ * transaction's computed fee: a funded balance below it may still pay the fee, so the largest one is
+ * kept over a token whose balance could not be read, unless that token is the fallback.
  */
 export async function resolveFeeToken(parameters: {
   account: Address
@@ -184,6 +184,10 @@ export async function resolveFeeToken(parameters: {
     for (const token of candidateTokens ?? []) pushUnique(tokens, token, allowedTokens)
 
   let funded: Address | undefined
+  // The funded token with the largest balance below an estimated `minBalance`: the likeliest to
+  // cover the fee once it is computed.
+  let largest: Address | undefined
+  let largestBalance = 0n
   const unread: Address[] = []
   const empty: Address[] = []
   for (const token of tokens) {
@@ -193,6 +197,10 @@ export async function resolveFeeToken(parameters: {
     if (balance === undefined || balance === 0n) continue
     if (minBalance === undefined || balance >= minBalance) return token
     funded ??= token
+    if (balance > largestBalance) {
+      largest = token
+      largestBalance = balance
+    }
   }
 
   const fallback = fallbackFeeToken(tokens)
@@ -202,12 +210,13 @@ export async function resolveFeeToken(parameters: {
   // A balance known to be below the gas budget fails the preflight, so when
   // another balance could not be read, an unread token beats it: the fallback
   // when its own balance could not be read, else the first unread token. An
-  // estimated budget does not show the balance is short, so it keeps the funded
-  // token over any unread token but the fallback.
+  // estimated budget does not show the balance is short, so it keeps the largest
+  // funded balance over any unread token but the fallback.
   if (funded) {
-    if (unread.length === 0) return funded
+    const best = minBalanceIsEstimate ? (largest ?? funded) : funded
+    if (unread.length === 0) return best
     if (includes(unread, fallback)) return fallback
-    return minBalanceIsEstimate ? funded : unread[0]
+    return minBalanceIsEstimate ? best : unread[0]
   }
   // A fallback whose balance was read as 0 would fail the preflight, so an
   // unread token beats it.

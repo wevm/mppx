@@ -336,6 +336,25 @@ describe('resolveFeeToken: gas budget', () => {
     ).toBe(defaults.tokens.ousd)
   })
 
+  test('keeps the largest funded balance below an estimated budget', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 1n,
+      [defaults.tokens.usdc]: 'error',
+      [defaults.tokens.pathUsd]: 10_000n,
+    })
+    expect(
+      await resolveFeeToken({
+        account: payer,
+        allowedTokens: mainnetFeeTokens,
+        candidateTokens: mainnetFeeTokens,
+        client,
+        minBalance: 50_000n,
+        minBalanceIsEstimate: true,
+        prioritizeCandidates: true,
+      }),
+    ).toBe(defaults.tokens.pathUsd)
+  })
+
   test('prefers an unread pathUSD fallback over dust below an estimated budget', async () => {
     const client = balancesClient({
       [defaults.tokens.ousd]: 1n,
