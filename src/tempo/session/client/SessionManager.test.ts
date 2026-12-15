@@ -2463,6 +2463,67 @@ describe('Session', () => {
         'socket',
       ])
     })
+
+    test('opens in the first offer in an allowed currency, not the first offer', async () => {
+      const allowed = '0x20c0000000000000000000000000000000000001'
+      const other = '0x20c0000000000000000000000000000000000002'
+      const { store } = makeChannelStore([
+        channelEntry({ cumulativeAmount: 1_000_000n, deposit: 1_000_000n }),
+      ])
+      const toppedUp: string[] = []
+      const fetch = vi.fn(async (_input, init?: RequestInit) => {
+        const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
+        if (!authorization) {
+          const headers = new Headers()
+          headers.append(
+            'WWW-Authenticate',
+            Challenge.serialize(
+              makeChallenge({ currency: other, suggestedDeposit: '1000000' }),
+            ).replace(challengeId, 'other-currency'),
+          )
+          headers.append(
+            'WWW-Authenticate',
+            Challenge.serialize(makeChallenge({ suggestedDeposit: '1000000' })),
+          )
+          return new Response(null, { status: 402, headers })
+        }
+        const credential = Credential.deserialize<SessionCredentialPayload>(authorization)
+        toppedUp.push(String(credential.challenge.request.currency))
+        return new Response(null, { status: 204 })
+      })
+      function WebSocket() {
+        throw new Error('stop after preparation')
+      }
+      const s = sessionManager({
+        account,
+        client,
+        currencies: [allowed],
+        fetch: fetch as typeof globalThis.fetch,
+        maxDeposit: '3',
+        channelStore: store,
+        webSocket: WebSocket as never,
+      })
+
+      await expect(s.ws('wss://api.example.com/socket')).rejects.toThrow('stop after preparation')
+      // The probe's first offer is in another currency; the allowed one tops up the stored channel.
+      expect(toppedUp).toEqual([allowed])
+    })
+
+    test('rejects a WebSocket whose offers are all in currencies the client does not allow', async () => {
+      const s = sessionManager({
+        account,
+        client,
+        currencies: ['0x20c0000000000000000000000000000000000009'],
+        fetch: (async () => make402Response()) as typeof globalThis.fetch,
+        webSocket: (() => {
+          throw new Error('unexpected socket')
+        }) as never,
+      })
+
+      await expect(s.ws('wss://api.example.com/socket')).rejects.toThrow(
+        'No session challenge from this WebSocket URL is acceptable',
+      )
+    })
   })
 
   describe('.close()', () => {
