@@ -1,5 +1,12 @@
 # mppx
 
+## 0.22.21
+
+### Patch Changes
+
+- 5d5a055: Added an `onRecordError` option to `stripe.create()`, called when mppx fails to record a settled crypto payment as a Stripe PaymentIntent, with the error and the payment's `amount`, `network`, `reference`, `metadata` and `connect`, so a server can alert or queue `stripe.recordPayment()` instead of finding unreconciled funds later. Errors the hook throws are logged.
+- 30d01d0: Changed the default x402 `routeBinding` from `'required'` to `'resource'`, so stock x402 clients (such as `@x402/fetch` and purl) can pay scoped routes, including Stripe's Base rail, without extra options. Such a payment is bound to its route only by x402's unsigned `resource` echo, a design limitation of x402; use MPP, or set `x402: { routeBinding: 'required' }`, for stronger guarantees. Under `'required'`, a stock client's 402 now says the route takes only route-bound payments.
+
 ## 0.22.20
 
 ### Patch Changes
