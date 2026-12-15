@@ -16,9 +16,83 @@ function withFundingUrl(message: string, fundingUrl: string | undefined) {
 }
 
 /**
- * Base class for all payment-related errors.
+ * Base class for errors mppx throws with a stable, machine-readable `code`.
+ *
+ * Match on `code`, with {@link find} or {@link code}, and never on `message`: messages are
+ * for people and may change in any release. Codes are lowercase snake case, namespaced with `.`:
+ * core payment problems take their RFC 9457 problem type (`verification_failed`,
+ * `session.insufficient_balance`), and errors specific to a payment method start with the
+ * method's name (`tempo.simulation_failed`, `stripe.card_declined`).
  */
-export abstract class PaymentError extends Error {
+export abstract class MppxError extends Error {
+  /** Stable, machine-readable error code. */
+  abstract readonly code: string
+}
+
+/** Prefix of the problem type URIs of the core payment problems. */
+const problemTypePrefix = 'https://paymentauth.org/problems/'
+
+/**
+ * Derives a payment problem's code from its type URI: `.../problems/session/channel-not-found`
+ * becomes `session.channel_not_found`. A type outside the core problems uses its last path
+ * segment (`https://example.com/problems/quota-exceeded` becomes `quota_exceeded`).
+ */
+function codeFromType(type: string) {
+  const slug = type.startsWith(problemTypePrefix)
+    ? type.slice(problemTypePrefix.length)
+    : type.slice(type.lastIndexOf('/') + 1)
+  return slug.replaceAll('/', '.').replaceAll('-', '_')
+}
+
+/**
+ * Returns the first error in `error`'s `cause` chain, starting with `error` itself, that is an
+ * instance of `type`.
+ *
+ * @example
+ * ```ts
+ * const failure = Errors.find(error, Errors.VerificationFailedError)
+ * if (failure) log({ code: failure.code })
+ * ```
+ */
+export function find<type extends abstract new (...args: any) => Error>(
+  error: unknown,
+  type: type,
+): InstanceType<type> | undefined {
+  for (let current = error, depth = 0; current && depth < 16; depth++) {
+    if (current instanceof type) return current as InstanceType<type>
+    current = (current as { cause?: unknown }).cause
+  }
+  return undefined
+}
+
+/**
+ * Returns the `code` of the first {@link MppxError} in `error`'s `cause` chain, starting with
+ * `error` itself, or `undefined` when the chain holds none.
+ *
+ * @example
+ * ```ts
+ * if (Errors.code(error) === 'credential_replayed') return reuseReceipt()
+ * ```
+ */
+export function code(error: unknown): string | undefined {
+  return find(error, MppxError)?.code
+}
+
+/**
+ * Base class for all payment-related errors.
+ *
+ * Servers answer with its RFC 9457 Problem Details (`toProblemDetails`), which carry its `code`.
+ */
+export abstract class PaymentError extends MppxError {
+  /**
+   * Stable, machine-readable code, derived from the problem type unless a subclass narrows it:
+   * `verification_failed`, `session.insufficient_balance`. Sent as the Problem Details `code`
+   * extension member.
+   */
+  get code(): string {
+    return codeFromType(this.type)
+  }
+
   /** Safe method-specific context for diagnostics and relay responses. */
   readonly details: Readonly<Record<string, unknown>> | undefined
 
@@ -70,6 +144,7 @@ export abstract class PaymentError extends Error {
       type: this.type,
       title: this.title,
       status: this.status,
+      code: this.code,
       detail: this.message,
       ...(this.details && Object.keys(this.details).length > 0 && { details: this.details }),
       ...(this.hint && { hint: this.hint }),
@@ -97,6 +172,11 @@ export declare namespace PaymentError {
     title: string
     /** HTTP status code. */
     status: number
+    /**
+     * Stable, machine-readable error code (extension member), such as `verification_failed`.
+     * Optional when reading a response, since servers before mppx added it omit it.
+     */
+    code?: string
     /** Human-readable explanation. */
     detail: string
     /** Safe method-specific diagnostic context. */
@@ -205,6 +285,11 @@ export declare namespace VerificationFailedError {
  */
 export class CredentialReplayedError extends InvalidChallengeError {
   override readonly name = 'CredentialReplayedError'
+
+  /** `credential_replayed`, narrowing the `invalid_challenge` problem it answers with. */
+  override get code(): string {
+    return 'credential_replayed'
+  }
 
   constructor(options: CredentialReplayedError.Options = {}) {
     const { reason = 'Credential has already been used' } = options
@@ -836,6 +921,11 @@ export declare namespace BadRequestError {
  */
 export class MultipleCredentialsError extends BadRequestError {
   override readonly name = 'MultipleCredentialsError'
+
+  /** `multiple_credentials`, narrowing the `bad_request` problem it answers with. */
+  override get code(): string {
+    return 'multiple_credentials'
+  }
 
   constructor() {
     super({ reason: 'request carries more than one Payment credential' })

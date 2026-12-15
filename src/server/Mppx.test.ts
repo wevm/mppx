@@ -292,6 +292,7 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "payment_required",
         "detail": "Payment is required.",
         "hint": "tempo/charge: 1000000000 base units of 0x20c0000000000000000000000000000000000001. Use your wallet to review one WWW-Authenticate Challenge and create a Credential. Retry the same request with Authorization: Payment <credential>. See https://mpp.dev/tools/wallet.md",
         "instance": "[instance]",
@@ -325,6 +326,7 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "malformed_credential",
         "detail": "Credential is malformed: Invalid base64url or JSON.",
         "hint": "If you already paid, check the payment status first. Otherwise, use your wallet to rebuild the Credential from WWW-Authenticate and retry with Authorization: Payment <credential>.",
         "instance": "[instance]",
@@ -401,6 +403,7 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "invalid_challenge",
         "detail": "Challenge "wrong-id" is invalid: challenge was not issued by this server.",
         "hint": "Do not reuse this Credential. Check whether the payment settled before using a fresh Challenge from WWW-Authenticate.",
         "instance": "[instance]",
@@ -787,6 +790,7 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "payment_expired",
         "detail": "[detail]",
         "hint": "Do not reuse this Credential. Check whether the payment settled before using a fresh Challenge from WWW-Authenticate.",
         "instance": "[instance]",
@@ -920,6 +924,7 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "invalid_payload",
         "detail": "[detail]",
         "hint": "Match the Credential payload to the method and intent in WWW-Authenticate. Check whether the payment settled before retrying.",
         "instance": "[instance]",
@@ -1019,6 +1024,7 @@ describe('request handler (node)', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "payment_required",
         "detail": "Payment is required.",
         "hint": "tempo/charge: 1000000000 base units of 0x20c0000000000000000000000000000000000001. Use your wallet to review one WWW-Authenticate Challenge and create a Credential. Retry the same request with Authorization: Payment <credential>. See https://mpp.dev/tools/wallet.md",
         "instance": "[instance]",
@@ -1073,6 +1079,7 @@ describe('request handler (node)', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "verification_failed",
         "detail": "[detail]",
         "hint": "Check the payment status, amount and recipient with your wallet before paying again.",
         "instance": "[instance]",
