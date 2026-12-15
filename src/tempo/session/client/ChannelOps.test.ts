@@ -307,6 +307,42 @@ describe('precompile client ChannelOps credential builders', () => {
     expect(new Set(validAfter).size).toBe(2)
     expect(validAfter.every((value) => value >= 0 && value < now)).toBe(true)
   })
+
+  test('bounds an open transaction by a caller validBefore', async () => {
+    const parameters = {
+      chainId,
+      deposit: 100n,
+      initialAmount: 1n,
+      payee: descriptor.payee,
+      salt: descriptor.salt,
+      token: descriptor.token,
+    }
+    const validBefore = async (deadline: number | undefined) => {
+      mocks.prepareTransactionRequest.mockClear()
+      mocks.signTransaction.mockRejectedValueOnce(new Error('stop after prepare'))
+      await expect(
+        ChannelOps.createOpenPayload(client, account, { ...parameters, validBefore: deadline }),
+      ).rejects.toThrow('stop after prepare')
+      const request = mocks.prepareTransactionRequest.mock.calls[0]?.[1] as
+        | { validBefore?: number | undefined }
+        | undefined
+      return request?.validBefore
+    }
+    const now = Math.floor(Date.now() / 1_000)
+
+    expect(await validBefore(undefined)).toBeUndefined()
+    expect(await validBefore(now + 30)).toBe(now + 30)
+    expect(await validBefore(now + 3_600)).toBeLessThanOrEqual(now + 1 + 270)
+
+    mocks.prepareTransactionRequest.mockClear()
+    await expect(
+      ChannelOps.createOpenPayload(client, account, { ...parameters, validBefore: now - 1 }),
+    ).rejects.toThrow('Channel open validBefore has already passed.')
+    await expect(
+      ChannelOps.createOpenPayload(client, account, { ...parameters, validBefore: now + 0.5 }),
+    ).rejects.toThrow('validBefore must be whole Unix seconds.')
+    expect(mocks.prepareTransactionRequest).not.toHaveBeenCalled()
+  })
 })
 
 describe('TIP-1166 configurable account signers', () => {
