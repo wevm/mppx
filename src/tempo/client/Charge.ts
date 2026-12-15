@@ -489,6 +489,7 @@ export function charge(parameters: charge.Parameters = {}) {
             candidateTokens: allowedFeeTokens,
             client,
             minBalance: defaultFeeBudget,
+            minBalanceIsEstimate: true,
             prioritizeCandidates: true,
           })
         }
