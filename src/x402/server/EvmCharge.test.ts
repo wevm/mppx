@@ -158,8 +158,29 @@ describe('x402 evm charge route binding', () => {
   const url = 'https://example.com/paid-scoped'
   const scope = 'GET /paid-scoped'
 
-  test('a scoped charge requires a route-bound nonce by default', async () => {
+  test('a scoped charge takes a stock x402 client by default', async () => {
     const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', scope })
+
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    expect(reached).toEqual(['verify', 'settle'])
+  })
+
+  test("`routeBinding: 'required'` asks a stock client for a route-bound nonce", async () => {
+    const { mppx, reached } = createMppx({ routeBinding: 'required' })
     const route = mppx.evm.charge({ amount: '0.25', scope })
 
     const challenged = await route(request(url))
@@ -187,7 +208,7 @@ describe('x402 evm charge route binding', () => {
     expect(result.status).toBe(402)
     if (result.status !== 402) throw new Error()
     expect(readError(result.challenge)).toBe(
-      'Payment verification failed: x402 payment payload does not bind required route metadata.',
+      'Payment verification failed: this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client.',
     )
     expect(reached).toEqual([])
   })

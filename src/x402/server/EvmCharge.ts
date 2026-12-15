@@ -73,7 +73,9 @@ export type Options = {
    *   without it is bound the way x402 itself binds, by comparing the echoed
    *   `resource` and `accepted`. Any spec-compliant client can pay a scoped route.
    * - `'required'` — every credential must carry `extensions.mppx` and the
-   *   route-bound nonce. Only clients that implement mppx's binding can pay.
+   *   route-bound nonce. Only clients that implement mppx's binding can pay:
+   *   stock x402 clients such as `@x402/fetch` and purl get a 402 on scoped
+   *   routes.
    *
    * `'resource'` is weaker for clients that don't bind: `resource` sits outside
    * the EIP-3009 signature, so a holder of a valid payload could re-present it at
@@ -81,7 +83,11 @@ export type Options = {
    * and client bugs, not an active attacker. A Challenge with a body digest
    * needs `extensions.mppx` either way: x402 itself binds no request body.
    *
-   * @default 'required'
+   * The default is `'resource'` so stock x402 clients work. This weaker binding is a
+   * design limitation of x402, not something mppx can close for those clients: use
+   * MPP (or set `'required'`) for stronger security guarantees.
+   *
+   * @default 'resource'
    */
   routeBinding?: RouteBindingMode | undefined
   /**
@@ -137,7 +143,10 @@ export function resolveOptions(parameters: {
       ? { facilitator: resolveFacilitator(parameters.options) }
       : {}),
     maxTimeoutSeconds: parameters.options?.maxTimeoutSeconds ?? 300,
-    routeBinding: parameters.options?.routeBinding ?? 'required',
+    // x402 binds a payment to its route only through the unsigned `resource` echo, a design
+    // limitation of x402. Defaulting to it keeps stock x402 clients working; MPP, or
+    // `routeBinding: 'required'`, gives stronger guarantees.
+    routeBinding: parameters.options?.routeBinding ?? 'resource',
     ...(parameters.options?.siwx ? { siwx: parameters.options.siwx } : {}),
   }
 }
@@ -258,10 +267,12 @@ export function createPath(
       // and everything behind `Proxy`, which scopes what it serves — unpayable by
       // third-party wallets. Under 'resource' such a credential falls through to
       // the binding x402 itself defines instead of being rejected outright.
-      if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required')
+      if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required') {
         throw new VerificationFailedError({
-          reason: 'x402 payment payload does not bind required route metadata',
+          reason:
+            'this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client',
         })
+      }
       // Only `extensions.mppx` carries the body digest, so no other credential binds the body.
       if (challenge.digest !== undefined && !isRouteBound)
         throw new VerificationFailedError({
