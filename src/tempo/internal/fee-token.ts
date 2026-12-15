@@ -149,7 +149,7 @@ export async function payerFeeToken(parameters: {
  *
  * `minBalanceIsEstimate` marks `minBalance` as a fixed estimate made before gas estimation, not the
  * transaction's computed fee: a funded balance below it may still pay the fee, so it is kept over a
- * token whose balance could not be read.
+ * token whose balance could not be read, unless that token is the fallback.
  */
 export async function resolveFeeToken(parameters: {
   account: Address
@@ -202,10 +202,12 @@ export async function resolveFeeToken(parameters: {
   // A balance known to be below the gas budget fails the preflight, so when
   // another balance could not be read, an unread token beats it: the fallback
   // when its own balance could not be read, else the first unread token. An
-  // estimated budget does not show the balance is short, so it keeps the funded token.
+  // estimated budget does not show the balance is short, so it keeps the funded
+  // token over any unread token but the fallback.
   if (funded) {
-    if (unread.length === 0 || minBalanceIsEstimate) return funded
-    return includes(unread, fallback) ? fallback : unread[0]
+    if (unread.length === 0) return funded
+    if (includes(unread, fallback)) return fallback
+    return minBalanceIsEstimate ? funded : unread[0]
   }
   // A fallback whose balance was read as 0 would fail the preflight, so an
   // unread token beats it.
