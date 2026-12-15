@@ -225,7 +225,14 @@ export type ClientEventResult<
   methods extends readonly Method.AnyClient[],
   name extends ClientEventName<methods> = ClientEventName<methods>,
   _response = Response,
-> = name extends 'challenge.received' ? string | undefined : void
+> =
+  /**
+   * A `challenge.received` handler may return a Credential to send instead of paying with the
+   * method's default. Deprecated: returning a Credential from an event handler will be removed in a
+   * later release, and events become observe-only. Return the Credential from `onChallenge`
+   * instead.
+   */
+  name extends 'challenge.received' ? string | undefined | void : void
 
 export type ClientEventHandler<
   methods extends readonly Method.AnyClient[] = readonly Method.AnyClient[],
@@ -1073,7 +1080,11 @@ export declare namespace from {
     fetch?: typeof globalThis.fetch
     /** Identity provers applied to every in-scope HTTP attempt. */
     identity?: IdentityClient.Client | undefined
-    /** Advanced shared event dispatcher. `challenge.received` handlers run before `onChallenge`; the first non-empty credential returned by a handler skips `onChallenge`. */
+    /**
+     * Advanced shared event dispatcher. `challenge.received` handlers run before `onChallenge`; the
+     * first non-empty credential returned by a handler skips `onChallenge`. Returning a credential
+     * from a handler is deprecated and will be removed in a later release: use `onChallenge`.
+     */
     eventDispatcher?: ClientEventDispatcher<methods, any> | undefined
     /** Maximum number of payment challenge retries after the initial response. @default 3 */
     maxPaymentRetries?: number | undefined
@@ -1083,6 +1094,9 @@ export declare namespace from {
      * Called when a 402 challenge is received and no event handler supplies a credential, before
      * paying. Return a credential to send it, `undefined` to pay with the method's default
      * credential, or `false` to decline: nothing is paid and the 402 response is returned.
+     *
+     * This is the one place to decide whether and how to pay. Use events (`mppx.on(...)`) only to
+     * observe payments.
      */
     onChallenge?:
       | ((
@@ -1207,7 +1221,8 @@ export function normalizeHeaders(headers: unknown): Record<string, string> {
  * Creates a typed client payment event dispatcher.
  *
  * `challenge.received` handlers run before `onChallenge`; the first non-empty
- * credential returned by a handler wins. Observation handlers are isolated, so
+ * credential returned by a handler wins. Returning a credential from a handler is
+ * deprecated and will be removed in a later release: use `onChallenge`. Observation handlers are isolated, so
  * thrown listener errors do not stop sibling listeners or payment flow.
  */
 export function createEventDispatcher<
@@ -1286,7 +1301,8 @@ async function emitChallengeReceived<methods extends readonly Method.AnyClient[]
   payload: ChallengeReceivedPayload<methods, response>,
 ): Promise<string | undefined> {
   try {
-    return await handler(payload)
+    const credential = await handler(payload)
+    return typeof credential === 'string' ? credential : undefined
   } catch {
     return undefined
   }

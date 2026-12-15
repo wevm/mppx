@@ -228,6 +228,8 @@ export type Server<
      * Without it, the retry reuses the original Challenge.
      *
      * @default false
+     * @deprecated No built-in method uses it. Will be removed in a later release; the retry
+     * Challenge will always be the original one.
      */
     rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
@@ -304,7 +306,13 @@ export type OnPaymentSuccessFn<method extends Method> = (parameters: {
 export type ComposableHooks<method extends Method> = {
   /** Decides whether this method's configured offer is available for an HTTP request. */
   canOffer?: CanOfferFn<method> | undefined
-  /** Invoked after a successful payment on this method. */
+  /**
+   * Invoked after a successful payment on this method.
+   *
+   * @deprecated Use `mppx.on('payment.success', handler)`, check both `context.method.name`
+   * and `context.method.intent`, and return or await any async work. Will be
+   * removed in a later release.
+   */
   onPaymentSuccess?: OnPaymentSuccessFn<method> | undefined
 }
 
@@ -724,6 +732,8 @@ export declare namespace toServer {
      * Without it, the retry reuses the original Challenge.
      *
      * @default false
+     * @deprecated No built-in method uses it. Will be removed in a later release; the retry
+     * Challenge will always be the original one.
      */
     rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined

@@ -260,15 +260,27 @@ export type Mppx<
     name: name,
     handler: ServerEventHandler<FlattenMethods<methods>, transport, name>,
   ): Unsubscribe
-  /** Register a handler for issued payment challenges. */
+  /**
+   * Register a handler for issued payment challenges.
+   *
+   * @deprecated Use `mppx.on('challenge.created', handler)`. Will be removed in a later release.
+   */
   onChallengeCreated(
     handler: ServerEventHandler<FlattenMethods<methods>, transport, 'challenge.created'>,
   ): Unsubscribe
-  /** Register a handler for failed submitted payment credentials. */
+  /**
+   * Register a handler for failed submitted payment credentials.
+   *
+   * @deprecated Use `mppx.on('payment.failed', handler)`. Will be removed in a later release.
+   */
   onPaymentFailed(
     handler: ServerEventHandler<FlattenMethods<methods>, transport, 'payment.failed'>,
   ): Unsubscribe
-  /** Register a handler for successful verified payments. */
+  /**
+   * Register a handler for successful verified payments.
+   *
+   * @deprecated Use `mppx.on('payment.success', handler)`. Will be removed in a later release.
+   */
   onPaymentSuccess(
     handler: ServerEventHandler<FlattenMethods<methods>, transport, 'payment.success'>,
   ): Unsubscribe
