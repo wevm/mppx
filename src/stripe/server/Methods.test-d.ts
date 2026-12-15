@@ -11,8 +11,7 @@ function createStripe(parameters: Omit<stripe.Parameters, 'store'>) {
   return stripe.create({ ...parameters, store: replayStore })
 }
 
-test('stripe.create() requires an explicit atomic replay store', () => {
-  // @ts-expect-error - replay storage must be chosen explicitly
+test('stripe.create() takes an optional atomic replay store', () => {
   stripe.create({ client: {} as any, networkId: 'profile_x', livemode: false })
   stripe.create({
     client: {} as any,
