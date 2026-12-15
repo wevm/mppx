@@ -271,6 +271,12 @@ export class VerificationFailedError extends PaymentError {
   readonly title = 'Verification Failed'
   readonly type = 'https://paymentauth.org/problems/verification-failed'
 
+  /**
+   * Why verification failed, as passed in, without the message's "Payment verification failed:"
+   * prefix and funding link. Server-side diagnostics; clients get it inside `detail`.
+   */
+  readonly reason: string | undefined
+
   constructor(options: VerificationFailedError.Options = {}) {
     const { details, fundingUrl, reason, retryAfter } = options
     super(
@@ -280,6 +286,7 @@ export class VerificationFailedError extends PaymentError {
       ),
       { details, fundingUrl, retryAfter },
     )
+    this.reason = reason
   }
 }
 
@@ -453,8 +460,9 @@ export declare namespace PaymentOutcomeUnknownError {
  * `PaymentError`: HTTP handlers still answer with a generic 500 `InternalPaymentError`, whose
  * `cause` is this error.
  */
-export class BroadcastOutcomeUnknownError extends Error {
+export class BroadcastOutcomeUnknownError extends MppxError {
   override readonly name = 'BroadcastOutcomeUnknownError'
+  readonly code = 'broadcast_outcome_unknown'
 
   /** Hash of the broadcast transaction, as it will appear on chain if it is included. */
   readonly transactionHash: `0x${string}`
@@ -494,8 +502,9 @@ export declare namespace BroadcastOutcomeUnknownError {
  * would tell the client its payment was invalid. A `/verify` or `/settle` error response whose
  * body is a failed result (`isValid: false`, `success: false`) is read as that result instead.
  */
-export class FacilitatorResponseError extends Error {
+export class FacilitatorResponseError extends MppxError {
   override readonly name = 'FacilitatorResponseError'
+  readonly code = 'x402.facilitator_response_invalid'
 
   /** First 200 characters of the response body, for server-side logs. Never sent to clients. */
   readonly body: string
@@ -545,8 +554,9 @@ function excerpt(text: string, limit = 200): string {
  * matching node messages. The node's error is the `cause`. This is not a `PaymentError`: HTTP
  * handlers still answer with a generic 500 `InternalPaymentError`, whose `cause` is this error.
  */
-export class PaymentSimulationError extends Error {
+export class PaymentSimulationError extends MppxError {
   override readonly name = 'PaymentSimulationError'
+  readonly code = 'tempo.simulation_failed'
 
   /** Fee payer the sponsored simulation billed. Set only in the `sponsored` phase. */
   readonly feePayer: `0x${string}` | undefined
@@ -597,8 +607,9 @@ export declare namespace PaymentSimulationError {
  *
  * Upgrade the server, or keep bound parameters within Latin-1.
  */
-export class LegacyUnicodeEscapedChallengeError extends Error {
+export class LegacyUnicodeEscapedChallengeError extends MppxError {
   override readonly name = 'LegacyUnicodeEscapedChallengeError'
+  readonly code = 'legacy_unicode_escaped_challenge'
 
   constructor() {
     super(
@@ -615,8 +626,9 @@ export class LegacyUnicodeEscapedChallengeError extends Error {
  * Pay with a primitive account or access key, or ask the server operator to enable
  * `configurableVouchers` once the chain runs T15.
  */
-export class ConfigurableVouchersUnsupportedError extends Error {
+export class ConfigurableVouchersUnsupportedError extends MppxError {
   override readonly name = 'ConfigurableVouchersUnsupportedError'
+  readonly code = 'tempo.configurable_vouchers_unsupported'
 
   /** Configurable account that would sign the channel's vouchers. */
   readonly signer: `0x${string}`
@@ -648,8 +660,9 @@ export declare namespace ConfigurableVouchersUnsupportedError {
  * recorded at open, but the channel takes no new funds: close it and open a new one. The
  * simulation error is the `cause`.
  */
-export class SignerConfigChangedError extends Error {
+export class SignerConfigChangedError extends MppxError {
   override readonly name = 'SignerConfigChangedError'
+  readonly code = 'tempo.signer_config_changed'
 
   /** Channel whose signer config changed. */
   readonly channelId: `0x${string}`
@@ -697,8 +710,9 @@ export declare namespace SignerConfigChangedError {
  * Raise the key's limit, wait for its period to reset, or pay with another key. The simulation
  * error is the `cause`.
  */
-export class SpendingLimitExceededError extends Error {
+export class SpendingLimitExceededError extends MppxError {
   override readonly name = 'SpendingLimitExceededError'
+  readonly code = 'tempo.spending_limit_exceeded'
 
   /** Access key that signs the payment, when the account is an access key. */
   readonly accessKey: `0x${string}` | undefined
@@ -739,8 +753,9 @@ export declare namespace SpendingLimitExceededError {
  * issued `challengeId`, it resumes this withdrawal and returns a credential for that challenge;
  * otherwise it throws this error again.
  */
-export class ZoneSettlementPendingError extends Error {
+export class ZoneSettlementPendingError extends MppxError {
   override readonly name = 'ZoneSettlementPendingError'
+  readonly code = 'tempo.zone_settlement_pending'
 
   /** ID of the challenge the withdrawal pays. */
   readonly challengeId: string
@@ -818,8 +833,9 @@ export declare namespace ZoneSettlementPendingError {
  * payment, while a session or subscription keeps paying after it is checked, so the client refuses
  * every other intent while `maxPayment`, `authorize` or `funders` is set.
  */
-export class PaymentLimitExceededError extends Error {
+export class PaymentLimitExceededError extends MppxError {
   override readonly name = 'PaymentLimitExceededError'
+  readonly code = 'payment_limit_exceeded'
 
   /** The limit that refused the payment. */
   readonly limit: PaymentLimitExceededError.Limit
@@ -867,8 +883,9 @@ export declare namespace PaymentLimitExceededError {
  * quoted amount is under 0.01. A route made with `compose()` drops only that offer and serves the
  * others. A route with one method fails the request with this error.
  */
-export class OfferUnavailableError extends Error {
+export class OfferUnavailableError extends MppxError {
   override readonly name = 'OfferUnavailableError'
+  readonly code = 'offer_unavailable'
 }
 
 /**
