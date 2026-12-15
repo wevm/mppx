@@ -151,7 +151,12 @@ export type Mppx<
     name: name,
     handler: Fetch.ClientEventHandler<FlattenMethods<methods>, name, EventResponseOf<transport>>,
   ): Fetch.Unsubscribe
-  /** Register a handler for received payment challenges. */
+  /**
+   * Register a handler for received payment challenges.
+   *
+   * @deprecated Use `mppx.on('challenge.received', handler)`. Returning a credential from the
+   * handler is also deprecated: decide how to pay in `onChallenge`.
+   */
   onChallengeReceived(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -159,7 +164,11 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for created credentials. */
+  /**
+   * Register a handler for created credentials.
+   *
+   * @deprecated Use `mppx.on('credential.created', handler)`. Will be removed in a later release.
+   */
   onCredentialCreated(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -167,7 +176,11 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for failed automatic payment handling. */
+  /**
+   * Register a handler for failed automatic payment handling.
+   *
+   * @deprecated Use `mppx.on('payment.failed', handler)`. Will be removed in a later release.
+   */
   onPaymentFailed(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -175,7 +188,11 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for payment retry responses. */
+  /**
+   * Register a handler for payment retry responses.
+   *
+   * @deprecated Use `mppx.on('payment.response', handler)`. Will be removed in a later release.
+   */
   onPaymentResponse(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -706,6 +723,9 @@ export declare namespace create {
      * Called when a 402 challenge is received and no event handler supplies a credential, before
      * paying. Return a credential to send it, `undefined` to pay with the method's default
      * credential, or `false` to decline: nothing is paid and the 402 response is returned.
+     *
+     * This is the one place to decide whether and how to pay. Use events (`mppx.on(...)`) only to
+     * observe payments.
      */
     onChallenge?:
       | ((
