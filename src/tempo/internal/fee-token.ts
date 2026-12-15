@@ -172,25 +172,30 @@ export async function resolveFeeToken(parameters: {
     for (const token of candidateTokens ?? []) pushUnique(tokens, token, allowedTokens)
 
   let funded: Address | undefined
-  let unread: Address | undefined
+  const unread: Address[] = []
   const empty: Address[] = []
   for (const token of tokens) {
     const balance = await getBalance(client, account, token)
-    if (balance === undefined) unread ??= token
+    if (balance === undefined) unread.push(token)
     if (balance === 0n) empty.push(token)
     if (balance === undefined || balance === 0n) continue
     if (minBalance === undefined || balance >= minBalance) return token
     funded ??= token
   }
 
-  // A fallback whose balance was read as 0 would fail the preflight, so it
-  // never wins over a funded or unread token.
   const fallback = fallbackFeeToken(tokens)
-  const usable =
-    fallback && !empty.some((token) => TempoAddress.isEqual(token, fallback)) ? fallback : undefined
+  const includes = (list: readonly Address[], token: Address | undefined) =>
+    !!token && list.some((item) => TempoAddress.isEqual(item, token))
 
   // A balance known to be below the gas budget fails the preflight, so when
-  // another balance could not be read, a usable fallback beats it.
-  if (funded) return unread && usable ? usable : funded
-  return usable ?? unread ?? fallback
+  // another balance could not be read, an unread token beats it: the fallback
+  // when its own balance could not be read, else the first unread token.
+  if (funded) {
+    if (unread.length === 0) return funded
+    return includes(unread, fallback) ? fallback : unread[0]
+  }
+  // A fallback whose balance was read as 0 would fail the preflight, so an
+  // unread token beats it.
+  if (includes(empty, fallback)) return unread[0] ?? fallback
+  return fallback ?? unread[0]
 }
