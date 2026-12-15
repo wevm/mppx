@@ -13,7 +13,8 @@ const NETWORK_CONFIG: Record<stripe.Network, { stripeNetworkName: string; tokenD
 /**
  * Records a crypto payment as a Stripe PaymentIntent using transaction_verification mode.
  * If Stripe rejects caller-provided optional fields, retries once without them.
- * Errors are logged but never thrown (the returned Promise always resolves).
+ * Errors are logged and passed to `onRecordError`, but never thrown (the returned Promise always
+ * resolves).
  */
 export function recordCryptoPayment(
   client: StripeClient,
@@ -24,10 +25,18 @@ export function recordCryptoPayment(
     connect?: ConnectConfig
     analyticsMetadata: Record<string, string>
     paymentIntentOptions?: PaymentIntent.Options | undefined
+    onRecordError?: stripe.OnRecordError | undefined
   },
 ): Promise<void> {
-  const { network, reference, amount, connect, analyticsMetadata, paymentIntentOptions } =
-    parameters
+  const {
+    network,
+    reference,
+    amount,
+    connect,
+    analyticsMetadata,
+    paymentIntentOptions,
+    onRecordError,
+  } = parameters
   const { customer, hooks, metadata, receipt_email } = paymentIntentOptions ?? {}
   const amountCents = toAmountCents(network, amount)
   if (amountCents < 1) {
@@ -72,8 +81,20 @@ export function recordCryptoPayment(
     })
     .then(
       () => {},
-      (err) => {
+      async (err) => {
         console.error('[stripe] failed to record crypto payment:', err)
+        if (!onRecordError) return
+        try {
+          await onRecordError(err, {
+            amount,
+            ...(connect && { connect }),
+            metadata: { ...analyticsMetadata, ...metadata },
+            network,
+            reference,
+          })
+        } catch (hookError) {
+          console.error('[stripe] onRecordError threw:', hookError)
+        }
       },
     )
 }

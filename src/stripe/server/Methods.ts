@@ -50,6 +50,30 @@ export declare namespace stripe {
     connect?: ConnectConfig
     depositAddresses?: Partial<Record<Network, string>> | ((network: Network) => Promise<string>)
     metadata?: Record<string, string> | undefined
+    /**
+     * Called when mppx fails to record a settled crypto payment as a Stripe PaymentIntent. The
+     * buyer has paid and got their response, so the money is in the deposit address without a
+     * PaymentIntent. `payment` has what `stripe.recordPayment()` needs to record it later, such
+     * as from a queue. Errors it throws are logged.
+     */
+    onRecordError?: OnRecordError | undefined
+  }
+
+  /** Called when mppx fails to record a settled crypto payment in Stripe. */
+  type OnRecordError = (error: unknown, payment: RecordErrorPayment) => void | Promise<void>
+
+  /** A settled payment mppx couldn't record: pass it to `stripe.recordPayment()` to retry. */
+  type RecordErrorPayment = {
+    /** Amount in the token's raw units (6 decimals). */
+    amount: string
+    /** Stripe Connect settings, when the payment belongs to a connected account. */
+    connect?: ConnectConfig | undefined
+    /** PaymentIntent metadata mppx sent. */
+    metadata: Record<string, string>
+    /** Network the payment settled on. */
+    network: Network
+    /** Transaction hash of the settled payment. */
+    reference: string
   }
 }
 
@@ -229,6 +253,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     connect,
     depositAddresses,
     metadata,
+    onRecordError,
     store,
   } = parameters
   if (!client.rawRequest)
@@ -258,8 +283,20 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     livemode ? tempoDefaults.tokens.usdc : tempoDefaults.tokens.pathUsd
   ) as `0x${string}`
   const hostedTempoFeePayer = hostedFeePayer && livemode ? HostedFeePayer.create(client) : undefined
-  const tempoPaymentHandler = createPaymentSuccessHandler(client, 'tempo', connect, metadata)
-  const basePaymentHandler = createPaymentSuccessHandler(client, 'base', connect, metadata)
+  const tempoPaymentHandler = createPaymentSuccessHandler(
+    client,
+    'tempo',
+    connect,
+    metadata,
+    onRecordError,
+  )
+  const basePaymentHandler = createPaymentSuccessHandler(
+    client,
+    'base',
+    connect,
+    metadata,
+    onRecordError,
+  )
 
   // All stripe-managed crypto rails use 6-decimal stablecoins. Reject amounts
   // below 1 cent since Stripe cannot record them.
@@ -303,7 +340,13 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       storeKeyPrefix?: string | undefined
     }
     const handler = callMetadata
-      ? createPaymentSuccessHandler(client, 'tempo', connect, { ...metadata, ...callMetadata })
+      ? createPaymentSuccessHandler(
+          client,
+          'tempo',
+          connect,
+          { ...metadata, ...callMetadata },
+          onRecordError,
+        )
       : tempoPaymentHandler
     return withPaymentIntentInput(
       tempoCharge({
@@ -362,7 +405,13 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   ): Method.AnyServer {
     const { recipient, x402, metadata: callMetadata, ...rest } = params
     const handler = callMetadata
-      ? createPaymentSuccessHandler(client, 'base', connect, { ...metadata, ...callMetadata })
+      ? createPaymentSuccessHandler(
+          client,
+          'base',
+          connect,
+          { ...metadata, ...callMetadata },
+          onRecordError,
+        )
       : basePaymentHandler
     return withPaymentIntentInput(
       evmCharge({
@@ -432,6 +481,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
           network as stripe.Network,
           connect,
           metadata,
+          onRecordError,
         )
         for (const m of toArray(factory(address))) {
           const onPaymentSuccess = m.onPaymentSuccess
@@ -554,6 +604,7 @@ function createPaymentSuccessHandler(
   network: stripe.Network,
   connect?: ConnectConfig,
   metadata?: Record<string, string>,
+  onRecordError?: stripe.OnRecordError,
 ) {
   return (params: {
     challenge?: any
@@ -586,6 +637,7 @@ function createPaymentSuccessHandler(
         ...(Object.keys(resolvedPaymentIntentOptions).length > 0 && {
           paymentIntentOptions: resolvedPaymentIntentOptions,
         }),
+        ...(onRecordError && { onRecordError }),
       })
     }
   }

@@ -122,6 +122,48 @@ describe('recordCryptoPayment', () => {
       expect.any(Error),
     )
   })
+
+  test('passes a failed recording to onRecordError with what recordPayment needs', async () => {
+    const failure = new Error('No such deposit address')
+    const create = vi.fn().mockRejectedValue(failure)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onRecordError = vi.fn()
+
+    await recordCryptoPayment(createClient(create), {
+      amount: '500000',
+      network: 'base',
+      analyticsMetadata: { machine_payment: 'true' },
+      paymentIntentOptions: { metadata: { order: 'o_1' } },
+      reference: '0xtx123',
+      onRecordError,
+    })
+
+    expect(onRecordError).toHaveBeenCalledExactlyOnceWith(failure, {
+      amount: '500000',
+      metadata: { machine_payment: 'true', order: 'o_1' },
+      network: 'base',
+      reference: '0xtx123',
+    })
+  })
+
+  test('logs an onRecordError that throws instead of rejecting', async () => {
+    const create = vi.fn().mockRejectedValue(new Error('Connection reset'))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const hookError = new Error('queue down')
+
+    await expect(
+      recordCryptoPayment(createClient(create), {
+        amount: '500000',
+        network: 'tempo',
+        analyticsMetadata: {},
+        reference: '0xtx123',
+        onRecordError: () => {
+          throw hookError
+        },
+      }),
+    ).resolves.toBeUndefined()
+    expect(error).toHaveBeenCalledWith('[stripe] onRecordError threw:', hookError)
+  })
 })
 
 describe('recordPayment', () => {
