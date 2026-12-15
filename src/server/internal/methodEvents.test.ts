@@ -61,4 +61,33 @@ describe('MethodEvents', () => {
     }
     expect(emitter.size()).toBe(0)
   })
+
+  test('keeps forwarding to an Mppx while only its on() is reachable', async () => {
+    v8.setFlagsFromString('--expose_gc')
+    const gc = vm.runInNewContext('gc') as () => void
+    const Mppx = await import('../Mppx.js')
+    const emitter = MethodEvents.create()
+    const method = { intent: 'session', name: 'tempo' }
+    const received: unknown[] = []
+    const on = (() => {
+      const handlerMethod = { ...method, schema: {} }
+      MethodEvents.attach(handlerMethod, emitter)
+      const mppx = Mppx.create({
+        methods: [handlerMethod as never],
+        realm: 'api.example.com',
+        secretKey: 'test-secret-key-test-secret-key-32',
+      })
+      return mppx.on
+    })()
+    on('settlement.success', (context) => {
+      received.push(context.delta)
+    })
+    for (let i = 0; i < 10; i++) {
+      gc()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(emitter.size()).toBe(1)
+    await emitter.emit('settlement.success', { delta: 1n })
+    expect(received).toEqual([1n])
+  })
 })

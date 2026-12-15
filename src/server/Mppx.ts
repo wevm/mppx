@@ -2476,6 +2476,8 @@ type ServerEventDispatcher<
   ): Unsubscribe
 }
 
+const dispatcherKey = Symbol('dispatcher')
+
 /** Dispatches instance events and scopes success hooks to the supplied configured method. */
 function createServerEventDispatcher<
   methods extends readonly Method.Method[],
@@ -2505,7 +2507,7 @@ function createServerEventDispatcher<
     }
   }
 
-  return {
+  const dispatcher: ServerEventDispatcher<methods, transport> = {
     async emit(name, context, method) {
       if (name === 'payment.success' && method?.onPaymentSuccess) {
         const success = context as PaymentSuccessContext
@@ -2527,6 +2529,10 @@ function createServerEventDispatcher<
     },
     on,
   }
+  // Methods hold this dispatcher weakly to forward settlement events. `on` and every unsubscribe
+  // it returns reach `handlers`, so this keeps the dispatcher alive while anyone can still listen.
+  Object.defineProperty(handlers, dispatcherKey, { value: dispatcher })
+  return dispatcher
 }
 
 function toServerEventEnvelope<
