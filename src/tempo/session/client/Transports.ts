@@ -573,6 +573,28 @@ export function isTip1034SessionChallenge(
   )
 }
 
+/**
+ * Returns the first TIP-1034 session challenge in `challenges` that `accepts` returns true for,
+ * or the first one when `accepts` is omitted. A server can offer one session challenge per
+ * currency, so callers pass `accepts` to pick the one in a currency they can pay or that their
+ * channel is in, instead of the server's first offer.
+ */
+export function selectSessionChallenge(
+  challenges: readonly Challenge.Challenge[],
+  accepts?: ((challenge: TempoSessionChallenge) => boolean) | undefined,
+): TempoSessionChallenge | undefined {
+  for (const challenge of challenges)
+    if (isTip1034SessionChallenge(challenge) && (!accepts || accepts(challenge))) return challenge
+  return undefined
+}
+
+/** Accepts a session challenge in `token`, the currency of an existing channel. */
+export function inCurrency(token: string) {
+  return (challenge: TempoSessionChallenge) =>
+    typeof challenge.request.currency === 'string' &&
+    challenge.request.currency.toLowerCase() === token.toLowerCase()
+}
+
 /** Reads a server-provided session snapshot from challenge method details. */
 export function getSessionSnapshot(challenge: TempoSessionChallenge): SessionSnapshot | undefined {
   return Constants.getMethodDetail<SessionSnapshot>(
@@ -858,7 +880,12 @@ async function postManagementCredential(parameters: {
   }
   const response = await post(parameters.challenge)
   if (response.status !== 402) return response
-  const challenge = Challenge.fromResponseList(response).find(isTip1034SessionChallenge)
+  // A fresh challenge in the channel's own currency: the credential manages that channel.
+  const token = parameters.context.descriptor?.token
+  const challenge = selectSessionChallenge(
+    Challenge.fromResponseList(response),
+    token ? inCurrency(token) : undefined,
+  )
   return challenge ? post(challenge) : response
 }
 
@@ -927,14 +954,18 @@ export function resolveRetryHttpPaymentContext(parameters: {
   channel: ChannelEntry | null
   response: Response
 }): RetryHttpPaymentContext | undefined {
-  const challenge = Challenge.fromResponseList(parameters.response).find(isTip1034SessionChallenge)
+  const { channel } = parameters
+  if (!channel?.descriptor) return undefined
+  // The challenge whose snapshot is this channel's, not just the first offer: a server that
+  // offers several currencies snapshots the channel only in its own currency's challenge.
+  const challenge = selectSessionChallenge(
+    Challenge.fromResponseList(parameters.response),
+    (candidate) => getSessionSnapshot(candidate)?.channelId === channel.channelId,
+  )
   if (!challenge) return undefined
 
   const snapshot = getSessionSnapshot(challenge)
   if (!snapshot) return undefined
-
-  const { channel } = parameters
-  if (!channel?.descriptor || channel.channelId !== snapshot.channelId) return undefined
 
   return { channel, challenge, snapshot }
 }
@@ -990,7 +1021,11 @@ export async function closeHttpSession(
 
   let response = await postClose(parameters.target.challenge)
   if (response.status === 402) {
-    const challenge = Challenge.fromResponseList(response).find(isTip1034SessionChallenge)
+    // A fresh challenge in the closing channel's currency.
+    const challenge = selectSessionChallenge(
+      Challenge.fromResponseList(response),
+      inCurrency(parameters.target.channel.descriptor.token),
+    )
     if (challenge) {
       parameters.setChallenge?.(challenge)
       response = await postClose(challenge, true)
@@ -1342,6 +1377,11 @@ export type CreateWebSocketCredential = (
 
 /** Inputs for probing and authorizing a paid WebSocket session. */
 export type PrepareWebSocketSessionParameters = {
+  /**
+   * Whether the client can pay a session challenge, such as one in an allowed currency. The probe
+   * selects the first session challenge it accepts. @default the first session challenge
+   */
+  acceptChallenge?: ((challenge: TempoSessionChallenge) => boolean) | undefined
   /** Creates the opening session credential. */
   createSessionCredential: CreateWebSocketCredential
   /** Fetch implementation used for the HTTP 402 probe. */
@@ -1487,10 +1527,13 @@ export async function probeWebSocketSession(
     )
   }
 
-  const challenge = Challenge.fromResponseList(probe).find(isTip1034SessionChallenge)
+  const challenges = Challenge.fromResponseList(probe)
+  const challenge = selectSessionChallenge(challenges, parameters.acceptChallenge)
   if (!challenge) {
     throw new Error(
-      'No payment challenge received from HTTP endpoint for this WebSocket URL. The server may not require payment or did not advertise a challenge.',
+      challenges.some(isTip1034SessionChallenge)
+        ? 'No session challenge from this WebSocket URL is acceptable to this client, for example none is in an allowed currency.'
+        : 'No payment challenge received from HTTP endpoint for this WebSocket URL. The server may not require payment or did not advertise a challenge.',
     )
   }
 
