@@ -2,4 +2,4 @@
 'mppx': patch
 ---
 
-Changed the 402 an x402 route sends a stock x402 client (such as `@x402/fetch` or purl) under the default `routeBinding: 'required'` to say the route takes only route-bound payments and to pay with an mppx client, and added a one-time server warning naming `x402: { routeBinding: 'resource' }` as the way to accept those clients.
+Changed the default x402 `routeBinding` from `'required'` to `'resource'`, so stock x402 clients (such as `@x402/fetch` and purl) can pay scoped routes, including Stripe's Base rail, without extra options. Such a payment is bound to its route only by x402's unsigned `resource` echo, a design limitation of x402; use MPP, or set `x402: { routeBinding: 'required' }`, for stronger guarantees. Under `'required'`, a stock client's 402 now says the route takes only route-bound payments.

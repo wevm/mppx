@@ -158,8 +158,29 @@ describe('x402 evm charge route binding', () => {
   const url = 'https://example.com/paid-scoped'
   const scope = 'GET /paid-scoped'
 
-  test('a scoped charge requires a route-bound nonce by default', async () => {
+  test('a scoped charge takes a stock x402 client by default', async () => {
     const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', scope })
+
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    expect(reached).toEqual(['verify', 'settle'])
+  })
+
+  test("`routeBinding: 'required'` asks a stock client for a route-bound nonce", async () => {
+    const { mppx, reached } = createMppx({ routeBinding: 'required' })
     const route = mppx.evm.charge({ amount: '0.25', scope })
 
     const challenged = await route(request(url))
@@ -190,33 +211,6 @@ describe('x402 evm charge route binding', () => {
       'Payment verification failed: this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client.',
     )
     expect(reached).toEqual([])
-  })
-
-  test('tells the server once how to accept stock x402 clients', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const { mppx } = createMppx()
-      const route = mppx.evm.charge({ amount: '0.25', scope })
-      for (let i = 0; i < 2; i++) {
-        const challenged = await route(request(url))
-        if (challenged.status !== 402) throw new Error()
-        const challenge = readChallenge(challenged.challenge)
-        await route(
-          request(
-            url,
-            await thirdPartyCredential({
-              accepted: challenge.accepts[0]!,
-              resource: challenge.resource,
-            }),
-          ),
-        )
-      }
-      const warnings = warn.mock.calls.filter(([m]) => String(m).includes('routeBinding'))
-      expect(warnings).toHaveLength(1)
-      expect(String(warnings[0]![0])).toContain("x402: { routeBinding: 'resource' }")
-    } finally {
-      warn.mockRestore()
-    }
   })
 
   test("`routeBinding: 'resource'` requires the resource to be echoed", async () => {

@@ -75,7 +75,7 @@ export type Options = {
    * - `'required'` — every credential must carry `extensions.mppx` and the
    *   route-bound nonce. Only clients that implement mppx's binding can pay:
    *   stock x402 clients such as `@x402/fetch` and purl get a 402 on scoped
-   *   routes, and the server logs a one-time warning naming this option.
+   *   routes.
    *
    * `'resource'` is weaker for clients that don't bind: `resource` sits outside
    * the EIP-3009 signature, so a holder of a valid payload could re-present it at
@@ -83,7 +83,11 @@ export type Options = {
    * and client bugs, not an active attacker. A Challenge with a body digest
    * needs `extensions.mppx` either way: x402 itself binds no request body.
    *
-   * @default 'required'
+   * The default is `'resource'` so stock x402 clients work. This weaker binding is a
+   * design limitation of x402, not something mppx can close for those clients: use
+   * MPP (or set `'required'`) for stronger security guarantees.
+   *
+   * @default 'resource'
    */
   routeBinding?: RouteBindingMode | undefined
   /**
@@ -139,7 +143,10 @@ export function resolveOptions(parameters: {
       ? { facilitator: resolveFacilitator(parameters.options) }
       : {}),
     maxTimeoutSeconds: parameters.options?.maxTimeoutSeconds ?? 300,
-    routeBinding: parameters.options?.routeBinding ?? 'required',
+    // x402 binds a payment to its route only through the unsigned `resource` echo, a design
+    // limitation of x402. Defaulting to it keeps stock x402 clients working; MPP, or
+    // `routeBinding: 'required'`, gives stronger guarantees.
+    routeBinding: parameters.options?.routeBinding ?? 'resource',
     ...(parameters.options?.siwx ? { siwx: parameters.options.siwx } : {}),
   }
 }
@@ -194,18 +201,6 @@ function sharedSupportCheck(config: ResolvedOptions): (network: string) => Promi
     supportChecks.set(facilitator, check)
   }
   return check
-}
-
-/** Configs already warned about rejecting a stock x402 client, so each warns once. */
-const warnedUnboundClient = new WeakSet<ResolvedOptions>()
-
-/** Tells the server, once per method, how to accept stock x402 clients it is rejecting. */
-function warnUnboundClient(config: ResolvedOptions) {
-  if (warnedUnboundClient.has(config)) return
-  warnedUnboundClient.add(config)
-  console.warn(
-    "mppx: rejected an x402 payment without mppx route binding, as a stock x402 client (such as @x402/fetch or purl) sends. To accept these clients, set `x402: { routeBinding: 'resource' }` on the method (see its docs for the trade-off). This warning is shown once.",
-  )
 }
 
 /** Creates the x402 wire path for an EVM charge method. */
@@ -273,7 +268,6 @@ export function createPath(
       // third-party wallets. Under 'resource' such a credential falls through to
       // the binding x402 itself defines instead of being rejected outright.
       if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required') {
-        warnUnboundClient(config)
         throw new VerificationFailedError({
           reason:
             'this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client',
