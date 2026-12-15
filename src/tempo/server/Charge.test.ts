@@ -3294,6 +3294,76 @@ describe('tempo', () => {
     })
 
     test.each([
+      { failing: 'eth_call', stage: 'preflightSponsorship' },
+      { failing: 'eth_sendRawTransactionSync', stage: 'sendRawTransaction' },
+    ])('behavior: reports the $stage stage of a failed payment', async ({ failing, stage }) => {
+      let calls = 0
+      const interceptingClient = createClient({
+        account: accounts[0],
+        chain: client.chain,
+        transport: custom({
+          async request(args: any) {
+            // Fail the final sponsored simulation, or the broadcast.
+            if (args.method === failing && (failing !== 'eth_call' || ++calls >= 2))
+              throw new Error('execution reverted: stage fixture')
+            return client.transport.request(args)
+          },
+        }),
+      })
+      const server = Mppx_server.create({
+        methods: [
+          tempo_server.charge({
+            getClient() {
+              return interceptingClient
+            },
+            currency: asset,
+            account: accounts[0],
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const failures: { stage?: string | undefined; error: Error }[] = []
+      server.onPaymentFailed((context) => {
+        failures.push(context)
+      })
+      const mppx = Mppx_client.create({
+        polyfill: false,
+        methods: [
+          tempo_client({
+            account: accounts[1],
+            getClient() {
+              return client
+            },
+          }),
+        ],
+      })
+      const httpServer = await Http.createServer(async (req, res) => {
+        const result = await Mppx_server.toNodeListener(
+          server.charge({
+            feePayer: accounts[0],
+            amount: '1',
+            currency: asset,
+            recipient: accounts[0].address,
+          }),
+        )(req, res)
+        if (result.status === 402) return
+        res.end('OK')
+      })
+
+      const challengeResponse = await fetch(httpServer.url)
+      const credential = await mppx.createCredential(challengeResponse)
+      const authResponse = await fetch(httpServer.url, {
+        headers: { Authorization: credential },
+      })
+
+      expect(authResponse.status).not.toBe(200)
+      expect(failures.map((failure) => failure.stage)).toEqual([stage])
+
+      httpServer.close()
+    })
+
+    test.each([
       // The localnet sponsor holds OUSD, the first default fee token, covering gas.
       { allowedFeeTokens: undefined, feeToken: undefined, expected: defaults.tokens.ousd },
       { allowedFeeTokens: [asset], feeToken: undefined, expected: asset },

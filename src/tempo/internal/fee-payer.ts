@@ -6,6 +6,7 @@ import { decodeFunctionData, encodeFunctionData, maxUint256, toFunctionSelector,
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 
 import { PaymentSimulationError } from '../../Errors.js'
+import * as PaymentStage from '../../internal/PaymentStage.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
 import { escrowAbi } from '../session/precompile/escrow.abi.js'
 import * as TempoAddress_internal from './address.js'
@@ -447,13 +448,16 @@ export async function preflightSponsorship<sponsorship extends PreflightSponsors
   try {
     await simulate(simulationTransaction(transaction, { feePayer: true }))
   } catch (cause) {
-    if (isTransportError(cause)) throw cause
-    throw new PaymentSimulationError({
-      cause,
-      paymentToken,
-      phase: 'sender',
-      sender: transaction.from,
-    })
+    if (isTransportError(cause)) throw PaymentStage.tag(cause, 'preflightSponsorship')
+    throw PaymentStage.tag(
+      new PaymentSimulationError({
+        cause,
+        paymentToken,
+        phase: 'sender',
+        sender: transaction.from,
+      }),
+      'preflightSponsorship',
+    )
   }
   const completed = await complete()
   const { gas } = completed.transaction as { gas?: bigint | undefined }
@@ -494,15 +498,18 @@ export async function preflightSponsorship<sponsorship extends PreflightSponsors
       gas !== undefined &&
       simulatedGas !== undefined &&
       simulatedGas < gas + sponsoredSimulationGasBuffer
-    if (isTransportError(error)) throw error
+    if (isTransportError(error)) throw PaymentStage.tag(error, 'preflightSponsorship')
     if (!unpadded || !isOutOfGasError(error))
-      throw new PaymentSimulationError({
-        cause: error,
-        feePayer: TempoAddress.resolve(completed.feePayer),
-        paymentToken,
-        phase: 'sponsored',
-        sender: transaction.from,
-      })
+      throw PaymentStage.tag(
+        new PaymentSimulationError({
+          cause: error,
+          feePayer: TempoAddress.resolve(completed.feePayer),
+          paymentToken,
+          phase: 'sponsored',
+          sender: transaction.from,
+        }),
+        'preflightSponsorship',
+      )
   }
   return completed
 }
