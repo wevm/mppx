@@ -9,6 +9,8 @@ export type Dispatcher = {
 /** @internal Forwards a method's events to every `Mppx` instance it is configured on. */
 export type Emitter = {
   emit(name: Name, payload: object): Promise<void>
+  /** Number of live subscriptions. */
+  size(): number
   subscribe(dispatcher: Dispatcher, method: Readonly<{ intent: string; name: string }>): void
 }
 
@@ -17,11 +19,17 @@ const key = Symbol.for('mppx.server.methodEvents')
 
 /** @internal Creates an emitter for one server method. */
 export function create(): Emitter {
-  // Held weakly so a method shared by short-lived `Mppx` instances does not keep them alive.
-  const subscribers = new Set<{
+  type Subscriber = {
     dispatcher: WeakRef<Dispatcher>
     method: Readonly<{ intent: string; name: string }>
-  }>()
+  }
+  // Held weakly so a method shared by short-lived `Mppx` instances does not keep them alive. A
+  // collected instance's entry is removed when it is collected, so the set tracks live instances.
+  const subscribers = new Set<Subscriber>()
+  const subscribed = new WeakSet<Dispatcher>()
+  const registry = new FinalizationRegistry<Subscriber>((subscriber) => {
+    subscribers.delete(subscriber)
+  })
   return {
     async emit(name, payload) {
       for (const subscriber of [...subscribers]) {
@@ -37,18 +45,25 @@ export function create(): Emitter {
         )
       }
     },
+    size() {
+      return subscribers.size
+    },
     subscribe(dispatcher, method) {
-      for (const subscriber of subscribers) if (subscriber.dispatcher.deref() === dispatcher) return
-      subscribers.add({
+      if (subscribed.has(dispatcher)) return
+      subscribed.add(dispatcher)
+      const subscriber: Subscriber = {
         dispatcher: new WeakRef(dispatcher),
         method: Object.freeze({ intent: method.intent, name: method.name }),
-      })
+      }
+      subscribers.add(subscriber)
+      registry.register(dispatcher, subscriber)
     },
   }
 }
 
 /** @internal Attaches an emitter to the method object `Mppx.create` receives. */
 export function attach(method: object, emitter: Emitter): void {
+  // Enumerable so object spreads of the method copy it.
   Object.defineProperty(method, key, { enumerable: true, value: emitter })
 }
 

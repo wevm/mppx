@@ -1,3 +1,6 @@
+import * as v8 from 'node:v8'
+import * as vm from 'node:vm'
+
 import { describe, expect, test } from 'vp/test'
 
 import * as MethodEvents from './methodEvents.js'
@@ -42,5 +45,20 @@ describe('MethodEvents', () => {
     expect(MethodEvents.get(method)).toBe(emitter)
     expect(MethodEvents.get({ ...method })).toBe(emitter)
     expect(Object.keys(method)).toEqual([])
+  })
+
+  test('drops a collected dispatcher without waiting for an emit', async () => {
+    v8.setFlagsFromString('--expose_gc')
+    const gc = vm.runInNewContext('gc') as () => void
+    const emitter = MethodEvents.create()
+    const subscribe = () =>
+      emitter.subscribe({ async emit() {} }, { intent: 'session', name: 'tempo' })
+    subscribe()
+    expect(emitter.size()).toBe(1)
+    for (let i = 0; i < 50 && emitter.size() > 0; i++) {
+      gc()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(emitter.size()).toBe(0)
   })
 })
