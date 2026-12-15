@@ -647,7 +647,10 @@ export function create<
   function createGroupedHandler(group: readonly Method.AnyServer[]) {
     return (options: Record<string, unknown>) => {
       // Types can't tell one method from several here (`tempo({ currencies })` gives either).
-      if (options.settle === 'after-handler')
+      if (
+        options.settle === 'after-handler' &&
+        group.some((method) => !requestSchemaHasKey(method.schema.request, 'settle'))
+      )
         throw new TypeError(
           `settle: 'after-handler' needs a route with one method, but ${group[0]!.intent}() offers ${group.length}: ${group.map((method) => `${method.name}/${method.intent}`).join(', ')}. Use one of them, such as mppx['${group[0]!.name}/${group[0]!.intent}'](), instead.`,
         )
@@ -1197,18 +1200,34 @@ export declare namespace create {
  * Parses a route's payment options when the route is defined. A Zod error's message is its issue
  * array as JSON, so rethrow it as one readable line naming the route's method and each bad field.
  */
-/** Whether a request schema (an object, possibly piped or optional) declares `key` itself. */
-function requestSchemaHasKey(schema: unknown, key: string): boolean {
-  for (let current = schema as any, depth = 0; current && depth < 8; depth++) {
-    const def = current._zod?.def
-    if (!def) return false
-    if (def.type === 'object') return Object.hasOwn(def.shape ?? {}, key)
-    if (def.type === 'pipe') current = def.in
-    else if (def.type === 'optional' || def.type === 'nullable') current = def.innerType
-    else return false
-  }
+/**
+ * Whether a request schema (an object, possibly piped, optional or intersected) declares `key`
+ * itself.
+ */
+function requestSchemaHasKey(schema: unknown, key: string, depth = 0): boolean {
+  const def = (schema as any)?._zod?.def
+  if (!def || depth > 8) return false
+  if (def.type === 'object') return Object.hasOwn(def.shape ?? {}, key)
+  if (def.type === 'pipe') return requestSchemaHasKey(def.in, key, depth + 1)
+  if (def.type === 'optional' || def.type === 'nullable')
+    return requestSchemaHasKey(def.innerType, key, depth + 1)
+  if (def.type === 'intersection')
+    return (
+      requestSchemaHasKey(def.left, key, depth + 1) ||
+      requestSchemaHasKey(def.right, key, depth + 1)
+    )
   return false
 }
+
+/** Adds `private` to a `Cache-Control` value, as the HTTP transport does for a Receipt. */
+function withPrivateCacheControl(value: string | null): string {
+  if (!value) return 'private'
+  const directives = value.split(',').map((directive) => directive.trim().toLowerCase())
+  return directives.includes('private') ? value : `${value}, private`
+}
+
+/** Seconds an after-handler authorization must stay valid past admission, to settle it later. */
+const afterHandlerMinValidSeconds = 60n
 
 /**
  * Process-local claims on Credentials answered by `settle: 'after-handler'` routes, so one
@@ -1337,27 +1356,39 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
     // request input, which stays in the request.
     const digest = typeof rest.digest === 'boolean' ? rest.digest : undefined
     if (digest !== undefined) delete rest.digest
-    // `settle` is the route option only with one of its values, and only when the Method's request
-    // has no `settle` input of its own; anything else stays in the request.
+    // `settle` is the route option unless the Method's request has a `settle` input of its own.
     const settleOption =
-      (rest.settle === 'after-handler' || rest.settle === 'before-handler') &&
-      !requestSchemaHasKey(method.schema.request, 'settle')
+      'settle' in rest && !requestSchemaHasKey(method.schema.request, 'settle')
         ? rest.settle
         : undefined
-    if (settleOption !== undefined) delete rest.settle
+    if ('settle' in rest && settleOption !== undefined) delete rest.settle
+    if (
+      settleOption !== undefined &&
+      settleOption !== 'after-handler' &&
+      settleOption !== 'before-handler'
+    )
+      throw new TypeError(
+        `Invalid settle option ${JSON.stringify(settleOption)}: use 'before-handler' or 'after-handler'.`,
+      )
     const settleAfterHandler = settleOption === 'after-handler'
-    if (settleAfterHandler && !(broadcast && validate))
-      throw new TypeError(
-        `${method.name}/${method.intent} can't settle after the handler: it has no separate validate and broadcast.`,
+    if (settleAfterHandler) {
+      // Only mppx's own evm charge with an x402 facilitator: its `/verify` checks the payer can
+      // pay before the handler runs. Sessions, management Credentials (`respond`) and custom
+      // settlers can't wait for the handler.
+      if (
+        method.name !== 'evm' ||
+        method.intent !== 'charge' ||
+        !(method as { _verifiesBeforeSettle?: boolean })._verifiesBeforeSettle ||
+        !(broadcast && validate) ||
+        respond
       )
-    if (settleAfterHandler && (transport.name === 'mcp' || transport.name === 'mcp-sdk'))
-      throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
-    // A session's management Credentials (open, topUp, voucher, close) are answered before the
-    // handler, and its metering runs on the handler's stream, so only charges can wait for it.
-    if (settleAfterHandler && (method.name !== 'evm' || method.intent !== 'charge'))
-      throw new TypeError(
-        `${method.name}/${method.intent} can't settle after the handler: settle: 'after-handler' supports evm/charge (x402) routes only.`,
-      )
+        throw new TypeError(
+          `${method.name}/${method.intent} can't settle after the handler: settle: 'after-handler' supports evm charges settled by an x402 facilitator only.`,
+        )
+      // The HTTP transport, or the evm charge's own HTTP transport (`evm-http`).
+      if (transport.name !== 'http' && transport.name !== 'evm-http')
+        throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
+    }
     const staticMeta = Scope.merge({ meta, scope })
     const internal = {
       ...method,
@@ -2145,10 +2176,42 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
       // The Credential is claimed before the handler runs, so a copy of it, sent again or
       // concurrently, can't run the paid handler while this one is in flight or after it settled.
       // The claim lives in this process: across instances, settlement still accepts it only once.
-      // Keyed on the signed payload, which a copy repeats even when its Challenge is rebuilt (x402).
-      // Hex is compared in lowercase: every hex field of an evm payload (addresses, nonce,
-      // signature) means the same in any case, so a re-cased copy is the same Credential.
-      const claimKey = `${method.name}/${method.intent}:${JSON.stringify(parsedCredential.payload).replace(/0x[0-9a-fA-F]+/g, (hex) => hex.toLowerCase())}`
+      // Keyed on what the token itself spends once (chain, token, payer and EIP-3009 nonce), which
+      // a copy repeats however its payload is re-encoded or its Challenge rebuilt (x402).
+      const authorization = parsedCredential.payload as {
+        from?: unknown
+        nonce?: unknown
+        validBefore?: unknown
+      }
+      const { currency, methodDetails } = parsedCredential.challenge.request as {
+        currency?: unknown
+        methodDetails?: { chainId?: unknown }
+      }
+      const claimKey = [
+        'evm/charge',
+        methodDetails?.chainId,
+        currency,
+        authorization?.from,
+        authorization?.nonce,
+      ]
+        .map((part) => String(part).toLowerCase())
+        .join(':')
+      // The authorization must outlive the handler, or it could expire before it settles and the
+      // handler would have run unpaid.
+      let validBefore: bigint | undefined
+      try {
+        validBefore = BigInt(String(authorization?.validBefore))
+      } catch {}
+      if (
+        validBefore === undefined ||
+        validBefore < BigInt(Math.floor(Date.now() / 1000)) + afterHandlerMinValidSeconds
+      )
+        return fail(
+          new Errors.VerificationFailedError({
+            reason: `authorization must stay valid at least ${afterHandlerMinValidSeconds} seconds to settle after the handler`,
+          }),
+          { recover: false },
+        )
       // A copy gets no Receipt replay either, which would run the handler without settling.
       if (!afterHandlerClaims.claim(claimKey, credential.challenge.expires))
         return fail(new Errors.CredentialReplayedError(), { recover: false })
@@ -2172,7 +2235,16 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
         if (handlerResponse.status >= 400) {
           // Nothing was charged, so the Credential can be used again.
           if (!settled) afterHandlerClaims.release(claimKey)
-          return handlerResponse
+          // Answered for one payer, like a settled route's response: keep it out of shared caches.
+          const headers = new Headers(handlerResponse.headers)
+          headers.set('Cache-Control', withPrivateCacheControl(headers.get('Cache-Control')))
+          return Promise.resolve(
+            new globalThis.Response(handlerResponse.body, {
+              headers,
+              status: handlerResponse.status,
+              statusText: handlerResponse.statusText,
+            }),
+          )
         }
         settled ??= settle().then((result) => {
           if (result.status === 402) {
@@ -3229,12 +3301,14 @@ declare namespace MethodFn {
          * then returns a Promise, and resolves to a 402 if settlement fails. One Credential runs
          * the handler once.
          *
-         * Supports `evm` charges (x402 and EIP-3009 authorizations, including Stripe's Base
-         * rail) only, over HTTP, with an adapter that passes the handler's response to
-         * `withReceipt()`: Hono, Next.js, Elysia's paired hooks (not streamed responses), or
-         * your own code. Other methods, Express, `Mppx.toNodeListener`, `compose()` and an
-         * intent handler that offers several methods (such as `mppx.charge()` with two charge
-         * methods) refuse it.
+         * Supports `evm` charges settled by an x402 facilitator (including Stripe's Base rail)
+         * only, since its `/verify` checks the payer can pay before the handler runs. The
+         * authorization must stay valid at least 60 seconds after the request, so it can settle
+         * after the handler: keep handlers on these routes well under that. Needs HTTP and an
+         * adapter that passes the handler's response to `withReceipt()`: Hono, Next.js or your
+         * own code. Other methods, custom `settle` functions, Express, Elysia,
+         * `Mppx.toNodeListener`, `compose()` and an intent handler that offers several methods
+         * (such as `mppx.charge()` with two charge methods) refuse it.
          * @default 'before-handler'
          */
         settle?: 'before-handler' | 'after-handler' | undefined
@@ -4440,7 +4514,7 @@ export function toNodeListener(
       // The handler runs after this returns, so its response can't decide settlement here.
       if (settlesAfterHandler(result))
         throw new TypeError(
-          "Mppx.toNodeListener doesn't support settle: 'after-handler'. Use a framework middleware (Hono, Next.js or Elysia's afterHandle) or call withReceipt() with the handler's response.",
+          "Mppx.toNodeListener doesn't support settle: 'after-handler'. Use the Hono or Next.js middleware, or call withReceipt() with the handler's response.",
         )
       const managementResponse = await getManagementResponse(
         result as { withReceipt: () => globalThis.Response | Promise<globalThis.Response> },

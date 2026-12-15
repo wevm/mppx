@@ -1542,6 +1542,8 @@ describe('x402 evm charge with settle: after-handler', () => {
 
     expect(response.status).toBe(500)
     expect(response.headers.get('payment-receipt')).toBeNull()
+    expect(response.headers.get('cache-control')).toBe('private')
+    expect(await response.text()).toBe('boom')
     expect(reached).toEqual(['verify'])
   })
 
@@ -1647,6 +1649,62 @@ describe('x402 evm charge with settle: after-handler', () => {
     expect((await route(copy)).status).toBe(402)
     // Refused before it was checked, so the handler never ran for it.
     expect(reached).toEqual(['verify'])
+  })
+
+  test('a copy with a re-encoded validAfter runs the handler once', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    const header = paid.headers.get(x402_Types.paymentSignatureHeader)!
+    const payload = JSON.parse(Buffer.from(header, 'base64').toString())
+    payload.payload.authorization.validAfter = `00${payload.payload.authorization.validAfter}`
+    const copy = request(url, Buffer.from(JSON.stringify(payload)).toString('base64'))
+    expect((await route(copy)).status).toBe(402)
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('refuses an authorization that expires before it could settle', async () => {
+    const { facilitator, reached } = createFacilitator()
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: { facilitator, maxTimeoutSeconds: 30 },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    expect(result.status).toBe(402)
+    expect(reached).toEqual([])
+  })
+
+  test('refuses a custom settle function and an unknown settle value', () => {
+    const custom = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          async settle() {
+            return { reference: `0x${'00'.repeat(32)}` }
+          },
+        } as never),
+      ],
+      secretKey,
+    })
+    expect(() => custom.evm.charge({ amount: '0.25', settle: 'after-handler' })).toThrow(
+      "evm/charge can't settle after the handler",
+    )
+    const { mppx } = createMppx()
+    expect(() => mppx.evm.charge({ amount: '0.25', settle: 'after_handler' } as never)).toThrow(
+      'Invalid settle option "after_handler"',
+    )
   })
 
   test('a failed handler frees the Credential for a retry', async () => {
@@ -1828,7 +1886,7 @@ describe('x402 evm charge with settle: after-handler', () => {
     expect(() =>
       metered.metered.session({ amount: '1', settle: 'after-handler' } as never),
     ).toThrow(
-      "metered/session can't settle after the handler: settle: 'after-handler' supports evm/charge (x402) routes only.",
+      "metered/session can't settle after the handler: settle: 'after-handler' supports evm charges settled by an x402 facilitator only.",
     )
   })
 

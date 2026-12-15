@@ -80,7 +80,7 @@ export type AdapterOptions = {
  * ```
  */
 const afterHandlerUnsupported =
-  "mppx/express doesn't support settle: 'after-handler'. Use Hono, Next.js or Elysia's paired hooks, or call withReceipt() with the handler's response."
+  "mppx/express doesn't support settle: 'after-handler'. Use Hono or Next.js, or call withReceipt() with the handler's response."
 
 export function payment<const intent extends Mppx_internal.AnyMethodFn>(
   intent: intent,

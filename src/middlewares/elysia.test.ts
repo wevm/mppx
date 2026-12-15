@@ -73,7 +73,7 @@ describe('payment', () => {
     },
   )
 
-  test("refuses a streamed response with settle: 'after-handler'", async () => {
+  test("refuses settle: 'after-handler'", async () => {
     const wrap = vi.fn(async (response?: unknown) => {
       if (!response)
         throw Object.assign(new Error('withReceipt() requires a response argument'), {
@@ -92,7 +92,7 @@ describe('payment', () => {
     )
     const response = await app.handle(new Request('http://localhost/'))
     expect(response.status).toBe(500)
-    expect(await response.text()).toContain("can't settle a streamed Elysia response")
+    expect(await response.text()).toContain("mppx/elysia doesn't support settle: 'after-handler'")
     // Released with a failing status, so nothing settles.
     expect((wrap.mock.calls.at(-1)![0] as Response).status).toBe(500)
   })
