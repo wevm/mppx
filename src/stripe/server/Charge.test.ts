@@ -19,13 +19,25 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** A card decline as the Stripe SDK throws it (`StripeCardError`). */
+function stripeCardError() {
+  return Object.assign(new Error('Your card was declined.'), {
+    code: 'card_declined',
+    decline_code: 'stolen_card',
+    rawType: 'card_error',
+    requestId: 'req_decline',
+    statusCode: 402,
+    type: 'StripeCardError',
+  })
+}
+
 function createMockStripeClient(
   overrides?: Partial<{ status: string; id: string; throws: boolean }>,
 ): { client: StripeClient; create: ReturnType<typeof vi.fn> } {
   const { status = 'succeeded', id = 'pi_mock_123', throws = false } = overrides ?? {}
   let callCount = 0
   const create = vi.fn(async () => {
-    if (throws) throw new Error('Stripe API error')
+    if (throws) throw stripeCardError()
     callCount++
     return {
       id,
@@ -639,8 +651,9 @@ describe('stripe.charge with client', () => {
       headers: { Authorization: Credential.serialize(credential) },
     })
     expect(paidResponse.status).toBe(402)
-    const body = (await paidResponse.json()) as { detail: string }
-    expect(body.detail).toContain('Stripe PaymentIntent failed')
+    const body = (await paidResponse.json()) as { code: string; detail: string }
+    expect(body.code).toBe('stripe.card_declined')
+    expect(body.detail).toBe('Payment verification failed: Stripe declined the payment method.')
   })
 
   const invalidConnectCases: readonly {
@@ -735,8 +748,9 @@ describe('stripe.charge with client', () => {
       headers: { Authorization: Credential.serialize(credential) },
     })
     expect(paidResponse.status).toBe(402)
-    const body = (await paidResponse.json()) as { detail: string }
-    expect(body.detail).toContain('Stripe PaymentIntent failed')
+    const body = (await paidResponse.json()) as { code: string; detail: string }
+    expect(body.code).toBe('stripe.card_declined')
+    expect(body.detail).toBe('Payment verification failed: Stripe declined the payment method.')
   })
 
   test('behavior: rejects requires_action status', async () => {
@@ -975,6 +989,198 @@ describe('stripe.charge with client', () => {
     ) as { reference: string }
     expect(decoded.reference).toBe('pi_custom_ref')
   })
+})
+
+describe('stripe.charge failures', () => {
+  /** Pays one Credential against a fresh route and returns the response and the server's error. */
+  async function pay(mode: 'client' | 'fetch', client?: StripeClient) {
+    const server = Mppx.create({
+      methods: [
+        stripe.charge({
+          networkId: 'internal',
+          paymentMethodTypes: ['card'],
+          ...(mode === 'client' ? { client: client! } : { secretKey }),
+        }),
+      ],
+      realm,
+      secretKey,
+    })
+    let failed: Errors.PaymentError | undefined
+    server.on('payment.failed', ({ error }) => {
+      failed = error
+    })
+    const handle = server.charge({ amount: '1', currency: 'usd', decimals: 2 })
+    const first = await handle(new Request('https://example.com'))
+    if (first.status !== 402) throw new Error()
+    const credential = Credential.from({
+      challenge: Challenge.fromResponse(first.challenge),
+      payload: { spt: 'spt_test_token' },
+    })
+    const result = await handle(
+      new Request('https://example.com', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+    if (result.status === 200) throw new Error('expected a failure')
+    const body = (await result.challenge.json()) as Record<string, unknown>
+    return { body, failed, status: result.challenge.status }
+  }
+
+  /** Stripe error bodies, each with the code and outcome mppx reports. */
+  const stripeErrors = [
+    {
+      name: 'card decline',
+      status: 402,
+      error: {
+        code: 'card_declined',
+        decline_code: 'stolen_card',
+        message: 'Your card was declined.',
+        type: 'card_error',
+      },
+      code: 'stripe.card_declined',
+    },
+    {
+      name: 'amount below the minimum',
+      status: 400,
+      error: {
+        code: 'amount_too_small',
+        message: 'Amount must be at least $0.50 usd',
+        param: 'amount',
+        type: 'invalid_request_error',
+      },
+      code: 'stripe.amount_too_small',
+    },
+    {
+      name: 'unusable shared payment token',
+      status: 400,
+      error: {
+        code: 'resource_missing',
+        message: "No such shared_payment_granted_token: 'spt_test_token'",
+        param: 'shared_payment_granted_token',
+        type: 'invalid_request_error',
+      },
+      code: 'stripe.token_rejected',
+    },
+    {
+      name: 'other invalid request',
+      status: 400,
+      error: { message: 'Invalid currency: zzz', param: 'currency', type: 'invalid_request_error' },
+      code: 'stripe.request_rejected',
+    },
+    {
+      name: 'rate limit',
+      status: 429,
+      error: { message: 'Too many requests', type: 'rate_limit_error' },
+      code: 'stripe.request_rejected',
+    },
+  ] as const
+
+  describe.each(['client', 'fetch'] as const)('via %s', (mode) => {
+    function mockStripeError(status: number, error: Record<string, string>) {
+      const { client, create } = createMockStripeClient()
+      if (mode === 'client')
+        create.mockRejectedValueOnce(
+          Object.assign(new Error(error.message), {
+            ...error,
+            rawType: error.type,
+            requestId: 'req_123',
+            statusCode: status,
+            type: 'StripeError',
+          }),
+        )
+      else
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+          Response.json({ error }, { status, headers: { 'request-id': 'req_123' } }),
+        )
+      return client
+    }
+
+    test.each(stripeErrors)('reports a $name as $code, not charged', async (example) => {
+      const { body, failed, status } = await pay(
+        mode,
+        mockStripeError(example.status, example.error),
+      )
+
+      expect(status).toBe(402)
+      expect(body).toMatchObject({
+        code: example.code,
+        type: 'https://paymentauth.org/problems/verification-failed',
+      })
+      // Stripe's message and decline code stay on the server.
+      expect(JSON.stringify(body)).not.toContain(example.error.message)
+      expect(JSON.stringify(body)).not.toContain('stolen_card')
+      const error = Errors.find(failed, Errors.StripeChargeError)
+      expect(error).toMatchObject({
+        code: example.code,
+        outcome: 'not_charged',
+        stripe: {
+          ...('code' in example.error && { code: example.error.code }),
+          requestId: 'req_123',
+          statusCode: example.status,
+          type: example.error.type,
+        },
+      })
+      if (example.code === 'stripe.card_declined')
+        expect(error?.stripe.declineCode).toBe('stolen_card')
+    })
+
+    test('reports a Stripe 5xx as an unknown outcome behind a 500', async () => {
+      const { body, failed, status } = await pay(
+        mode,
+        mockStripeError(500, { message: 'An unknown error occurred', type: 'api_error' }),
+      )
+
+      expect(status).toBe(500)
+      expect(body).toMatchObject({ code: 'internal_payment_error' })
+      expect(Errors.find(failed, Errors.StripeChargeError)).toMatchObject({
+        code: 'stripe.outcome_unknown',
+        outcome: 'unknown',
+        stripe: { statusCode: 500 },
+      })
+    })
+
+    test('reports a request without a response as an unknown outcome', async () => {
+      const { client, create } = createMockStripeClient()
+      const connection = Object.assign(new Error('socket hang up'), {
+        type: 'StripeConnectionError',
+      })
+      if (mode === 'client') create.mockRejectedValueOnce(connection)
+      else vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(connection)
+
+      const { body, failed, status } = await pay(mode, client)
+
+      expect(status).toBe(500)
+      expect(body).toMatchObject({ code: 'internal_payment_error' })
+      const error = Errors.find(failed, Errors.StripeChargeError)
+      expect(error).toMatchObject({
+        code: 'stripe.outcome_unknown',
+        outcome: 'unknown',
+        stripe: {},
+      })
+      expect(error?.cause).toBe(connection)
+    })
+  })
+
+  test.each([
+    ['processing', 500, 'stripe.outcome_unknown', 'unknown'],
+    ['requires_capture', 500, 'stripe.outcome_unknown', 'unknown'],
+    ['requires_payment_method', 402, 'stripe.payment_failed', 'not_charged'],
+    ['canceled', 402, 'stripe.payment_failed', 'not_charged'],
+  ] as const)(
+    'reports a PaymentIntent left %s as %s',
+    async (piStatus, httpStatus, code, outcome) => {
+      const { client } = createMockStripeClient({ id: 'pi_status', status: piStatus })
+
+      const { failed, status } = await pay('client', client)
+
+      expect(status).toBe(httpStatus)
+      expect(Errors.find(failed, Errors.StripeChargeError)).toMatchObject({
+        code,
+        outcome,
+        stripe: { paymentIntent: 'pi_status', status: piStatus },
+      })
+    },
+  )
 })
 
 describe('stripe.charge challenge binding', () => {
