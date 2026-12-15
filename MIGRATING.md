@@ -1,3 +1,23 @@
+# MCP client: `onPaymentRequired` is deprecated
+
+`McpClient.wrap` now takes `onChallenge`, with the same signature as on `Mppx.create`. `onPaymentRequired` still works and will be removed in a later release.
+
+```ts
+// Before
+McpClient.wrap(client, { methods, onPaymentRequired: (challenge) => approve(challenge) })
+
+// After
+McpClient.wrap(client, {
+  methods,
+  async onChallenge(challenge) {
+    if (!(await approve(challenge))) return false // decline: nothing is paid and the call throws
+    return undefined // pay with the method's default Credential
+  },
+})
+```
+
+The per-call option works the same way: pass `onChallenge` (or `null` to skip the configured hook) in `callTool`'s options.
+
 # `verify` is deprecated
 
 `Method.toServer`'s combined `verify` hook is deprecated and will be removed in a later release. Split it into `validate`, a check that doesn't move funds or change payment state, and `broadcast`, which completes the payment and returns its Receipt. `mppx` runs `validate` again right before `broadcast`, and `mppx.validateCredential()` can run it alone as a safe pre-check.

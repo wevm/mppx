@@ -28,7 +28,24 @@ type PaymentRequiredData = NonNullable<core_Mcp.ErrorObject['data']>
 const MPPX_MCP_CLIENT_WRAPPER = Symbol.for('mppx.mcp.client.wrapper')
 const maxPaymentAttempts = 3
 
+/**
+ * @deprecated Use `onChallenge`: return `false` to decline, or `undefined` to pay. Will be removed
+ * in a later release.
+ */
 export type OnPaymentRequired = (challenge: Challenge.Challenge) => boolean | Promise<boolean>
+
+/**
+ * Called before paying a Challenge. Return a Credential to send it, `undefined` to pay with the
+ * method's default Credential, or `false` to decline: nothing is paid and the call throws.
+ * Matches `onChallenge` on `Mppx.create`.
+ */
+export type OnChallenge<methods extends Methods = DefaultMethods> = (
+  challenge: Challenge.Challenge,
+  helpers: {
+    /** Creates the method's Credential, optionally with a context for this payment. */
+    createCredential: (context?: AnyContextForMethods<methods>) => Promise<string>
+  },
+) => Promise<string | undefined | false>
 
 /**
  * Result of a tool call with payment handling.
@@ -47,7 +64,7 @@ export type CallToolResult = Awaited<ReturnType<Client['callTool']>> & {
  * payment-aware — including when another SDK owns the client reference (e.g.
  * Cloudflare Agents). The MCP SDK `callTool(params, resultSchema?, options?)`
  * signature is preserved; pass a method's `context` or a per-call
- * `onPaymentRequired` approval hook via the options argument, where they are
+ * `onChallenge` hook via the options argument, where they are
  * stripped before the remaining request options are forwarded to the SDK.
  * Payment challenges are handled whether they arrive as payment-required
  * errors or as tool results carrying payment-required metadata. Calling
@@ -103,16 +120,25 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
       resultSchema?: CallToolResultSchema,
       options?: wrap.CallToolOptions<methods>,
     ) => {
-      const { context, onPaymentRequired, ...requestOptions } =
+      const { context, onChallenge, onPaymentRequired, ...requestOptions } =
         options ?? ({} as wrap.CallToolOptions<methods>)
+      // The first hook set wins, per-call before configured; `null` turns the hook off.
+      const hooks = [
+        { hook: onChallenge, legacy: false },
+        { hook: onPaymentRequired, legacy: true },
+        { hook: config.onChallenge, legacy: false },
+        { hook: config.onPaymentRequired, legacy: true },
+      ] as const
+      const selected = hooks.find(({ hook }) => hook !== undefined)
       return callTool(
         { ...params, _meta: { ...params._meta, [adapterPaymentMetaKey]: true } },
         {
           context,
-          onPaymentRequired:
-            onPaymentRequired === null
-              ? undefined
-              : (onPaymentRequired ?? config.onPaymentRequired),
+          onChallenge: !selected?.hook
+            ? undefined
+            : selected.legacy
+              ? fromApproval(selected.hook as OnPaymentRequired)
+              : (selected.hook as OnChallenge<any>),
           requestOptions: Object.keys(requestOptions).length
             ? (requestOptions as CallToolRequestOptions)
             : undefined,
@@ -128,7 +154,17 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
 
 export declare namespace wrap {
   type Config<methods extends Methods = Methods> = {
-    /** Optional approval hook called before creating a payment credential. */
+    /**
+     * Called before paying a Challenge. Return a Credential to send it, `undefined` to pay with
+     * the method's default Credential, or `false` to decline: nothing is paid and the call throws.
+     */
+    onChallenge?: OnChallenge<methods> | undefined
+    /**
+     * Approval hook called before creating a payment credential.
+     *
+     * @deprecated Use `onChallenge`: return `false` to decline, or `undefined` to pay. Will be
+     * removed in a later release.
+     */
     onPaymentRequired?: OnPaymentRequired
     /** Filters and sorts supported Challenges before Credential creation. */
     orderChallenges?: AcceptPayment.OrderChallenges<FlattenMethods<methods>> | undefined
@@ -168,7 +204,13 @@ export declare namespace wrap {
   type CallToolOptions<methods extends Methods = DefaultMethods> = CallToolRequestOptions & {
     /** Context to pass to the method intent's createCredential. */
     context?: AnyContextForMethods<methods>
-    /** Per-call approval hook; overrides the configured hook. Pass `null` to bypass it. */
+    /** Per-call `onChallenge`; overrides the configured hook. Pass `null` to bypass it. */
+    onChallenge?: OnChallenge<methods> | null
+    /**
+     * Per-call approval hook; overrides the configured hook. Pass `null` to bypass it.
+     *
+     * @deprecated Use `onChallenge`. Will be removed in a later release.
+     */
     onPaymentRequired?: OnPaymentRequired | null
   }
 }
@@ -219,10 +261,15 @@ async function createCredential(
   )
 }
 
+/** Runs a deprecated approval hook as `onChallenge`. @internal */
+function fromApproval(approve: OnPaymentRequired): OnChallenge<any> {
+  return async (challenge) => ((await approve(challenge)) ? undefined : false)
+}
+
 /** Normalized per-call inputs for the payment-aware adapter. @internal */
 type CallToolCall = {
   context?: unknown
-  onPaymentRequired?: OnPaymentRequired | undefined
+  onChallenge?: OnChallenge<any> | undefined
   requestOptions?: CallToolRequestOptions | undefined
   resultSchema?: CallToolResultSchema | undefined
 }
@@ -275,40 +322,64 @@ function createPaymentAwareCallTool<methods extends Methods>(
       Expires.assert(selected.challenge.expires, selected.challenge.id)
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 
-    if (call.onPaymentRequired) {
-      const approved = await call.onPaymentRequired(selected.challenge)
-      if (!approved) throw new Error('Payment declined.', { cause })
-    }
-
     const signal = call.requestOptions?.signal
     // Spending limits, authorization and funding run before any signing work.
     const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods)
-    let credential: string
-    try {
-      credential = await spend.track(
+    // mppx's own Credential for this Challenge, created at most once: the first call's context
+    // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
+    let own: Promise<string> | undefined
+    const createOwn = (context: unknown = call.context) => {
+      own ??= spend.track(
         (constraints, markFundsMoved) =>
           createCredential(selected.challenge, {
             constraints,
-            context: call.context,
+            context,
             method: selected.method,
             onPending: markFundsMoved,
             signal,
           }),
-        call.context,
+        context,
       )
+      return own
+    }
+    let credential: string
+    let parsed: Credential.Credential
+    let isOwn = false
+    try {
+      const chosen = call.onChallenge
+        ? await call.onChallenge(selected.challenge, { createCredential: createOwn })
+        : undefined
+      if (chosen === false) throw new Error('Payment declined.', { cause })
+      credential = chosen ?? (await createOwn())
+      parsed = Credential.deserialize(credential)
+      // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
+      isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
+      // Only offers with the echoed id can match, so the rest are never serialized.
+      if (!isOwn)
+        await spend.commitReplacement(
+          credential,
+          challenges.filter((challenge) => challenge.id === parsed.challenge.id),
+        )
     } catch (error) {
       // A no-op once the credential committed it.
       await spend.release()
       throw error
     }
-    const parsed = Credential.deserialize(credential)
     // A push payment moved funds before the server answered: paying a new Challenge would pay
-    // twice, so hand back its transaction hash to reconcile instead.
-    const broadcastHash = MethodResponse.getBroadcastHash(selected.method, credential)
+    // twice, so hand back its transaction hash to reconcile instead. A Credential `onChallenge`
+    // returned is read by the method and Challenge it actually pays.
+    const broadcast = isOwn
+      ? undefined
+      : MethodResponse.getAttachedBroadcastPayment(methods, credential)
+    const broadcastHash = broadcast
+      ? broadcast.transactionHash
+      : isOwn
+        ? MethodResponse.getBroadcastHash(selected.method, credential)
+        : undefined
     const pushedPayment = (cause: unknown) =>
       new PaymentOutcomeUnknownError({
         cause,
-        challenge: selected.challenge,
+        challenge: broadcast?.challenge ?? selected.challenge,
         credential,
         transactionHash: broadcastHash,
       })
