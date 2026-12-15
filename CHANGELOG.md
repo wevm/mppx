@@ -1,5 +1,13 @@
 # mppx
 
+## 0.22.23
+
+### Patch Changes
+
+- 7805304: Deprecated the `verify` server hook in favor of `validate` and `broadcast`; it will be removed in a later release. Marked the `preflight`, `respond` and `stableBinding` server hooks as internal to mppx's built-in methods.
+- a93c76f: Fixed fee-token resolution picking a token whose balance was known to be too low for gas, or read as 0, when another token's balance could not be read; the unread token is used instead. A machine-token charge, whose gas budget is estimated before gas estimation, keeps its largest funded balance unless the pathUSD fallback could not be read.
+- 2724c65: Fixed fee-token resolution picking pathUSD as a fallback when its balance was read as 0 and another balance read failed.
+
 ## 0.22.22
 
 ### Patch Changes
