@@ -71,7 +71,7 @@ export function find<type extends abstract new (...args: any) => Error>(
  *
  * @example
  * ```ts
- * if (Errors.code(error) === 'credential_replayed') return reuseReceipt()
+ * if (Errors.code(error) === 'credential_replayed') return reconcile(credential)
  * ```
  */
 export function code(error: unknown): string | undefined {
@@ -89,7 +89,10 @@ export abstract class PaymentError extends MppxError {
    * `verification_failed`, `session.insufficient_balance`. Sent as the Problem Details `code`
    * extension member.
    */
-  get code(): string {
+  declare readonly code: string
+
+  /** The code this problem reports unless an instance sets its own: derived from `type`. */
+  protected defaultCode(): string {
     return codeFromType(this.type)
   }
 
@@ -153,6 +156,25 @@ export abstract class PaymentError extends MppxError {
     }
   }
 }
+
+// `code` is an accessor on the prototype, so it can derive from `type`, which subclasses set
+// after the base constructor runs. Assigning it, as a subclass field, a caller or a
+// prototype-preserving copy does, gives the instance its own value instead of throwing.
+Object.defineProperty(PaymentError.prototype, 'code', {
+  configurable: true,
+  enumerable: false,
+  get(this: PaymentError) {
+    return (this as unknown as { defaultCode(): string }).defaultCode()
+  },
+  set(this: PaymentError, value: string) {
+    Object.defineProperty(this, 'code', {
+      configurable: true,
+      enumerable: true,
+      value,
+      writable: true,
+    })
+  },
+})
 
 export declare namespace PaymentError {
   type Options = {
@@ -287,7 +309,7 @@ export class CredentialReplayedError extends InvalidChallengeError {
   override readonly name = 'CredentialReplayedError'
 
   /** `credential_replayed`, narrowing the `invalid_challenge` problem it answers with. */
-  override get code(): string {
+  protected override defaultCode(): string {
     return 'credential_replayed'
   }
 
@@ -923,7 +945,7 @@ export class MultipleCredentialsError extends BadRequestError {
   override readonly name = 'MultipleCredentialsError'
 
   /** `multiple_credentials`, narrowing the `bad_request` problem it answers with. */
-  override get code(): string {
+  protected override defaultCode(): string {
     return 'multiple_credentials'
   }
 

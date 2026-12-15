@@ -754,6 +754,25 @@ describe('code', () => {
     expect(new QuotaExceededError().code).toBe('quota_exceeded')
   })
 
+  test('lets a subclass field, an assignment or a prototype-preserving copy set its own code', () => {
+    class LegacyCodeError extends VerificationFailedError {
+      // A subclass written before `code` existed may declare its own.
+      readonly code = 'legacy_code'
+    }
+    const legacy = new LegacyCodeError()
+    expect(legacy.code).toBe('legacy_code')
+    expect(legacy.toProblemDetails().code).toBe('legacy_code')
+
+    // What the server's error snapshot does: copy own fields onto an object with the same prototype.
+    const copy = Object.assign(Object.create(Object.getPrototypeOf(legacy)), legacy)
+    expect(copy.code).toBe('legacy_code')
+
+    const assigned = new VerificationFailedError() as VerificationFailedError & { code: string }
+    assigned.code = 'custom_code'
+    expect(assigned.code).toBe('custom_code')
+    expect(new VerificationFailedError().code).toBe('verification_failed')
+  })
+
   test('finds the first mppx error in the cause chain', () => {
     const replayed = new CredentialReplayedError()
     const wrapped = new Error('request failed', { cause: new Error('verify', { cause: replayed }) })
