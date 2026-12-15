@@ -872,3 +872,118 @@ describe('MCP client replayed credentials', () => {
     expect(calls).toHaveLength(3)
   })
 })
+
+describe('MCP client onChallenge', () => {
+  const challenge = Challenge.from({
+    id: 'on-challenge-test',
+    intent: 'charge',
+    method: 'tempo',
+    realm: 'api.example.com',
+    request: {},
+  })
+  const setup = (config: Partial<McpClient.wrap.Config> = {}) => {
+    const sent: unknown[] = []
+    const client = {
+      async callTool(params: { _meta?: Record<string, unknown> }) {
+        const credential = params._meta?.[core_Mcp.credentialMetaKey]
+        if (!credential)
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+            challenges: [challenge],
+            httpStatus: 402,
+          })
+        sent.push(credential)
+        return { content: [{ type: 'text', text: 'ok' }] }
+      },
+    }
+    const createCredential = vi.fn(async ({ challenge }: { challenge: Challenge.Challenge }) =>
+      Credential.serialize({
+        challenge,
+        payload: { signature: '0xsignature', type: 'transaction' },
+      }),
+    )
+    const mcp = McpClient.wrap(client as unknown as Pick<Client, 'callTool'>, {
+      methods: [Method.toClient(Methods.charge, { createCredential })],
+      ...config,
+    })
+    return { createCredential, mcp, sent }
+  }
+
+  test('pays with the default credential when it returns undefined', async () => {
+    const onChallenge = vi.fn(async () => undefined)
+    const { createCredential, mcp, sent } = setup({ onChallenge })
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(onChallenge).toHaveBeenCalledWith(challenge, expect.anything())
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(1)
+  })
+
+  test('sends the credential it returns from createCredential, created once', async () => {
+    const { createCredential, mcp, sent } = setup({
+      onChallenge: async (_challenge, { createCredential }) => createCredential(),
+    })
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(1)
+  })
+
+  test('declines when it returns false, without creating a credential', async () => {
+    const { createCredential, mcp, sent } = setup({ onChallenge: async () => false })
+
+    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toThrow('Payment declined.')
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  })
+
+  test('a per-call hook overrides the configured one, and null bypasses it', async () => {
+    const configured = vi.fn(async () => false as const)
+    const { createCredential, mcp } = setup({ onChallenge: configured })
+    const perCall = vi.fn(async () => undefined)
+
+    await mcp.callTool({ name: 'paid_tool' }, undefined, { onChallenge: perCall })
+    await mcp.callTool({ name: 'paid_tool' }, undefined, { onChallenge: null })
+
+    expect(configured).not.toHaveBeenCalled()
+    expect(perCall).toHaveBeenCalledOnce()
+    expect(createCredential).toHaveBeenCalledTimes(2)
+  })
+  test('error: checks a credential it builds itself against maxPayment', async () => {
+    const expensive = Challenge.from({
+      id: 'on-challenge-expensive',
+      intent: 'charge',
+      method: 'tempo',
+      realm: 'api.example.com',
+      request: {
+        amount: '2000000',
+        currency: '0x20c0000000000000000000000000000000000000',
+        recipient: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+        methodDetails: { chainId: 4217 },
+      },
+    })
+    const callTool = vi.fn(async () => {
+      throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+        challenges: [expensive],
+        httpStatus: 402,
+      })
+    })
+    const createCredential = vi.fn()
+    const mcp = McpClient.wrap({ callTool } as unknown as Pick<Client, 'callTool'>, {
+      maxPayment: { value: '1', currency: 'USD' },
+      methods: [Method.toClient(Methods.charge, { createCredential })],
+      onChallenge: async (challenge) =>
+        Credential.serialize({
+          challenge,
+          payload: { signature: '0xsignature', type: 'transaction' },
+        }),
+    })
+
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toBeInstanceOf(PaymentLimitExceededError)
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(callTool).toHaveBeenCalledOnce()
+  })
+})
