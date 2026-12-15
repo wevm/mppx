@@ -39,6 +39,7 @@ import * as CredentialExpiry from '../../internal/CredentialExpiry.js'
 import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
 import * as PaymentReplay from '../../internal/PaymentReplay.js'
+import * as PaymentStage from '../../internal/PaymentStage.js'
 import type { LooseOmit, NoExtraKeys } from '../../internal/types.js'
 import * as Method from '../../Method.js'
 import type * as Receipt from '../../Receipt.js'
@@ -603,9 +604,11 @@ export function charge<const parameters extends charge.Parameters>(
     if (isFeePayerTx) {
       FeePayer.assertAllowedFeeToken(transaction, context.allowedFeeTokens)
     } else {
-      await viem_call(
-        client,
-        FeePayer.simulationTransaction(transaction, { feePayer: false }) as never,
+      await PaymentStage.run('simulateTempoTransaction', () =>
+        viem_call(
+          client,
+          FeePayer.simulationTransaction(transaction, { feePayer: false }) as never,
+        ),
       ).catch(async (error: unknown) => {
         // A settled transaction that is sent again fails simulation too: answer it as the
         // replay it is, before any MACH shortfall is read off the payer's spent balance.
@@ -905,7 +908,11 @@ export function charge<const parameters extends charge.Parameters>(
       switch (validated.type) {
         case 'hash': {
           const { hash, receipt } = validated
-          if (!(await tryClaimHash(store, hash, hashReplayExpires))) {
+          if (
+            !(await PaymentStage.run('tryClaim', () =>
+              tryClaimHash(store, hash, hashReplayExpires),
+            ))
+          ) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -974,7 +981,11 @@ export function charge<const parameters extends charge.Parameters>(
           // Pre-broadcast dedup: catch exact byte-for-byte replays early.
           const hash = keccak256(serializedTransaction)
           const owner = Secp256k1.randomPrivateKey()
-          if (!(await tryClaimHash(store, hash, hashReplayExpires, owner))) {
+          if (
+            !(await PaymentStage.run('tryClaim', () =>
+              tryClaimHash(store, hash, hashReplayExpires, owner),
+            ))
+          ) {
             throw new CredentialReplayedError({
               reason: 'Transaction hash has already been used',
             })
@@ -1026,28 +1037,32 @@ export function charge<const parameters extends charge.Parameters>(
                         }),
                         prioritizeCandidates: true,
                       }))
-                    const sponsored = FeePayer.prepareSponsoredTransaction({
-                      account: feePayerAccount,
-                      allowedFeeTokens: selectableFeeTokens,
-                      challengeExpires: expires,
-                      chainId: chainId ?? client.chain!.id,
-                      details: { amount, currency, recipient },
-                      policy: transactionFeePayerPolicy,
-                      transaction: {
-                        ...transaction,
-                        ...(feeToken ? { feeToken } : {}),
-                      },
-                    })
+                    const sponsored = PaymentStage.run('prepareSponsoredTransaction', () =>
+                      FeePayer.prepareSponsoredTransaction({
+                        account: feePayerAccount,
+                        allowedFeeTokens: selectableFeeTokens,
+                        challengeExpires: expires,
+                        chainId: chainId ?? client.chain!.id,
+                        details: { amount, currency, recipient },
+                        policy: transactionFeePayerPolicy,
+                        transaction: {
+                          ...transaction,
+                          ...(feeToken ? { feeToken } : {}),
+                        },
+                      }),
+                    )
                     return { feePayer: feePayerAccount.address, transaction: sponsored }
                   },
                 })
-                FeePayer.assertTransactionPolicy({
-                  challengeExpires: expires,
-                  chainId: chainId ?? client.chain!.id,
-                  details: { amount, currency, recipient },
-                  policy: transactionFeePayerPolicy,
-                  transaction: completed.transaction as never,
-                })
+                PaymentStage.run('assertTransactionPolicy', () =>
+                  FeePayer.assertTransactionPolicy({
+                    challengeExpires: expires,
+                    chainId: chainId ?? client.chain!.id,
+                    details: { amount, currency, recipient },
+                    policy: transactionFeePayerPolicy,
+                    transaction: completed.transaction as never,
+                  }),
+                )
                 return {
                   serializedTransaction: await signTransaction(
                     client,
@@ -1061,15 +1076,17 @@ export function charge<const parameters extends charge.Parameters>(
                   transaction,
                   simulate: (request) => viem_call(client, request as never),
                   async complete() {
-                    const hosted = await FeePayer.fillHostedFeePayerTransaction({
-                      allowedFeeTokens,
-                      challengeExpires: expires,
-                      chainId: chainId ?? client.chain!.id,
-                      details: { amount, currency, recipient },
-                      policy: transactionFeePayerPolicy,
-                      request: (args) => client.request(args as never),
-                      transaction,
-                    })
+                    const hosted = await PaymentStage.run('fillHostedFeePayerTransaction', () =>
+                      FeePayer.fillHostedFeePayerTransaction({
+                        allowedFeeTokens,
+                        challengeExpires: expires,
+                        chainId: chainId ?? client.chain!.id,
+                        details: { amount, currency, recipient },
+                        policy: transactionFeePayerPolicy,
+                        request: (args) => client.request(args as never),
+                        transaction,
+                      }),
+                    )
                     return { ...hosted, transaction }
                   },
                 })
@@ -1088,7 +1105,11 @@ export function charge<const parameters extends charge.Parameters>(
             finalHash = keccak256(serializedTransaction_final)
 
             if (finalHash.toLowerCase() !== hash.toLowerCase()) {
-              if (!(await tryClaimHash(store, finalHash, hashReplayExpires, owner)))
+              if (
+                !(await PaymentStage.run('tryClaim', () =>
+                  tryClaimHash(store, finalHash!, hashReplayExpires, owner),
+                ))
+              )
                 throw new CredentialReplayedError({
                   reason: 'Transaction hash has already been used',
                 })
@@ -1102,13 +1123,17 @@ export function charge<const parameters extends charge.Parameters>(
                   reason: 'Sponsored transaction has no configured fee payer',
                 })
               const reservationChainId = chainId ?? client.chain!.id
-              const { totalFee, validBeforeValue } = FeePayer.assertTransactionPolicy({
-                challengeExpires: expires,
-                chainId: reservationChainId,
-                details: { amount, currency, recipient },
-                policy: transactionFeePayerPolicy,
-                transaction,
-              })
+              const { totalFee, validBeforeValue } = PaymentStage.run(
+                'assertTransactionPolicy',
+                () =>
+                  FeePayer.assertTransactionPolicy({
+                    challengeExpires: expires,
+                    chainId: reservationChainId,
+                    details: { amount, currency, recipient },
+                    policy: transactionFeePayerPolicy,
+                    transaction,
+                  }),
+              )
               const expiresAt = validBeforeValue * 1_000
               const waitUntil = Math.min(
                 expiresAt,
@@ -1134,9 +1159,11 @@ export function charge<const parameters extends charge.Parameters>(
 
             // Pre-broadcast simulation for non-sponsored transactions.
             if (!isFeePayerTx)
-              await viem_call(
-                client,
-                FeePayer.simulationTransaction(transaction, { feePayer: false }) as never,
+              await PaymentStage.run('simulateTempoTransaction', () =>
+                viem_call(
+                  client,
+                  FeePayer.simulationTransaction(transaction, { feePayer: false }) as never,
+                ),
               )
 
             if (
@@ -1148,13 +1175,15 @@ export function charge<const parameters extends charge.Parameters>(
               })
 
             if (isFeePayerTx)
-              FeePayer.assertTransactionPolicy({
-                challengeExpires: expires,
-                chainId: chainId ?? client.chain!.id,
-                details: { amount, currency, recipient },
-                policy: transactionFeePayerPolicy,
-                transaction,
-              })
+              PaymentStage.run('assertTransactionPolicy', () =>
+                FeePayer.assertTransactionPolicy({
+                  challengeExpires: expires,
+                  chainId: chainId ?? client.chain!.id,
+                  details: { amount, currency, recipient },
+                  policy: transactionFeePayerPolicy,
+                  transaction,
+                }),
+              )
 
             // Authorize before the irreversible send; expiry must not turn a paid
             // request into a fresh payment challenge while settlement completes.
@@ -1172,13 +1201,15 @@ export function charge<const parameters extends charge.Parameters>(
                   : transaction.validBefore * 1_000 + 2_000
               let receipt: TransactionReceipt
               try {
-                receipt = await withDeadline(
-                  sendRawTransactionSync(client, {
-                    serializedTransaction: serializedTransaction_final,
-                    timeout: sendTimeoutMs,
-                  }),
-                  start + sendTimeoutMs,
-                  new WaitForTransactionReceiptTimeoutError({ hash: finalHash }),
+                receipt = await PaymentStage.run('sendRawTransaction', () =>
+                  withDeadline(
+                    sendRawTransactionSync(client, {
+                      serializedTransaction: serializedTransaction_final,
+                      timeout: sendTimeoutMs,
+                    }),
+                    start + sendTimeoutMs,
+                    new WaitForTransactionReceiptTimeoutError({ hash: finalHash! }),
+                  ),
                 )
               } catch (broadcastError) {
                 if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
@@ -1246,9 +1277,9 @@ export function charge<const parameters extends charge.Parameters>(
             // (simulation above already ran). The returned receipt assumes
             // success — callers opt in via waitForConfirmation: false.
             const transactionHash = finalHash
-            const reference = await sendRawTransaction(client, {
-              serializedTransaction: serializedTransaction_final,
-            }).catch((broadcastError: unknown) => {
+            const reference = await PaymentStage.run('sendRawTransaction', () =>
+              sendRawTransaction(client, { serializedTransaction: serializedTransaction_final }),
+            ).catch((broadcastError: unknown) => {
               // Without a receipt wait, an ambiguous failure leaves the outcome to the caller.
               if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
               throw new BroadcastOutcomeUnknownError({

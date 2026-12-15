@@ -20,6 +20,7 @@ import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
 import * as Https from '../internal/https.js'
 import * as PaymentReplay from '../internal/PaymentReplay.js'
+import * as PaymentStage from '../internal/PaymentStage.js'
 import type { DeepReadonly, MaybePromise } from '../internal/types.js'
 import { warnOnce } from '../internal/warnOnce.js'
 import * as x402_Header from '../internal/x402/Header.js'
@@ -169,6 +170,13 @@ export type PaymentFailedContext<
   method: ServerMethodDescriptor<method>
   request: z.output<method['schema']['request']>
   retryChallenge?: Challenge.Challenge | undefined
+  /**
+   * The verification step that raised the failure, when the method names it, such as Tempo
+   * charge's `tryClaim`, `simulateTempoTransaction`, `preflightSponsorship`,
+   * `prepareSponsoredTransaction`, `fillHostedFeePayerTransaction`, `assertTransactionPolicy`
+   * or `sendRawTransaction`. Read the original failure from `error` and its `cause` chain.
+   */
+  stage?: string | undefined
   submittedChallenge?: Challenge.Challenge | undefined
 }>
 
@@ -2258,6 +2266,7 @@ function createPaymentFailedContext(parameters: {
   retryChallenge?: Challenge.Challenge | undefined
   submittedChallenge?: Challenge.Challenge | undefined
 }): PaymentFailedContext {
+  const stage = PaymentStage.of(parameters.error)
   return Object.freeze({
     ...(parameters.capturedRequest
       ? { capturedRequest: snapshotCapturedRequest(parameters.capturedRequest) }
@@ -2271,6 +2280,7 @@ function createPaymentFailedContext(parameters: {
     ...(parameters.retryChallenge
       ? { retryChallenge: snapshotValue(parameters.retryChallenge) }
       : {}),
+    ...(stage ? { stage } : {}),
     ...(parameters.submittedChallenge
       ? { submittedChallenge: snapshotValue(parameters.submittedChallenge) }
       : {}),
