@@ -1,5 +1,11 @@
 # mppx
 
+## 0.22.27
+
+### Patch Changes
+
+- 40b3a53: Added `onChallenge` to `McpClient.wrap`, matching `Mppx.create`: return a Credential to send it, `undefined` to pay with the method's default Credential, or `false` to decline. Deprecated `onPaymentRequired`; it still works and will be removed in a later release.
+
 ## 0.22.26
 
 ### Patch Changes
