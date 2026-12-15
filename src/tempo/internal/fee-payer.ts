@@ -6,6 +6,7 @@ import { decodeFunctionData, encodeFunctionData, maxUint256, toFunctionSelector,
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 
 import { PaymentSimulationError } from '../../Errors.js'
+import * as PaymentStage from '../../internal/PaymentStage.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
 import { escrowAbi } from '../session/precompile/escrow.abi.js'
 import * as TempoAddress_internal from './address.js'
@@ -352,6 +353,8 @@ export type PreflightSponsorship = {
    */
   feePayerSignature?: Signature.Signature | undefined
   feeToken?: TempoAddress.Address | undefined
+  /** The co-signed envelope to broadcast, when `complete` already serialized it. */
+  serializedTransaction?: Hex | undefined
   transaction: SponsoredTransaction
 }
 
@@ -434,10 +437,15 @@ export async function preflightSponsorship<sponsorship extends PreflightSponsors
   complete: () => Promise<sponsorship>
   /** The fee payer policy the completed transaction was checked against. */
   policy?: Partial<Policy> | undefined
+  /**
+   * Receives the completed `serializedTransaction` while the final envelope is simulated. It must
+   * not broadcast. Both must succeed before `preflightSponsorship` resolves.
+   */
+  prepare?: ((serializedTransaction: Hex) => Promise<void>) | undefined
   simulate: (request: Record<string, unknown>) => Promise<unknown>
   transaction: SponsoredTransaction
 }): Promise<sponsorship> {
-  const { complete, policy, simulate, transaction } = parameters
+  const { complete, policy, prepare, simulate, transaction } = parameters
   const paymentCall = transaction.calls.length === 1 ? transaction.calls[0] : undefined
   const paymentToken =
     paymentCall?.data?.startsWith(Selectors.transfer) ||
@@ -447,64 +455,90 @@ export async function preflightSponsorship<sponsorship extends PreflightSponsors
   try {
     await simulate(simulationTransaction(transaction, { feePayer: true }))
   } catch (cause) {
-    if (isTransportError(cause)) throw cause
-    throw new PaymentSimulationError({
-      cause,
-      paymentToken,
-      phase: 'sender',
-      sender: transaction.from,
-    })
+    if (isTransportError(cause)) throw PaymentStage.tag(cause, 'preflightSponsorship')
+    throw PaymentStage.tag(
+      new PaymentSimulationError({
+        cause,
+        paymentToken,
+        phase: 'sender',
+        sender: transaction.from,
+      }),
+      'preflightSponsorship',
+    )
   }
   const completed = await complete()
-  const { gas } = completed.transaction as { gas?: bigint | undefined }
-  const simulated = await (async () => {
-    if (completed.feePayerSignature)
-      return { feePayerSignature: completed.feePayerSignature, transaction: completed.transaction }
-    // The signature binds the gas limit, so a local fee payer signs a simulation-only copy
-    // with headroom for the node's sponsored `eth_call` overhead. The broadcast keeps its gas.
-    // The node's `eth_call` recovers the fee payer of an expiring-nonce transaction as if its
-    // `nonce` were 0, so the copy zeroes the random discriminator. The broadcast keeps its nonce.
-    const expiring = completed.transaction.nonceKey === maxUint256
-    const padded =
-      gas === undefined && !expiring
-        ? completed.transaction
-        : {
-            ...completed.transaction,
-            ...(gas !== undefined
-              ? { gas: sponsoredSimulationGas(completed.transaction, policy) }
-              : {}),
-            ...(expiring ? { nonce: 0 } : {}),
-          }
-    const feePayerSignature = await signFeePayerSimulation(padded)
-    return feePayerSignature
-      ? { feePayerSignature, transaction: padded }
-      : { feePayerSignature: undefined, transaction: completed.transaction }
-  })()
-  const simulatedGas = (simulated.transaction as { gas?: bigint | undefined }).gas
+  // `prepare` never broadcasts, so it runs beside the final simulation; both must succeed.
+  const preparing =
+    prepare && completed.serializedTransaction
+      ? prepare(completed.serializedTransaction)
+      : undefined
+  preparing?.catch(() => {})
   try {
-    await simulate(
-      sponsoredSimulationTransaction(simulated.transaction, {
-        feePayer: completed.feePayer,
-        feePayerSignature: simulated.feePayerSignature,
-        feeToken: completed.feeToken,
-      }),
-    )
+    await simulateSponsored(completed)
   } catch (error) {
-    const unpadded =
-      gas !== undefined &&
-      simulatedGas !== undefined &&
-      simulatedGas < gas + sponsoredSimulationGasBuffer
-    if (isTransportError(error)) throw error
-    if (!unpadded || !isOutOfGasError(error))
-      throw new PaymentSimulationError({
-        cause: error,
-        feePayer: TempoAddress.resolve(completed.feePayer),
-        paymentToken,
-        phase: 'sponsored',
-        sender: transaction.from,
-      })
+    // Let preparation settle first, so a caller cleaning up on failure never races it.
+    await preparing?.catch(() => {})
+    throw error
   }
+  await preparing
   return completed
+
+  async function simulateSponsored(completed: sponsorship) {
+    const { gas } = completed.transaction as { gas?: bigint | undefined }
+    const simulated = await (async () => {
+      if (completed.feePayerSignature)
+        return {
+          feePayerSignature: completed.feePayerSignature,
+          transaction: completed.transaction,
+        }
+      // The signature binds the gas limit, so a local fee payer signs a simulation-only copy
+      // with headroom for the node's sponsored `eth_call` overhead. The broadcast keeps its gas.
+      // The node's `eth_call` recovers the fee payer of an expiring-nonce transaction as if its
+      // `nonce` were 0, so the copy zeroes the random discriminator. The broadcast keeps its nonce.
+      const expiring = completed.transaction.nonceKey === maxUint256
+      const padded =
+        gas === undefined && !expiring
+          ? completed.transaction
+          : {
+              ...completed.transaction,
+              ...(gas !== undefined
+                ? { gas: sponsoredSimulationGas(completed.transaction, policy) }
+                : {}),
+              ...(expiring ? { nonce: 0 } : {}),
+            }
+      const feePayerSignature = await signFeePayerSimulation(padded)
+      return feePayerSignature
+        ? { feePayerSignature, transaction: padded }
+        : { feePayerSignature: undefined, transaction: completed.transaction }
+    })()
+    const simulatedGas = (simulated.transaction as { gas?: bigint | undefined }).gas
+    try {
+      await simulate(
+        sponsoredSimulationTransaction(simulated.transaction, {
+          feePayer: completed.feePayer,
+          feePayerSignature: simulated.feePayerSignature,
+          feeToken: completed.feeToken,
+        }),
+      )
+    } catch (error) {
+      const unpadded =
+        gas !== undefined &&
+        simulatedGas !== undefined &&
+        simulatedGas < gas + sponsoredSimulationGasBuffer
+      if (isTransportError(error)) throw PaymentStage.tag(error, 'preflightSponsorship')
+      if (!unpadded || !isOutOfGasError(error))
+        throw PaymentStage.tag(
+          new PaymentSimulationError({
+            cause: error,
+            feePayer: TempoAddress.resolve(completed.feePayer),
+            paymentToken,
+            phase: 'sponsored',
+            sender: transaction.from,
+          }),
+          'preflightSponsorship',
+        )
+    }
+  }
 }
 
 /**

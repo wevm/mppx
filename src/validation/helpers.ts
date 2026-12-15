@@ -57,6 +57,7 @@ export async function fetchWithTimeout(
   url: RequestInfo | URL,
   init: RequestInit,
   timeoutMs = 15_000,
+  redirect: 'error' | 'manual' = 'error',
 ): Promise<Response> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
@@ -67,7 +68,8 @@ export async function fetchWithTimeout(
     const options = {
       [skipPayment]: true,
       ...init,
-      redirect: 'error' as const,
+      // Paid retries set init.redirect themselves. Only the inspector opts into seeing redirects.
+      redirect,
       signal: controller.signal,
     }
     return identity

@@ -19,6 +19,7 @@ import * as Challenge from '../../Challenge.js'
 import * as ProofRealm from '../../client/internal/ProofRealm.js'
 import * as Mppx from '../../client/Mppx.js'
 import * as Constants from '../../Constants.js'
+import * as Expires from '../../Expires.js'
 import * as Https from '../../internal/https.js'
 import type { AnyClient } from '../../Method.js'
 import * as Receipt from '../../Receipt.js'
@@ -55,11 +56,11 @@ import {
 } from '../internal.js'
 import { fetchTokenInfo, confirm, pc } from '../utils.js'
 
-async function provisionAndPayTestnet(
+async function provisionTestnetAccount(
   challenge: Challenge.Challenge,
   verbose: boolean,
   silent?: boolean,
-): Promise<{ methods: AnyClient[] } | undefined> {
+) {
   try {
     if (!silent) console.log(pc.dim('    Provisioning testnet wallet and funding via faucet...'))
     const key = generatePrivateKey()
@@ -96,12 +97,38 @@ async function provisionAndPayTestnet(
       }
     }
 
-    const methods = [...tempoMethods({ account })]
-    return { methods }
+    return account
   } catch (error) {
     if (verbose) console.log(pc.dim(`    Provisioning failed: ${(error as Error).message}`))
     return undefined
   }
+}
+
+/** Sign just the inspected Moderato charge, with no configured wallet, plugins or automatic retries. */
+export async function createTestnetCredential(challenge: Challenge.Challenge) {
+  const { amount, methodDetails } = challenge.request
+  if (
+    challenge.method !== Constants.Methods.tempo ||
+    challenge.intent !== Constants.Intents.charge ||
+    (methodDetails as { chainId?: unknown } | undefined)?.chainId !== tempoModerato.id ||
+    !isValidIntegerAmount(amount) ||
+    amount === '0'
+  )
+    return
+  Expires.assert(challenge.expires)
+  const account = await provisionTestnetAccount(challenge, false, true)
+  if (!account) throw new Error('Testnet faucet unavailable.')
+  Expires.assert(challenge.expires)
+  const mppx = Mppx.create({
+    methods: [tempoMethods.charge({ account, expectedChainId: tempoModerato.id, mode: 'pull' })],
+    polyfill: false,
+  })
+  return mppx.createCredential(
+    new Response(null, {
+      status: 402,
+      headers: { [Constants.Headers.wwwAuthenticate]: Challenge.serialize(challenge) },
+    }),
+  )
 }
 
 async function resolveWalletAddress(): Promise<string | undefined> {
@@ -256,12 +283,12 @@ export async function validatePaymentFlow(
   })
 
   if (tempoTestnetChallenge) {
-    const provisioned = await provisionAndPayTestnet(tempoTestnetChallenge, verbose, options.silent)
-    if (provisioned) {
+    const account = await provisionTestnetAccount(tempoTestnetChallenge, verbose, options.silent)
+    if (account) {
       try {
         const raw = captureEventStream((input, init) => fetchWithTimeout(input, init ?? {}, 30_000))
         const mppx = Mppx.create({
-          methods: provisioned.methods,
+          methods: [...tempoMethods({ account })],
           polyfill: false,
           async onChallenge(challenge, { createCredential }) {
             assertSamePaymentRequest(tempoTestnetChallenge, challenge)

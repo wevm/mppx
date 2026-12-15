@@ -3294,6 +3294,304 @@ describe('tempo', () => {
     })
 
     test.each([
+      { failing: 'eth_call', stage: 'preflightSponsorship' },
+      { failing: 'eth_sendRawTransactionSync', stage: 'sendRawTransaction' },
+    ])('behavior: reports the $stage stage of a failed payment', async ({ failing, stage }) => {
+      let calls = 0
+      const interceptingClient = createClient({
+        account: accounts[0],
+        chain: client.chain,
+        transport: custom({
+          async request(args: any) {
+            // Fail the final sponsored simulation, or the broadcast.
+            if (args.method === failing && (failing !== 'eth_call' || ++calls >= 2))
+              throw new Error('execution reverted: stage fixture')
+            return client.transport.request(args)
+          },
+        }),
+      })
+      const server = Mppx_server.create({
+        methods: [
+          tempo_server.charge({
+            getClient() {
+              return interceptingClient
+            },
+            currency: asset,
+            account: accounts[0],
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const failures: { stage?: string | undefined; error: Error }[] = []
+      server.onPaymentFailed((context) => {
+        failures.push(context)
+      })
+      const mppx = Mppx_client.create({
+        polyfill: false,
+        methods: [
+          tempo_client({
+            account: accounts[1],
+            getClient() {
+              return client
+            },
+          }),
+        ],
+      })
+      const httpServer = await Http.createServer(async (req, res) => {
+        const result = await Mppx_server.toNodeListener(
+          server.charge({
+            feePayer: accounts[0],
+            amount: '1',
+            currency: asset,
+            recipient: accounts[0].address,
+          }),
+        )(req, res)
+        if (result.status === 402) return
+        res.end('OK')
+      })
+
+      const challengeResponse = await fetch(httpServer.url)
+      const credential = await mppx.createCredential(challengeResponse)
+      const authResponse = await fetch(httpServer.url, {
+        headers: { Authorization: credential },
+      })
+
+      expect(authResponse.status).not.toBe(200)
+      expect(failures.map((failure) => failure.stage)).toEqual([stage])
+
+      httpServer.close()
+    })
+
+    test.each([
+      { simulateBeforeBroadcast: true, failPrepare: false, sponsored: true },
+      { simulateBeforeBroadcast: false, failPrepare: false, sponsored: true },
+      { simulateBeforeBroadcast: true, failPrepare: true, sponsored: true },
+      { simulateBeforeBroadcast: true, failPrepare: false, sponsored: false },
+      { simulateBeforeBroadcast: false, failPrepare: false, sponsored: false },
+    ])(
+      'behavior: prepares the exact broadcast bytes (simulateBeforeBroadcast: $simulateBeforeBroadcast, failPrepare: $failPrepare, sponsored: $sponsored)',
+      async ({ simulateBeforeBroadcast, failPrepare, sponsored }) => {
+        const rpcCalls: { method: string; params: unknown }[] = []
+        const prepared: `0x${string}`[] = []
+        const interceptingClient = createClient({
+          account: accounts[0],
+          chain: client.chain,
+          transport: custom({
+            async request(args: any) {
+              rpcCalls.push({ method: args.method, params: args.params })
+              return client.transport.request(args)
+            },
+          }),
+        })
+
+        const server = Mppx_server.create({
+          methods: [
+            tempo_server.charge({
+              getClient() {
+                return interceptingClient
+              },
+              currency: asset,
+              account: accounts[0],
+              async prepareBroadcast(serializedTransaction) {
+                prepared.push(serializedTransaction)
+                if (failPrepare) throw new Error('fence write failed')
+              },
+              simulateBeforeBroadcast,
+            }),
+          ],
+          realm,
+          secretKey,
+        })
+
+        const mppx = Mppx_client.create({
+          polyfill: false,
+          methods: [
+            tempo_client({
+              account: accounts[1],
+              getClient() {
+                return client
+              },
+            }),
+          ],
+        })
+
+        const httpServer = await Http.createServer(async (req, res) => {
+          const result = await Mppx_server.toNodeListener(
+            server.charge({
+              feePayer: sponsored ? accounts[0] : false,
+              amount: '1',
+              currency: asset,
+              recipient: accounts[0].address,
+            }),
+          )(req, res)
+          if (result.status === 402) return
+          res.end('OK')
+        })
+
+        const challengeResponse = await fetch(httpServer.url)
+        const credential = await mppx.createCredential(challengeResponse)
+        rpcCalls.length = 0
+
+        const authResponse = await fetch(httpServer.url, {
+          headers: { Authorization: credential },
+        })
+        // Simulations run the payer's calls as the payer; other reads (such as balances) don't.
+        const simulations = rpcCalls.filter(
+          ({ method, params }) =>
+            method === 'eth_call' &&
+            (params as { from?: string }[])[0]?.from?.toLowerCase() ===
+              accounts[1].address.toLowerCase(),
+        )
+        const broadcast = rpcCalls.find(({ method }) => method === 'eth_sendRawTransactionSync')
+
+        expect(prepared).toHaveLength(1)
+        // Sponsored transactions always simulate: the fee payer pays gas for a revert.
+        expect(simulations.length > 0).toBe(simulateBeforeBroadcast || sponsored)
+        if (failPrepare) {
+          expect(authResponse.status).not.toBe(200)
+          expect(broadcast).toBeUndefined()
+        } else {
+          expect(authResponse.status).toBe(200)
+          expect((broadcast?.params as unknown[] | undefined)?.[0]).toBe(prepared[0])
+        }
+
+        httpServer.close()
+      },
+    )
+
+    test('behavior: standalone validation simulates even with simulateBeforeBroadcast: false', async () => {
+      const rpcCalls: { method: string; params: unknown }[] = []
+      const interceptingClient = createClient({
+        account: accounts[0],
+        chain: client.chain,
+        transport: custom({
+          async request(args: any) {
+            rpcCalls.push({ method: args.method, params: args.params })
+            return client.transport.request(args)
+          },
+        }),
+      })
+      const server = Mppx_server.create({
+        methods: [
+          tempo_server.charge({
+            getClient() {
+              return interceptingClient
+            },
+            currency: asset,
+            account: accounts[0],
+            simulateBeforeBroadcast: false,
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      const mppx = Mppx_client.create({
+        polyfill: false,
+        methods: [
+          tempo_client({
+            account: accounts[1],
+            getClient() {
+              return client
+            },
+          }),
+        ],
+      })
+      const result = await server.charge({
+        feePayer: false,
+        amount: '1',
+        currency: asset,
+        recipient: accounts[0].address,
+      })(new Request('https://example.com'))
+      if (result.status !== 402) throw new Error('Expected challenge')
+      const credential = await mppx.createCredential(result.challenge)
+      rpcCalls.length = 0
+
+      await server.validateCredential(credential)
+
+      expect(
+        rpcCalls.some(
+          ({ method, params }) =>
+            method === 'eth_call' &&
+            (params as { from?: string }[])[0]?.from?.toLowerCase() ===
+              accounts[1].address.toLowerCase(),
+        ),
+      ).toBe(true)
+    })
+
+    test('behavior: reports a reverted receipt for the signed hash with its hash', async () => {
+      const interceptingClient = createClient({
+        account: accounts[0],
+        chain: client.chain,
+        transport: custom({
+          async request(args: any) {
+            const result = await client.transport.request(args)
+            // The receipt gates settlement when simulations are skipped.
+            if (args.method === 'eth_sendRawTransactionSync')
+              return { ...(result as object), status: '0x0' }
+            return result
+          },
+        }),
+      })
+      const server = Mppx_server.create({
+        methods: [
+          tempo_server.charge({
+            getClient() {
+              return interceptingClient
+            },
+            currency: asset,
+            account: accounts[0],
+            simulateBeforeBroadcast: false,
+          }),
+        ],
+        realm,
+        secretKey,
+      })
+      let rejected: unknown
+      server.onPaymentFailed(({ error }) => {
+        rejected = error
+      })
+      const mppx = Mppx_client.create({
+        polyfill: false,
+        methods: [
+          tempo_client({
+            account: accounts[1],
+            getClient() {
+              return client
+            },
+          }),
+        ],
+      })
+      const httpServer = await Http.createServer(async (req, res) => {
+        const result = await Mppx_server.toNodeListener(
+          server.charge({
+            // Payer-funded, so `simulateBeforeBroadcast: false` skips its simulations.
+            feePayer: false,
+            amount: '1',
+            currency: asset,
+            recipient: accounts[0].address,
+          }),
+        )(req, res)
+        if (result.status === 402) return
+        res.end('OK')
+      })
+
+      const challengeResponse = await fetch(httpServer.url)
+      const credential = await mppx.createCredential(challengeResponse)
+      const authResponse = await fetch(httpServer.url, {
+        headers: { Authorization: credential },
+      })
+
+      expect(authResponse.status).not.toBe(200)
+      expect(rejected).toBeInstanceOf(Errors.VerificationFailedError)
+      expect((rejected as Errors.VerificationFailedError).details).toEqual({
+        revertedTransaction: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+      })
+
+      httpServer.close()
+    })
+
+    test.each([
       // The localnet sponsor holds OUSD, the first default fee token, covering gas.
       { allowedFeeTokens: undefined, feeToken: undefined, expected: defaults.tokens.ousd },
       { allowedFeeTokens: [asset], feeToken: undefined, expected: asset },

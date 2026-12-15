@@ -540,7 +540,10 @@ describe('http', () => {
       expect(response.status).toBe(402)
       expect(response.headers.get('Retry-After')).toBe('5')
       expect(response.headers.has('WWW-Authenticate')).toBe(true)
-      expect(await response.json()).toEqual(error.toProblemDetails(challenge.id))
+      expect(await response.json()).toEqual({
+        ...error.toProblemDetails(challenge.id),
+        hint: expect.stringContaining('Wait at least 5 seconds'),
+      })
     })
 
     test('sends Retry-After on a 500 that sets retryAfter', async () => {

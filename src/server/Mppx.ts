@@ -20,6 +20,7 @@ import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
 import * as Https from '../internal/https.js'
 import * as PaymentReplay from '../internal/PaymentReplay.js'
+import * as PaymentStage from '../internal/PaymentStage.js'
 import type { DeepReadonly, MaybePromise } from '../internal/types.js'
 import { warnOnce } from '../internal/warnOnce.js'
 import * as x402_Header from '../internal/x402/Header.js'
@@ -30,6 +31,7 @@ import * as Method from '../Method.js'
 import * as PaymentRequest from '../PaymentRequest.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
+import * as Problem from './internal/problem.js'
 import * as RequestLine from './internal/requestLine.js'
 import * as Scope from './internal/scope.js'
 import * as SecretKey from './internal/SecretKey.js'
@@ -168,6 +170,13 @@ export type PaymentFailedContext<
   method: ServerMethodDescriptor<method>
   request: z.output<method['schema']['request']>
   retryChallenge?: Challenge.Challenge | undefined
+  /**
+   * The verification step that raised the failure, when the method names it, such as Tempo
+   * charge's `tryClaim`, `simulateTempoTransaction`, `preflightSponsorship`,
+   * `prepareSponsoredTransaction`, `fillHostedFeePayerTransaction`, `assertTransactionPolicy`
+   * or `sendRawTransaction`. Read the original failure from `error` and its `cause` chain.
+   */
+  stage?: string | undefined
   submittedChallenge?: Challenge.Challenge | undefined
 }>
 
@@ -1164,6 +1173,41 @@ export declare namespace create {
   }
 }
 
+/**
+ * Parses a route's payment options when the route is defined. A Zod error's message is its issue
+ * array as JSON, so rethrow it as one readable line naming the route's method and each bad field.
+ */
+function routeRequest(method: Method.AnyServer, request: Record<string, unknown>) {
+  try {
+    return PaymentRequest.fromMethod(method, request as never)
+  } catch (error) {
+    if (!(error instanceof z.core.$ZodError)) throw error
+    const issues = error.issues
+      .map(
+        (issue) =>
+          (issue.path.length ? `${issue.path.map(pathSegment).join('.')}: ` : '') +
+          oneLine(issue.message),
+      )
+      .join('; ')
+    throw new TypeError(`Invalid ${method.name}/${method.intent} route options. ${issues}`, {
+      cause: error,
+    })
+  }
+}
+
+/** A path key that's a plain identifier or index as is; anything else quoted, so it stays on one line. */
+function pathSegment(segment: PropertyKey): string {
+  if (typeof segment === 'number') return String(segment)
+  if (typeof segment === 'string' && /^[\w$-]+$/.test(segment)) return segment
+  return JSON.stringify(String(segment))
+}
+
+/** Escapes line breaks and other control characters, so an issue message can't start a new log line. */
+function oneLine(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: escaping them is the point
+  return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (c) => JSON.stringify(c).slice(1, -1))
+}
+
 function createMethodFn<
   method extends Method.Method,
   transport extends Transport.AnyTransport,
@@ -1243,7 +1287,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           ...(transport.credentialHeaders ?? []),
         ]),
       ],
-      _canonicalRequest: PaymentRequest.fromMethod(method, { ...defaults, ...rest }),
+      _canonicalRequest: routeRequest(method, { ...defaults, ...rest }),
       _digest: digest === true,
       _identity: hasIdentity,
       _identityHeaders: IdentityServer.headersOf([...identityRoute.request, paymentCheck]),
@@ -1531,7 +1575,7 @@ function createMethodFn(parameters: createMethodFn.Parameters): createMethodFn.R
           credentialError instanceof Errors.PaymentError
             ? credentialError
             : reason
-              ? new Errors.MalformedCredentialError({ reason })
+              ? new Errors.MalformedCredentialError({ reason: reason.replace(/\.$/, '') })
               : new Errors.InternalPaymentError({ cause: credentialError })
         await emitPaymentFailed({
           challenge,
@@ -2222,6 +2266,7 @@ function createPaymentFailedContext(parameters: {
   retryChallenge?: Challenge.Challenge | undefined
   submittedChallenge?: Challenge.Challenge | undefined
 }): PaymentFailedContext {
+  const stage = PaymentStage.of(parameters.error)
   return Object.freeze({
     ...(parameters.capturedRequest
       ? { capturedRequest: snapshotCapturedRequest(parameters.capturedRequest) }
@@ -2235,6 +2280,7 @@ function createPaymentFailedContext(parameters: {
     ...(parameters.retryChallenge
       ? { retryChallenge: snapshotValue(parameters.retryChallenge) }
       : {}),
+    ...(stage ? { stage } : {}),
     ...(parameters.submittedChallenge
       ? { submittedChallenge: snapshotValue(parameters.submittedChallenge) }
       : {}),
@@ -3529,13 +3575,27 @@ function composeHandlers(
     // can safely claim the request without racing each other.
     // An identity rejection from one offer does not hide the others: it is returned only
     // when no offer issued a payment challenge.
+    // An offer that can't be made for this request (OfferUnavailableError) is dropped, and the
+    // others still go out. The error is thrown only when no offer is left.
     const results: MethodFn.Response<Transport.Http>[] = []
+    const offeredHandlers: (typeof handlers)[number][] = []
+    let unavailable: Errors.OfferUnavailableError | undefined
     for (const handler of selectedHandlers) {
-      const result = transportResults.get(handler) ?? (await call(handler))
+      let result = transportResults.get(handler)
+      if (!result)
+        try {
+          result = await call(handler)
+        } catch (error) {
+          if (!(error instanceof Errors.OfferUnavailableError)) throw error
+          unavailable = error
+          continue
+        }
       if (result.status === 200) return result
       if (result.challenge.status !== 402 && !result.rejection) return result
       results.push(result)
+      offeredHandlers.push(handler)
     }
+    if (unavailable && results.length === 0) throw unavailable
     const offers = results.filter((result) => result.status === 402 && !result.rejection)
     if (offers.length === 0 && results[0]) return results[0]
 
@@ -3546,7 +3606,7 @@ function composeHandlers(
         result: Extract<MethodFn.Response<Transport.Http>, { status: 402 }>
       }[] = []
 
-      for (let i = 0; i < selectedHandlers.length; i++) {
+      for (let i = 0; i < offeredHandlers.length; i++) {
         const result = results[i]
         if (result?.status !== 402) continue
         // Identity rejections may carry non-Payment challenges (e.g. Bearer); they are not offers.
@@ -3557,7 +3617,7 @@ function composeHandlers(
         if (!wwwAuth) continue
 
         entries.push({
-          handler: selectedHandlers[i] as ConfiguredHandler,
+          handler: offeredHandlers[i] as ConfiguredHandler,
           challenge: Challenge.deserialize(wwwAuth),
           result,
         })
@@ -3722,6 +3782,8 @@ function composeHandlers(
         const contentType = response.headers.get('Content-Type')
         if (contentType) mergedHeaders.set('Content-Type', contentType)
         body = await response.text()
+        if (challengeEntries.length > 1 && contentType === 'application/problem+json')
+          body = Problem.withOffers(body, response.headers, mergedHeaders)
         break
       }
     }

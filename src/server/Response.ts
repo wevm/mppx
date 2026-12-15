@@ -1,6 +1,7 @@
 import * as Challenge from '../Challenge.js'
 import * as Constants from '../Constants.js'
 import type * as Errors from '../Errors.js'
+import * as Problem from './internal/problem.js'
 
 /**
  * Creates a 402 Payment Required response with a `WWW-Authenticate: Payment` header.
@@ -31,7 +32,7 @@ export function requirePayment(parameters: requirePayment.Parameters): Response 
 
   if (error) {
     headers['Content-Type'] = 'application/problem+json'
-    body = JSON.stringify(error.toProblemDetails(challenge.id))
+    body = JSON.stringify(Problem.details(error, challenge))
   }
 
   return new Response(body, { status: 402, headers })

@@ -127,7 +127,7 @@ async function settle(parameters: {
   )
   if (!verified.isValid)
     throw new VerificationFailedError({
-      reason: verified.invalidMessage ?? verified.invalidReason ?? 'x402 verification failed',
+      reason: Types.failureReason(verified.invalidReason, 'x402 verification failed'),
     })
 
   const settled = await parameters.server.settlePayment(
@@ -138,7 +138,7 @@ async function settle(parameters: {
   )
   if (!settled.success)
     throw new VerificationFailedError({
-      reason: settled.errorMessage ?? settled.errorReason ?? 'x402 settlement failed',
+      reason: Types.failureReason(settled.errorReason, 'x402 settlement failed'),
     })
   return {
     reference: settled.transaction,

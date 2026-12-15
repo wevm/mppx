@@ -36,7 +36,8 @@ describe('fetchWithTimeout', () => {
             }),
           ).rejects.toThrow()
         }
-        expect(requests).toEqual(['/probe', '/probe', '/probe'])
+        await expect(fetchWithTimeout(`${url}/probe`, { redirect: 'manual' })).rejects.toThrow()
+        expect(requests).toEqual(['/probe', '/probe', '/probe', '/probe'])
         expect(await (await fetchWithTimeout(`${url}/ok`, {})).text()).toBe('ok')
       } finally {
         await new Promise<void>((resolve, reject) =>

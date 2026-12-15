@@ -134,6 +134,25 @@ describe('paymentOf', () => {
     expect(Service.paymentOf({ pay: handler, options: {} })).toBeNull()
   })
 
+  test('behavior: prefers explicit discovery offers, including amount-less ones', () => {
+    const handler = Object.assign(
+      async () => ({ status: 200 as const, withReceipt: <T>(r: T) => r }),
+      {
+        _internal: {
+          _canonicalRequest: { amount: '1', currency: '0x01' },
+          intent: 'charge',
+          name: 'tempo',
+        },
+      },
+    )
+    const offers = [
+      { currency: '0x01', intent: 'charge', method: 'tempo' },
+      { amount: null, currency: '0x01', intent: 'session', method: 'tempo', unitType: 'request' },
+    ]
+    expect(Service.paymentOf({ offers, pay: handler })).toEqual({ offers })
+    expect(Service.paymentOf({ free: true, offers })).toBeNull()
+  })
+
   test('behavior: derives payment metadata from the canonical request', () => {
     const handler = Object.assign(
       async () => ({
