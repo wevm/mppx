@@ -2,12 +2,13 @@ import { paymentMiddleware } from '@x402/hono'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
+import { baseSepolia } from './Assets.js'
 import { tempoX402 } from './tempo.js'
 
 const depositAddress = '0x1111111111111111111111111111111111111111'
 const payoutAddress = '0x2222222222222222222222222222222222222222'
 
-function stubFacilitator(payTo = { current: depositAddress }) {
+function stubFacilitator(payTo = { current: depositAddress }, network = 'eip155:8453') {
   const calls: { url: string; headers: Record<string, string> }[] = []
   vi.stubGlobal(
     'fetch',
@@ -20,7 +21,7 @@ function stubFacilitator(payTo = { current: depositAddress }) {
           kinds: [
             {
               extra: { payTo: payTo.current },
-              network: 'eip155:8453',
+              network,
               scheme: 'exact',
               x402Version: 2,
             },
@@ -60,12 +61,44 @@ describe('tempoX402', () => {
       scheme: 'exact',
     })
     expect(calls.every((call) => call.url.startsWith('https://api.tempo.xyz/v1/x402/'))).toBe(true)
-    expect(
-      calls.every(
-        (call) =>
-          call.url.endsWith('/supported') || call.headers['tempo-api-key'] === 'tempo:sk:test',
-      ),
-    ).toBe(true)
+    expect(calls.some((call) => call.url.endsWith('/supported'))).toBe(true)
+    expect(calls.every((call) => call.headers['tempo-api-key'] === 'tempo:sk:test')).toBe(true)
+  })
+
+  test('pays on Base Sepolia with a sandbox key', async () => {
+    const calls = stubFacilitator(undefined, 'eip155:84532')
+    const tempo = tempoX402({ apiKey: 'tempo:sk:sandbox', network: 'eip155:84532', payoutAddress })
+    const app = new Hono()
+    app.use(paymentMiddleware({ 'GET /weather': tempo.route({ price: '$0.01' }) }, tempo.server))
+    app.get('/weather', (c) => c.json({ forecast: 'sunny' }))
+
+    const response = await app.request('/weather')
+    expect(response.status).toBe(402)
+    const required = JSON.parse(
+      Buffer.from(response.headers.get('payment-required')!, 'base64').toString(),
+    )
+    expect(required.accepts).toHaveLength(1)
+    expect(required.accepts[0]).toMatchObject({
+      amount: '10000',
+      asset: baseSepolia.USDC.address,
+      extra: { name: 'USDC', tempoSettlement: payoutAddress, version: '2' },
+      network: 'eip155:84532',
+      payTo: depositAddress,
+      scheme: 'exact',
+    })
+    const supported = calls.find((call) => call.url.endsWith('/supported'))
+    expect(supported?.headers['tempo-api-key']).toBe('tempo:sk:sandbox')
+  })
+
+  test('advertises the payout binding unless turned off', () => {
+    const bound = tempoX402({ apiKey: 'k', payoutAddress }).route({ price: '$0.01' })
+    expect(bound.accepts).toMatchObject({ extra: { tempoSettlementBinding: 'nonce-v1' } })
+
+    const unbound = tempoX402({ apiKey: 'k', binding: false, payoutAddress }).route({
+      price: '$0.01',
+    })
+    expect(unbound.accepts).toMatchObject({ extra: { tempoSettlement: payoutAddress } })
+    expect(unbound.accepts).not.toHaveProperty('extra.tempoSettlementBinding')
   })
 
   test('reads TEMPO_API_KEY and TEMPO_PAYOUT_ADDRESS', () => {
