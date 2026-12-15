@@ -1262,13 +1262,17 @@ describe('precompile client session', () => {
     expect(signed.validBefore).toBe(validBefore)
   })
 
-  test('does not return or keep an open when onChannelOpening throws', async () => {
+  test('does not return, keep or report an open when onChannelOpening throws', async () => {
     const opened: Hex[] = []
+    const updates: Hex[] = []
     const method = session({
       account,
       decimals: 0,
       maxDeposit: '1000',
       getClient: () => client,
+      onChannelUpdate: (entry) => {
+        updates.push(entry.channelId)
+      },
       onChannelOpening: ({ entry }) => {
         opened.push(entry.channelId)
         throw new Error('could not persist channel')
@@ -1283,6 +1287,25 @@ describe('precompile client session', () => {
       method.createCredential({ challenge: makeChallenge(), context: {} }),
     ).rejects.toThrow('could not persist channel')
     expect(opened).toHaveLength(2)
+    expect(updates).toEqual([])
+  })
+
+  test('reports an open only after onChannelOpening accepts it', async () => {
+    const events: string[] = []
+    const method = session({
+      account,
+      decimals: 0,
+      maxDeposit: '1000',
+      getClient: () => client,
+      onChannelUpdate: () => {
+        events.push('update')
+      },
+      onChannelOpening: () => {
+        events.push('opening')
+      },
+    })
+    await method.createCredential({ challenge: makeChallenge(), context: {} })
+    expect(events).toEqual(['opening', 'update'])
   })
 
   test('passes existing channel authority to resolveAccount before reusing session channel', async () => {

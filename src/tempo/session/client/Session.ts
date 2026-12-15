@@ -28,7 +28,6 @@ import {
 import { serializeCredential, type ChannelEntry } from './ChannelOps.js'
 import {
   createChannelStore,
-  deleteChannel,
   entryKey,
   persistChannel,
   withFundingLock,
@@ -390,10 +389,11 @@ export function session(parameters: session.Parameters = {}) {
           }
         }
         let pendingOpen: ChannelEntry | undefined
-        // Defer opens only when low-level Fetch owns the response lifecycle.
-        // SessionManager unregisters this hook and keeps its existing transaction boundary.
+        // Defer opens when low-level Fetch owns the response lifecycle, or until
+        // `onChannelOpening` accepts them, so an aborted open is never stored or reported.
+        // SessionManager unregisters the Fetch hook and keeps its existing transaction boundary.
         const credentialSink =
-          attempt && plan.type === 'open'
+          (attempt || onChannelOpening) && plan.type === 'open'
             ? {
                 store: {
                   get: (key: string) => store.get(key),
@@ -416,16 +416,17 @@ export function session(parameters: session.Parameters = {}) {
           resolved.chainId,
           plan.account,
         )
-        if (onChannelOpening && plan.type === 'open' && payload.action === 'open') {
-          const opening = pendingOpen ?? (await store.get(resolved.key))
-          if (opening?.channelId.toLowerCase() === payload.channelId.toLowerCase())
-            try {
-              await onChannelOpening({ entry: opening, transaction: payload.transaction })
-            } catch (error) {
-              // The credential is never sent, so drop an entry the plan already stored.
-              if (!pendingOpen) await deleteChannel(store, resolved.key)
-              throw error
-            }
+        if (
+          onChannelOpening &&
+          payload.action === 'open' &&
+          pendingOpen?.channelId.toLowerCase() === payload.channelId.toLowerCase()
+        )
+          // Throwing aborts the credential before the open is stored or reported.
+          await onChannelOpening({ entry: pendingOpen, transaction: payload.transaction })
+        if (!attempt && pendingOpen) {
+          // Without a Fetch attempt, the accepted open is stored as soon as it is returned.
+          await persistChannel(store, pendingOpen)
+          sink.notifyUpdate(pendingOpen)
         }
         if (attempt && pendingOpen) {
           const opened = pendingOpen
