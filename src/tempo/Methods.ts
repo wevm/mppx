@@ -4,6 +4,7 @@ import { parseUnits } from 'viem'
 import * as Constants from '../Constants.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
+import { getTransfers } from './internal/charge.js'
 import * as Zone from './internal/zone.js'
 import type { SessionSnapshot } from './session/client/Runtime.js'
 import type * as PrecompileChannel from './session/precompile/Channel.js'
@@ -217,6 +218,69 @@ export const charge = Method.from({
     ),
   },
 })
+
+const atomicAmount = z.string().check(
+  z.refine((value) => {
+    // Leading zeros are valid on the wire; bound the significant digits before converting.
+    const digits = /^\d+$/.test(value) ? value.replace(/^0+/, '') : ''
+    return digits.length > 0 && digits.length <= 78 && BigInt(digits) < 1n << 256n
+  }, 'Invalid amount'),
+)
+const transferAddress = z.pipe(
+  z.address(),
+  z.transform((value) => value as Address),
+)
+const chargeTransfer = z.looseObject({
+  amount: atomicAmount,
+  currency: transferAddress,
+  recipient: transferAddress,
+  methodDetails: z.optional(
+    z.looseObject({
+      chainId: z.optional(z.number().check(z.int(), z.positive())),
+      feePayer: z.optional(z.boolean()),
+      memo: z.optional(z.hash()),
+      splits: z.optional(
+        z
+          .array(
+            z.looseObject({
+              amount: atomicAmount,
+              memo: z.optional(z.hash()),
+              recipient: transferAddress,
+            }),
+          )
+          .check(z.minLength(1), z.maxLength(10)),
+      ),
+    }),
+  ),
+})
+
+/** A Tempo charge request from a Challenge, as validated by {@link parseChargeTransfer}. */
+export type ChargeTransfer = z.output<typeof chargeTransfer>
+
+/**
+ * Validates the transfer terms of a Tempo charge request taken from a Challenge
+ * (`challenge.request`), in atomic units: a positive amount, currency and recipient
+ * addresses, and splits that total less than the amount. Other fields pass through unchanged.
+ *
+ * Throws if the request is not a valid nonzero transfer. Chain, currency and recipient
+ * policy is still the caller's to check.
+ *
+ * @example
+ * ```ts
+ * const transfer = Methods.parseChargeTransfer(challenge.request)
+ * if (!allowedCurrencies.has(transfer.currency.toLowerCase())) return
+ * ```
+ */
+export function parseChargeTransfer(request: unknown): ChargeTransfer {
+  const result = chargeTransfer.safeParse(request)
+  if (!result.success) throw new Error('Invalid Tempo charge transfer.', { cause: result.error })
+  try {
+    getTransfers({ ...result.data, methodDetails: result.data.methodDetails ?? {} })
+  } catch (cause) {
+    throw new Error('Invalid Tempo charge transfer.', { cause })
+  }
+  return result.data
+}
 
 /**
  * Tempo session intent for pay-as-you-go streaming payments.
