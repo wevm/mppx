@@ -3,6 +3,7 @@ import { Actions, TokenId } from 'viem/tempo'
 
 import * as TempoAddress from './address.js'
 import * as defaults from './defaults.js'
+import * as MachineTokenCharge from './machine-token-charge.js'
 
 function pushUnique(
   tokens: Address[],
@@ -84,6 +85,21 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
   pushUnique(tokens, defaults.currency[chainId as keyof typeof defaults.currency])
   pushUnique(tokens, defaults.tokens.pathUsd)
   return tokens
+}
+
+/**
+ * Returns the candidate fee tokens for a payee-side settle or close of a channel in `token`: the
+ * channel token, except for the chain's machine token (MACH), which cannot pay fees, so its
+ * channels pay in {@link defaultFeeTokens}, as a machine-token charge does.
+ */
+export function settlementFeeTokens(parameters: {
+  chainId: number | undefined
+  token: Address
+}): Address[] {
+  const { chainId, token } = parameters
+  if (MachineTokenCharge.isMachineToken({ chainId, currency: token }))
+    return defaultFeeTokens(chainId)
+  return [token]
 }
 
 /**

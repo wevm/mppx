@@ -32,6 +32,7 @@ import type { MaybePromise } from '../../../internal/types.js'
 import type * as Method from '../../../Method.js'
 import * as Store from '../../../Store.js'
 import type * as FeePayer from '../../internal/fee-payer.js'
+import { settlementFeeTokens } from '../../internal/fee-token.js'
 import { isSessionContentRequest } from '../../server/internal/request-body.js'
 import * as Chain from '../precompile/Chain.js'
 import { readSettledReceiptFields } from '../precompile/Chain.js'
@@ -470,7 +471,11 @@ export type SettlementSenderParameters = {
 export type SettlementTransactionOptions = {
   /** Account used to send the settlement transaction. Defaults to the viem client account. */
   account?: viem_Account | undefined
-  /** Candidate fee tokens for sponsored settlement. Defaults to the channel token. */
+  /**
+   * Candidate fee tokens for the settlement transaction. Defaults to the channel token, or for a
+   * machine-token (MACH) channel, which cannot pay fees, to the default fee stablecoins (OUSD, the
+   * chain's default currency, then pathUSD).
+   */
   candidateFeeTokens?: readonly Address[] | undefined
   /** TIP20EscrowChannel precompile address override. */
   escrowContract?: Address | undefined
@@ -708,7 +713,9 @@ export async function settle(
                 ...(options?.feePayer ? { feePayer: options.feePayer } : {}),
                 ...(options?.feePayerPolicy ? { feePayerPolicy: options.feePayerPolicy } : {}),
                 ...(options?.feeToken ? { feeToken: options.feeToken } : {}),
-                candidateFeeTokens: options?.candidateFeeTokens ?? [channel.token],
+                candidateFeeTokens:
+                  options?.candidateFeeTokens ??
+                  settlementFeeTokens({ chainId: channel.chainId, token: channel.token }),
                 validBefore,
               }
             : { validBefore },

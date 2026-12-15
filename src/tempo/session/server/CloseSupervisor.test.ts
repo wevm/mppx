@@ -13,6 +13,8 @@ import { afterEach, describe, expect, test, vi } from 'vp/test'
 import { settle as settleQueue } from '../../../cloudflare/Channels.js'
 import { VerificationFailedError } from '../../../Errors.js'
 import * as Store from '../../../Store.js'
+import * as defaults from '../../internal/defaults.js'
+import { defaultFeeTokens, settlementFeeTokens } from '../../internal/fee-token.js'
 import * as Chain from '../precompile/Chain.js'
 import { escrowAbi } from '../precompile/escrow.abi.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
@@ -168,6 +170,113 @@ function createSupervisorClient(
 function mockStates(...states: Chain.ChannelState[]) {
   return vi.spyOn(Chain, 'getChannelStatesBatch').mockResolvedValue(states)
 }
+
+describe('settlementFeeTokens', () => {
+  const mach = defaults.machineToken[4217].token
+
+  test('pays in the channel token', () => {
+    expect(settlementFeeTokens({ chainId: 4217, token })).toEqual([token])
+    expect(settlementFeeTokens({ chainId: 4217, token: defaults.tokens.ousd })).toEqual([
+      defaults.tokens.ousd,
+    ])
+  })
+
+  test('pays a machine-token channel in the default fee stablecoins', () => {
+    expect(settlementFeeTokens({ chainId: 4217, token: mach })).toEqual(defaultFeeTokens(4217))
+    expect(settlementFeeTokens({ chainId: 42431, token: mach })).toEqual(defaultFeeTokens(42431))
+    expect(defaultFeeTokens(4217)).not.toContainEqual(mach)
+  })
+
+  test('treats the machine-token address as an ordinary token on a chain without MACH', () => {
+    expect(settlementFeeTokens({ chainId: 1337, token: mach })).toEqual([mach])
+  })
+})
+
+describe('superviseCloses: machine-token channels', () => {
+  const mach = defaults.machineToken[4217].token
+  const machChannel = { descriptor: { ...descriptor, token: mach }, token: mach } as const
+
+  test('settles a MACH channel paying fees in the default fee stablecoins', async () => {
+    const store = await seed({
+      ...machChannel,
+      retainedVouchers: [{ cumulativeAmount: 300n, signature: '0xabcd' }],
+    })
+    mockStates({ closeRequestedAt: 0, deposit: 1_000n, settled: 100n })
+    const settleOnChain = vi.spyOn(Chain, 'settleOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockResolvedValue({
+      blockNumber: 1_001n,
+      logs: [settledLog(channelId, 300n, 200n)],
+    } as never)
+    vi.spyOn(Chain, 'getChannelState').mockResolvedValue({
+      closeRequestedAt: 0,
+      deposit: 1_000n,
+      settled: 300n,
+    })
+
+    await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      settlementSchedule: { units: 1 },
+      store,
+    })
+
+    expect(settleOnChain).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ token: mach }),
+      300n,
+      '0xabcd',
+      tip20ChannelEscrow,
+      expect.objectContaining({ account, candidateFeeTokens: defaultFeeTokens(4217) }),
+    )
+  })
+
+  test('closes a MACH channel paying fees in the default fee stablecoins', async () => {
+    const store = await seed(machChannel)
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    const closeOnChain = vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockResolvedValue({
+      logs: [closedLog(channelId, 350n, 650n)],
+    } as never)
+
+    await superviseCloses({ channelIds: [channelId], client: createSupervisorClient(), store })
+
+    expect(closeOnChain).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ token: mach }),
+      500n,
+      350n,
+      '0x1234',
+      tip20ChannelEscrow,
+      expect.objectContaining({ account, candidateFeeTokens: defaultFeeTokens(4217) }),
+    )
+  })
+
+  test('keeps configured candidate fee tokens for a MACH channel', async () => {
+    const store = await seed(machChannel)
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    const closeOnChain = vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockResolvedValue({
+      logs: [closedLog(channelId, 350n, 650n)],
+    } as never)
+
+    await superviseCloses({
+      candidateFeeTokens: [feeToken],
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      store,
+    })
+
+    expect(closeOnChain).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      500n,
+      350n,
+      '0x1234',
+      tip20ChannelEscrow,
+      expect.objectContaining({ candidateFeeTokens: [feeToken] }),
+    )
+  })
+})
 
 describe('superviseCloses', () => {
   test('settles an open channel within spend when its spend crossed the schedule', async () => {

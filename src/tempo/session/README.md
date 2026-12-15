@@ -266,6 +266,17 @@ A server that charges with `charge()` instead of the session handler, whose
 channels whose spend crossed it are settled within spend and reported `settled`,
 so spend is collected without waiting for a close.
 
+### Settlement fee tokens
+
+Payee-side settles and closes (`settle`, `superviseCloses` and the close a payer
+requests with a `close` credential) pay their fee in the first funded token of
+`candidateFeeTokens`, after the account's and the chain's fee-token preference.
+Without `candidateFeeTokens`, a channel pays in its own token, except a
+machine-token (MACH) channel: MACH cannot pay fees, so its channels pay in the
+default fee stablecoins (OUSD, the chain's default currency, then pathUSD), as a
+machine-token charge does. Pass `feeToken` or `candidateFeeTokens` to choose
+another token.
+
 ### Sponsored opens
 
 With a fee payer, `sponsorshipLimit` limits the transactions it sponsors to ten

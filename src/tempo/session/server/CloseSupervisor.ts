@@ -2,6 +2,7 @@ import { getAbiItem, type Hex } from 'viem'
 import { getBlock, getLogs } from 'viem/actions'
 
 import { VerificationFailedError } from '../../../Errors.js'
+import { settlementFeeTokens } from '../../internal/fee-token.js'
 import * as Chain from '../precompile/Chain.js'
 import { escrowAbi } from '../precompile/escrow.abi.js'
 import * as ChannelStore from './ChannelStore.js'
@@ -141,7 +142,8 @@ export type SuperviseClosesParameters = Pick<
  * Each run reads the escrow state of every channel at one pinned block, in batches. A close request
  * is answered with a payee close capturing `max(spent, settled)`, bounded by the highest voucher and
  * the deposit, which pays the accepted charges and refunds the rest; the close pays fees as
- * configured, e.g. `feeToken` when the channel token cannot pay them. A deposit that already left
+ * configured (`feeToken`, `candidateFeeTokens`), else in the channel token, or for a machine-token
+ * (MACH) channel, which cannot pay fees, in the default fee stablecoins. A deposit that already left
  * the escrow is finalized from its `ChannelClosed` event, searched in pages of `logBlockRange`
  * blocks. A close request cancelled on-chain reopens the channel.
  */
@@ -485,7 +487,9 @@ async function closeAtSpend(
         ? {
             account,
             ...validity,
-            candidateFeeTokens: parameters.candidateFeeTokens ?? [channel.token],
+            candidateFeeTokens:
+              parameters.candidateFeeTokens ??
+              settlementFeeTokens({ chainId: channel.chainId, token: channel.token }),
             ...(parameters.feePayer ? { feePayer: parameters.feePayer } : {}),
             ...(parameters.feePayerPolicy ? { feePayerPolicy: parameters.feePayerPolicy } : {}),
             ...(parameters.feeToken ? { feeToken: parameters.feeToken } : {}),
