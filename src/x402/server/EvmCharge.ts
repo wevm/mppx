@@ -73,7 +73,9 @@ export type Options = {
    *   without it is bound the way x402 itself binds, by comparing the echoed
    *   `resource` and `accepted`. Any spec-compliant client can pay a scoped route.
    * - `'required'` — every credential must carry `extensions.mppx` and the
-   *   route-bound nonce. Only clients that implement mppx's binding can pay.
+   *   route-bound nonce. Only clients that implement mppx's binding can pay:
+   *   stock x402 clients such as `@x402/fetch` and purl get a 402 on scoped
+   *   routes, and the server logs a one-time warning naming this option.
    *
    * `'resource'` is weaker for clients that don't bind: `resource` sits outside
    * the EIP-3009 signature, so a holder of a valid payload could re-present it at
@@ -194,6 +196,18 @@ function sharedSupportCheck(config: ResolvedOptions): (network: string) => Promi
   return check
 }
 
+/** Configs already warned about rejecting a stock x402 client, so each warns once. */
+const warnedUnboundClient = new WeakSet<ResolvedOptions>()
+
+/** Tells the server, once per method, how to accept stock x402 clients it is rejecting. */
+function warnUnboundClient(config: ResolvedOptions) {
+  if (warnedUnboundClient.has(config)) return
+  warnedUnboundClient.add(config)
+  console.warn(
+    "mppx: rejected an x402 payment without mppx route binding, as a stock x402 client (such as @x402/fetch or purl) sends. To accept these clients, set `x402: { routeBinding: 'resource' }` on the method (see its docs for the trade-off). This warning is shown once.",
+  )
+}
+
 /** Creates the x402 wire path for an EVM charge method. */
 export function createPath(
   config: ResolvedOptions,
@@ -258,10 +272,13 @@ export function createPath(
       // and everything behind `Proxy`, which scopes what it serves — unpayable by
       // third-party wallets. Under 'resource' such a credential falls through to
       // the binding x402 itself defines instead of being rejected outright.
-      if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required')
+      if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required') {
+        warnUnboundClient(config)
         throw new VerificationFailedError({
-          reason: 'x402 payment payload does not bind required route metadata',
+          reason:
+            'this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client',
         })
+      }
       // Only `extensions.mppx` carries the body digest, so no other credential binds the body.
       if (challenge.digest !== undefined && !isRouteBound)
         throw new VerificationFailedError({
