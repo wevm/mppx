@@ -79,7 +79,8 @@ export function generate(
   const routes = config.routes.map((route) => resolveRoute(route, methodsByKey))
   return createDocument({
     info: {
-      title: config.info?.title ?? mppx.realm,
+      // `realm` is unset when it comes from the request, and OpenAPI requires a title.
+      title: config.info?.title ?? mppx.realm ?? 'API',
       version: config.info?.version ?? '1.0.0',
     },
     routes,
