@@ -2,6 +2,12 @@ import * as Env from '../../../internal/env.js'
 import { warnOnce } from '../../../internal/warnOnce.js'
 import * as Store from '../../../Store.js'
 
+/** Shared atomic stores to suggest, each with a reference page on mpp.dev. */
+const sharedStores = '`Store.postgres()`, `Store.sql()`, `Store.d1()` or `Store.durableObject()`'
+
+/** Docs section on choosing a store for Tempo server methods. */
+const storeDocsUrl = 'https://mpp.dev/sdk/typescript/server/Method.tempo.charge#store-optional'
+
 /**
  * Creates the in-memory store used when a Tempo server method is configured without `store`.
  *
@@ -17,11 +23,11 @@ export function fallbackStore(method: string): Store.AtomicStore {
   const runtime = Env.sharedRuntime()
   if (runtime)
     throw new Error(
-      `${method}() has no \`store\` configured, and ${runtime}, so this server may run as several instances. An in-memory store would let a credential accepted by one instance be accepted again by another. Pass a shared atomic store, such as \`Store.redis()\`, \`Store.upstash()\`, \`Store.postgres()\`, \`Store.sql()\`, \`Store.d1()\`, \`Store.durableObject()\` or \`Store.cloudflare()\` with \`update\`, or pass \`store: Store.memory()\` to accept replay protection scoped to this instance.`,
+      `${method}() has no \`store\` configured, and ${runtime}, so this server may run as several instances. An in-memory store would let a credential accepted by one instance be accepted again by another. Pass a shared atomic store, such as ${sharedStores}, or pass \`store: Store.memory()\` to accept replay protection scoped to this instance. See ${storeDocsUrl}`,
     )
   warnOnce(
     `memory-store:${method}`,
-    `${method}() has no \`store\` configured and is using an in-memory store. Replay protection and payment state are scoped to this instance, so a credential accepted by one replica, serverless isolate, or per-request \`Mppx\` instance can be accepted again by another. Pass a shared atomic store (e.g. \`Store.redis()\`, \`Store.upstash()\`, or \`Store.cloudflare()\` with \`update\`) when running more than one instance. In production this throws; pass \`store: Store.memory()\` explicitly to keep instance-local state.`,
+    `${method}() has no \`store\` configured and is using an in-memory store. Replay protection and payment state are scoped to this instance, so a credential accepted by one replica, serverless isolate, or per-request \`Mppx\` instance can be accepted again by another. Pass a shared atomic store, such as ${sharedStores}, when running more than one instance. In production this throws; pass \`store: Store.memory()\` explicitly to keep instance-local state. See ${storeDocsUrl}`,
   )
   return Store.memory()
 }
