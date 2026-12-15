@@ -15,6 +15,7 @@ import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
 import * as Spend from '../Spend.js'
 import * as Transport from '../Transport.js'
+import * as ChargeFallback from './ChargeFallback.js'
 import * as MethodChallenge from './MethodChallenge.js'
 import * as MethodResponse from './MethodResponse.js'
 import * as PendingSettlement from './PendingSettlement.js'
@@ -531,11 +532,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       hasPaymentCredential(initialHeaders) || Mcp_protocol.hasCredential(initialBody)
     // A HEAD response has no body for a replay's invalid-challenge problem, so an x402
     // credential the caller attached counts as sent too: a 402 answering it may be a replay.
-    const headCredentialSent =
-      sentHead &&
-      (initialCredentialSent ||
-        initialHeaders.has(x402_Types.paymentSignatureHeader) ||
-        initialHeaders.has(x402_Types.legacyPaymentSignatureHeader))
+    const anyCredentialSent =
+      initialCredentialSent ||
+      initialHeaders.has(x402_Types.paymentSignatureHeader) ||
+      initialHeaders.has(x402_Types.legacyPaymentSignatureHeader)
+    const headCredentialSent = sentHead && anyCredentialSent
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =
@@ -604,30 +605,37 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     }
 
     try {
-      for (let retry = 0; retry < maxPaymentRetries; retry++) {
-        challenges = await transport.getChallenges(response, transportRequest as never)
-        // invalid-challenge answering a sent credential can mean it was already settled
-        // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
-        // holds for a credential the caller attached to the first request too.
-        if (
-          (retry > 0 || initialCredentialSent) &&
-          (await isInvalidChallengeResponse(response, transportRequest as RequestInit | undefined))
-        ) {
-          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
-        }
+      let remaining: readonly AcceptPayment.ChallengeCandidate<methods[number]>[] | undefined
+      for (let retry = 0; retry < maxPaymentRetries;) {
+        let orderedCandidates = remaining
+        if (!orderedCandidates || !challenges) {
+          challenges = await transport.getChallenges(response, transportRequest as never)
+          // invalid-challenge answering a sent credential can mean it was already settled
+          // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
+          // holds for a credential the caller attached to the first request too.
+          if (
+            (retry > 0 || initialCredentialSent) &&
+            (await isInvalidChallengeResponse(
+              response,
+              transportRequest as RequestInit | undefined,
+            ))
+          ) {
+            await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+            return response
+          }
 
-        const candidates = AcceptPayment.selectChallengeCandidates(
-          challenges,
-          methods,
-          paymentPreferences.entries,
-          context,
-        )
-        const orderedCandidates = await resolveChallengeOrder(
-          candidates,
-          (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
-            orderChallenges,
-        )
+          const candidates = AcceptPayment.selectChallengeCandidates(
+            challenges,
+            methods,
+            paymentPreferences.entries,
+            context,
+          )
+          orderedCandidates = await resolveChallengeOrder(
+            candidates,
+            (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
+              orderChallenges,
+          )
+        }
         const selected = orderedCandidates[0]
         if (!selected) {
           await settleAttempt(preparedCredential, {
@@ -859,6 +867,20 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         } catch (error) {
           // A no-op once a credential committed it.
           await spend.release()
+          // Only automatic, pre-signing failures on the original unpaid response can
+          // advance. Never replay a caller's approval, funding or credential hooks.
+          if (
+            retry === 0 &&
+            !anyCredentialSent &&
+            !onChallenge &&
+            !hasEventObservers(events, 'challenge.received') &&
+            !spendConfig.authorize &&
+            !spendConfig.funders?.length &&
+            !resolveRequestSignal(input, init)?.aborted
+          ) {
+            remaining = ChargeFallback.alternatives(error, orderedCandidates)
+            if (remaining.length) continue
+          }
           throw error
         }
         const effectiveContext = preparedCredential ? preparedCredential.context : context
@@ -930,6 +952,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(prepared, { response, status: 'pending' })
           return finishCharge(paidChallenge, credential, selected.method)
         }
+        // A 402 after sending the alternative isn't permission to pay the first offer again.
+        if (paymentRequired && remaining && !broadcast) return response
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,
@@ -1010,6 +1034,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             signal: resolveRequestSignal(input, init),
           })
         }
+        remaining = undefined
+        retry++
       }
       challenges = undefined
       try {

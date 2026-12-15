@@ -2710,7 +2710,7 @@ describe('zero-amount recipient policy', () => {
 })
 
 describe('pre-signing simulation', () => {
-  function createRevertingClient(data: `0x${string}`) {
+  function createRevertingClient(data: `0x${string}`, succeeds?: () => boolean) {
     return createClient({
       account,
       chain: { ...tempoLocalnet, id: 42431 },
@@ -2721,6 +2721,7 @@ describe('pre-signing simulation', () => {
             if (args.method === 'eth_getTransactionCount') return '0x0'
             if (args.method === 'eth_maxPriorityFeePerGas') return '0x1'
             if (args.method === 'eth_getBlockByNumber') return { baseFeePerGas: '0x1' }
+            if (args.method === 'eth_estimateGas' && succeeds?.()) return '0x186a0'
             if (args.method === 'eth_estimateGas')
               throw Object.assign(new Error('execution reverted'), { code: 3, data })
             throw new Error(`unexpected rpc request: ${args.method}`)
@@ -2730,6 +2731,101 @@ describe('pre-signing simulation', () => {
       ),
     })
   }
+
+  function fallback(
+    options: {
+      pin?: boolean
+      paidStatus?: number
+      limit?: boolean
+      unknown?: boolean
+      amount?: string
+      failAll?: boolean
+      approve?: boolean
+    } = {},
+  ) {
+    const { ousd, pathUsd } = defaults.tokens
+    const offers = [ousd, ousd, pathUsd].map((token, index) => ({
+      ...createChallenge({
+        amount: index === 2 ? (options.amount ?? '1') : '1',
+        currency: token,
+        chainId: 42431,
+        feePayer: true,
+        supportedModes: ['pull'],
+      }),
+      id: `offer-${index}`,
+    }))
+    const estimates = vi.fn()
+    const client = createRevertingClient(
+      options.unknown
+        ? '0xdeadbeef'
+        : options.limit
+          ? encodeErrorResult({ abi: Abis.accountKeychain, errorName: 'SpendingLimitExceeded' })
+          : encodeErrorResult({
+              abi: Abis.tip20,
+              args: [0n, 1000000n, ousd],
+              errorName: 'InsufficientBalance',
+            }),
+      () => {
+        estimates()
+        return !options.failAll && estimates.mock.calls.length > 1
+      },
+    )
+    const paid: string[] = []
+    const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get('Authorization')
+      if (auth) {
+        paid.push(Credential.deserialize(auth).challenge.id)
+        if (options.paidStatus !== 402) return new Response('ok')
+      }
+      return new Response(null, {
+        status: 402,
+        headers: { 'WWW-Authenticate': offers.map(Challenge.serialize).join(', ') },
+      })
+    })
+    const mpp = Mppx.create({
+      methods: [charge({ account, getClient: () => client })],
+      fetch,
+      polyfill: false,
+      maxPaymentRetries: options.paidStatus ? 3 : 1,
+      ...(options.approve ? { onChallenge: async () => undefined } : {}),
+      orderChallenges: (all) => (options.pin ? all.slice(0, 1) : all),
+    })
+    return { estimates, fetch, paid, response: mpp.fetch('https://api.example.com') }
+  }
+
+  test('tries a second currency when the key limit rejects the first before signing', async () => {
+    const run = fallback({ limit: true })
+    expect((await run.response).status).toBe(200)
+    expect(run.paid).toEqual(['offer-2'])
+  })
+
+  test('does not move on after an unrecognized revert', async () => {
+    const run = fallback({ unknown: true })
+    await expect(run.response).rejects.toThrow()
+    expect(run.estimates).toHaveBeenCalledOnce()
+    expect(run.fetch).toHaveBeenCalledOnce()
+  })
+
+  test.each([200, 402])(
+    'tries another currency before signing, sends one Credential (HTTP %i)',
+    async (paidStatus) => {
+      const run = fallback(paidStatus === 200 ? {} : { paidStatus })
+      expect((await run.response).status).toBe(paidStatus)
+      expect(run.paid).toEqual(['offer-2'])
+      expect(run.estimates).toHaveBeenCalledTimes(2)
+      expect(run.fetch).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  test.each([{ pin: true }, { amount: '2' }, { approve: true }, { failAll: true }])(
+    'does not pay outside the eligible offers: %o',
+    async (options) => {
+      const run = fallback(options)
+      await expect(run.response).rejects.toBeInstanceOf(Errors.InsufficientBalanceError)
+      expect(run.fetch).toHaveBeenCalledOnce()
+      expect(run.estimates).toHaveBeenCalledTimes('failAll' in options ? 2 : 1)
+    },
+  )
 
   async function createCredential(data: `0x${string}`) {
     const client = createRevertingClient(data)
