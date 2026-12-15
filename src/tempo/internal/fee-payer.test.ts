@@ -1240,6 +1240,92 @@ describe('preflightSponsorship', () => {
     },
   )
 
+  test('prepares the completed envelope beside the final simulation', async () => {
+    const events: string[] = []
+    let finishSimulation = () => {}
+
+    const result = preflightSponsorship({
+      transaction: transaction as any,
+      async simulate() {
+        events.push('simulate')
+        if (events.length > 1) await new Promise<void>((resolve) => (finishSimulation = resolve))
+      },
+      async complete() {
+        return {
+          feePayer: swapTokenOut,
+          serializedTransaction: '0x01' as const,
+          transaction: transaction as any,
+        }
+      },
+      async prepare(serialized) {
+        events.push(`prepare ${serialized}`)
+      },
+    })
+    await vi.waitFor(() => expect(events).toEqual(['simulate', 'prepare 0x01', 'simulate']))
+    finishSimulation()
+    await result
+  })
+
+  test.each([
+    { failing: 'prepare', error: 'prepare failed' },
+    { failing: 'simulate', error: 'Payment simulation failed' },
+  ])('rejects when the $failing beside the final simulation fails', async ({ failing, error }) => {
+    let simulations = 0
+    await expect(
+      preflightSponsorship({
+        transaction: transaction as any,
+        async simulate() {
+          simulations += 1
+          if (failing === 'simulate' && simulations === 2) throw new Error('reverted')
+        },
+        async complete() {
+          return {
+            feePayer: swapTokenOut,
+            serializedTransaction: '0x01' as const,
+            transaction: transaction as any,
+          }
+        },
+        async prepare() {
+          if (failing === 'prepare') throw new Error('prepare failed')
+        },
+      }),
+    ).rejects.toThrow(error)
+  })
+
+  test('waits for preparation to settle before rejecting a failed final simulation', async () => {
+    const events: string[] = []
+    let finishPreparation = () => {}
+    let simulations = 0
+    const result = preflightSponsorship({
+      transaction: transaction as any,
+      async simulate() {
+        simulations += 1
+        if (simulations === 2) throw new Error('reverted')
+      },
+      async complete() {
+        return {
+          feePayer: swapTokenOut,
+          serializedTransaction: '0x01' as const,
+          transaction: transaction as any,
+        }
+      },
+      async prepare() {
+        await new Promise<void>((resolve) => (finishPreparation = resolve))
+        events.push('prepared')
+      },
+    }).catch((error: Error) => {
+      events.push('rejected')
+      throw error
+    })
+    result.catch(() => {})
+    await vi.waitFor(() => expect(simulations).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(events).toEqual([])
+    finishPreparation()
+    await expect(result).rejects.toThrow('Payment simulation failed')
+    expect(events).toEqual(['prepared', 'rejected'])
+  })
+
   test('simulates the completed envelope with the hosted sponsor signature', async () => {
     const simulations: Record<string, unknown>[] = []
     const signature = { r: 9n, s: 10n, yParity: 0 }
