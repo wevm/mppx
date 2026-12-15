@@ -1024,4 +1024,14 @@ describe('MCP client onChallenge', () => {
     expect(onChallenge).toHaveBeenCalledOnce()
     expect(callTool).toHaveBeenCalledTimes(2)
   })
+  test('runs a function passed as both onChallenge and onPaymentRequired as onChallenge', async () => {
+    const hook = vi.fn(async () => undefined) as unknown as McpClient.OnChallenge &
+      McpClient.OnPaymentRequired
+    const { createCredential, mcp, sent } = setup({ onChallenge: hook, onPaymentRequired: hook })
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(1)
+  })
 })

@@ -123,22 +123,22 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
       const { context, onChallenge, onPaymentRequired, ...requestOptions } =
         options ?? ({} as wrap.CallToolOptions<methods>)
       // The first hook set wins, per-call before configured; `null` turns the hook off.
-      const hook = [
-        onChallenge,
-        onPaymentRequired,
-        config.onChallenge,
-        config.onPaymentRequired,
-      ].find((value) => value !== undefined)
+      const hooks = [
+        { hook: onChallenge, legacy: false },
+        { hook: onPaymentRequired, legacy: true },
+        { hook: config.onChallenge, legacy: false },
+        { hook: config.onPaymentRequired, legacy: true },
+      ] as const
+      const selected = hooks.find(({ hook }) => hook !== undefined)
       return callTool(
         { ...params, _meta: { ...params._meta, [adapterPaymentMetaKey]: true } },
         {
           context,
-          onChallenge:
-            hook === null || hook === undefined
-              ? undefined
-              : hook === onPaymentRequired || hook === config.onPaymentRequired
-                ? fromApproval(hook as OnPaymentRequired)
-                : (hook as OnChallenge<any>),
+          onChallenge: !selected?.hook
+            ? undefined
+            : selected.legacy
+              ? fromApproval(selected.hook as OnPaymentRequired)
+              : (selected.hook as OnChallenge<any>),
           requestOptions: Object.keys(requestOptions).length
             ? (requestOptions as CallToolRequestOptions)
             : undefined,
@@ -354,7 +354,12 @@ function createPaymentAwareCallTool<methods extends Methods>(
       parsed = Credential.deserialize(credential)
       // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
       isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
-      if (!isOwn) await spend.commitReplacement(credential, challenges)
+      // Only offers with the echoed id can match, so the rest are never serialized.
+      if (!isOwn)
+        await spend.commitReplacement(
+          credential,
+          challenges.filter((challenge) => challenge.id === parsed.challenge.id),
+        )
     } catch (error) {
       // A no-op once the credential committed it.
       await spend.release()

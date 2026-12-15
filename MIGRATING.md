@@ -10,7 +10,7 @@ McpClient.wrap(client, { methods, onPaymentRequired: (challenge) => approve(chal
 McpClient.wrap(client, {
   methods,
   async onChallenge(challenge) {
-    if (!approve(challenge)) return false // decline: nothing is paid and the call throws
+    if (!(await approve(challenge))) return false // decline: nothing is paid and the call throws
     return undefined // pay with the method's default Credential
   },
 })
