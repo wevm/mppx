@@ -599,6 +599,21 @@ describe('Fetch.from: caller-attached credentials on Request with init.headers',
     },
   )
 
+  test.each(['padding', 'tab'])(
+    'retains a caller-attached broadcast hash with legacy %s',
+    async (form) => {
+      const { credential } = makeAttachedTempoPushCredential()
+      const value = form === 'padding' ? credential + '=' : credential.replace(' ', '\t')
+      const { createCredential, fetch, requests } = setupRequestFetch()
+      await expect(fetch(url, { headers: { Authorization: value } })).rejects.toMatchObject({
+        credential: value,
+        transactionHash: hash,
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(requests).toHaveLength(1)
+    },
+  )
+
   test('throws PaymentOutcomeUnknownError when Request carries Payment-Authorization and init.headers sets Authorization', async () => {
     const { attachedChallenge, credential } = makeAttachedTempoPushCredential()
     const { createCredential, fetch, requests } = setupRequestFetch()

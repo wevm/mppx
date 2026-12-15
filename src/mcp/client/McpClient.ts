@@ -351,7 +351,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
         : undefined
       if (chosen === false) throw new Error('Payment declined.', { cause })
       credential = chosen ?? (await createOwn())
-      parsed = Credential.deserialize(credential)
+      parsed = Credential.deserializeReceived(credential)
       // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
       isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
       // Only offers with the echoed id can match, so the rest are never serialized.

@@ -153,7 +153,7 @@ export function isReadableCredential(value: unknown): boolean {
 function readCredential(value: unknown): Credential.Credential | undefined {
   if (typeof value !== 'string') return parseDecodedCredential(value)
   try {
-    return Credential.deserialize(value)
+    return Credential.deserializeReceived(value)
   } catch {
     return undefined
   }

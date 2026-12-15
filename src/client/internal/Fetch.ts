@@ -1785,7 +1785,7 @@ function credentialChallenge(
   selected: Challenge.Challenge,
 ): Challenge.Challenge {
   try {
-    const { challenge } = Credential.deserialize(credential)
+    const { challenge } = Credential.deserializeReceived(credential)
     if (challenge.id === selected.id) return selected
     return { ...challenge, ...(selected.header !== undefined && { header: selected.header }) }
   } catch {
