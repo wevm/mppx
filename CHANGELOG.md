@@ -1,5 +1,12 @@
 # mppx
 
+## 0.22.26
+
+### Patch Changes
+
+- 8e21103: Stripe's Base rail now defaults its x402 facilitator in test mode: `base.charge({ recipient })` and `.additional({ base: {} })` use x402.org's public testnet facilitator when `livemode` is false. Live mode still requires `x402.facilitator` (such as Coinbase CDP's) and now says so when it's missing.
+- d96614a: `mppx validate <url>` now validates the URL itself as a `GET` endpoint when the server serves no discovery document and the URL names a route, instead of failing. The missing document is reported as a warning. `discovery()` defaults the OpenAPI `info.title` to `'API'` when no realm is set, so its document passes validation without `info.title`.
+
 ## 0.22.25
 
 ### Patch Changes
