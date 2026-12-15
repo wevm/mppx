@@ -1250,6 +1250,7 @@ export function createCredentialClaims(maxClaims = maxAfterHandlerClaims) {
   const settled = new Map<string, number>()
   // Expired claims are swept at most once a minute, so a claim costs O(1) on average.
   let nextSweep = 0
+  let nextFullSweep = 0
   const sweep = (now: number) => {
     for (const claims of [pending, settled])
       for (const [key, until] of claims) if (until <= now) claims.delete(key)
@@ -1268,7 +1269,11 @@ export function createCredentialClaims(maxClaims = maxAfterHandlerClaims) {
         if (until > now) return 'replayed'
         claims.delete(id)
       }
-      // Expired claims leave at the next sweep, so refusing stays O(1).
+      // When full, expired claims are swept at most once a second, so refusing stays O(1) on average.
+      if (pending.size >= maxClaims && now >= nextFullSweep) {
+        sweep(now)
+        nextFullSweep = now + 1_000
+      }
       if (pending.size >= maxClaims) return 'full'
       const until = expires ? Date.parse(expires) : Number.NaN
       pending.set(id, Number.isFinite(until) && until > now ? until : now + 15 * 60_000)

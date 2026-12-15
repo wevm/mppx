@@ -48,4 +48,14 @@ describe('createCredentialClaims', () => {
     vi.advanceTimersByTime(2_000)
     expect(claims.claim('a', expires())).toBe(true)
   })
+
+  test('a full store frees expired claims within a second', () => {
+    vi.useFakeTimers()
+    const claims = createCredentialClaims(2)
+    const soon = new Date(Date.now() + 1_000).toISOString()
+    expect(claims.claim('a', soon)).toBe(true)
+    expect(claims.claim('b', soon)).toBe(true)
+    vi.advanceTimersByTime(2_000)
+    expect(claims.claim('c', expires())).toBe(true)
+  })
 })
