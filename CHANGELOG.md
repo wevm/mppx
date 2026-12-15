@@ -1,5 +1,16 @@
 # mppx
 
+## 0.23.1
+
+### Patch Changes
+
+- 74cabc1: Added `--address` to `mppx account fund` to fund any testnet address, not only a keychain account.
+- 6023a85: Added a stable `code` to payment errors, derived from their problem type (`verification_failed`, `session.insufficient_balance`) and sent in Problem Details, with a new `MppxError` base class. Added `Errors.find(error, Class)` and `Errors.code(error)` to read errors and codes from a `cause` chain instead of matching messages.
+- 74cabc1: Fixed `Mppx.toNodeListener` and `NodeListener.sendResponse` writing an empty HTTP/1.1 reason phrase. A 402 Challenge now has the status line `402 Payment Required`.
+- 6b66a38: Added `code` to mppx's errors that are not Problem Details, such as `tempo.simulation_failed` and `tempo.fee_payer_rejected`, which now extend `MppxError`. Exported `FeePayerValidationError` from `mppx/tempo` with typed `reason` and `details`, and added `reason` to `VerificationFailedError`, so callers can stop parsing error messages.
+- d691d8c: Added `currencies` to `tempo.sessionManager`, and session clients now pick a server's session offer in an allowed currency, or in an existing channel's currency, instead of the first offer. This applies to WebSocket opens, voucher retries, top-ups and closes.
+- 74cabc1: Updated the missing `store` warning and error for Tempo server methods to suggest documented stores (`Store.postgres()`, `Store.sql()`, `Store.d1()`, `Store.durableObject()`) and link the store docs.
+
 ## 0.23.0
 
 ### Minor Changes
