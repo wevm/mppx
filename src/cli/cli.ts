@@ -5,7 +5,7 @@ import * as path from 'node:path'
 
 import { Cli, Errors, z } from 'incur'
 import { Base64 } from 'ox'
-import { type Address, createClient, http } from 'viem'
+import { type Address, createClient, http, isAddress } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { tempo as tempoMainnet } from 'viem/tempo/chains'
 
@@ -1571,38 +1571,77 @@ const account = Cli.create('account', {
     },
   })
   .command('fund', {
-    description: 'Fund account with testnet tokens',
+    description: 'Fund an account or address with testnet tokens',
     options: z.object({
       account: z.string().optional().describe('Account name (env: MPPX_ACCOUNT)'),
+      address: z
+        .string()
+        .optional()
+        .describe('Address to fund instead of a keychain account (0x…)'),
       network: z.enum(['testnet']).optional().describe('Tempo network'),
       rpcUrl: z.string().optional().describe('RPC endpoint (env: MPPX_RPC_URL)'),
     }),
-    output: z.object({ account: z.string(), chain: z.string(), transactions: z.array(z.string()) }),
+    output: z.object({
+      account: z.string().optional(),
+      address: z.string(),
+      chain: z.string(),
+      transactions: z.array(z.string()),
+    }),
     alias: { account: 'a', rpcUrl: 'r' },
+    examples: [
+      { description: 'Fund the default account' },
+      {
+        options: { address: '0x742d35Cc6634c0532925a3b844bC9e7595F8fE00' },
+        description: 'Fund any address',
+      },
+    ],
     async run(c) {
       const structured = shouldReturnStructured(c)
-      const accountName = resolveAccountName(c.options.account)
-      const keychain = createKeychain(accountName)
-      const key = await keychain.get()
-      if (!key) {
+      let accountName: string | undefined
+      let address: Address
+      if (c.options.address !== undefined) {
         if (c.options.account)
           return c.error({
-            code: 'ACCOUNT_NOT_FOUND',
-            message: `Account "${accountName}" not found.`,
-            exitCode: 69,
+            code: 'INVALID_ARGUMENTS',
+            message: 'Pass either --account or --address, not both.',
+            exitCode: 2,
           })
-        else
-          return c.error({ code: 'ACCOUNT_NOT_FOUND', message: 'No account found.', exitCode: 69 })
+        if (!isAddress(c.options.address, { strict: false }))
+          return c.error({
+            code: 'INVALID_ADDRESS',
+            message: `Invalid address "${c.options.address}".`,
+            exitCode: 2,
+          })
+        address = c.options.address
+      } else {
+        accountName = resolveAccountName(c.options.account)
+        const keychain = createKeychain(accountName)
+        const key = await keychain.get()
+        if (!key) {
+          if (c.options.account)
+            return c.error({
+              code: 'ACCOUNT_NOT_FOUND',
+              message: `Account "${accountName}" not found.`,
+              exitCode: 69,
+            })
+          else
+            return c.error({
+              code: 'ACCOUNT_NOT_FOUND',
+              message: 'No account found.',
+              exitCode: 69,
+            })
+        }
+        address = privateKeyToAccount(key as `0x${string}`).address
       }
-      const acct = privateKeyToAccount(key as `0x${string}`)
       const fundingNetwork = resolveFundingNetwork(c.options)
       const rpcUrl = resolveRpcUrl(c.options.rpcUrl, { network: fundingNetwork })
       const chain = await resolveChain({ network: fundingNetwork, rpcUrl })
       const client = createClient({ chain, transport: http(rpcUrl) })
-      if (!structured) console.log(`Funding "${accountName}" on ${chainName(chain)}`)
+      if (!structured)
+        console.log(`Funding ${accountName ? `"${accountName}"` : address} on ${chainName(chain)}`)
       try {
         const { Actions } = await import('viem/tempo')
-        const hashes = await Actions.faucet.fund(client, { account: acct })
+        const hashes = await Actions.faucet.fund(client, { account: address })
         const explorerUrl = chain.blockExplorers?.default?.url
         if (!structured) {
           for (const hash of hashes) {
@@ -1614,7 +1653,12 @@ const account = Cli.create('account', {
         await Promise.all(hashes.map((hash) => waitForTransactionReceipt(client, { hash })))
         return outputResult(
           c,
-          { account: accountName, chain: chainName(chain), transactions: [...hashes] },
+          {
+            ...(accountName !== undefined ? { account: accountName } : {}),
+            address,
+            chain: chainName(chain),
+            transactions: [...hashes],
+          },
           () => {
             console.log('Funded successfully')
           },

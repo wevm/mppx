@@ -135,8 +135,29 @@ describe('fallbackStore', () => {
     vi.stubEnv('VERCEL', '1')
 
     expect(() => modules.tempo.charge({ recipient })).toThrowErrorMatchingInlineSnapshot(
-      `[Error: tempo.charge() has no \`store\` configured, and VERCEL is set, so this server may run as several instances. An in-memory store would let a credential accepted by one instance be accepted again by another. Pass a shared atomic store, such as \`Store.redis()\`, \`Store.upstash()\`, \`Store.postgres()\`, \`Store.sql()\`, \`Store.d1()\`, \`Store.durableObject()\` or \`Store.cloudflare()\` with \`update\`, or pass \`store: Store.memory()\` to accept replay protection scoped to this instance.]`,
+      `[Error: tempo.charge() has no \`store\` configured, and VERCEL is set, so this server may run as several instances. An in-memory store would let a credential accepted by one instance be accepted again by another. Pass a shared atomic store, such as \`Store.postgres()\`, \`Store.sql()\`, \`Store.d1()\` or \`Store.durableObject()\`, or pass \`store: Store.memory()\` to accept replay protection scoped to this instance. See https://mpp.dev/sdk/typescript/server/Method.tempo.charge#store-optional]`,
     )
+  })
+
+  test('warning names documented stores and links the docs', async () => {
+    const modules = await load()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    modules.tempo.charge({ recipient })
+
+    const [warning] = memoryStoreWarnings(warn.mock.calls)
+    expect(warning?.[0]).toContain(
+      'Pass a shared atomic store, such as `Store.postgres()`, `Store.sql()`, `Store.d1()` or `Store.durableObject()`, when running more than one instance.',
+    )
+    expect(warning?.[0]).toContain(
+      'See https://mpp.dev/sdk/typescript/server/Method.tempo.charge#store-optional',
+    )
+  })
+
+  test('suggested stores exist', async () => {
+    const { durableObject, postgres, sql, d1 } = await import('../../../Store.js')
+
+    for (const store of [durableObject, postgres, sql, d1]) expect(store).toBeTypeOf('function')
   })
 
   test('tempo.charge with a relay needs no store in production', async () => {

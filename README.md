@@ -111,6 +111,9 @@ session channels are retained and reused automatically until you close them.
 # create account - stored in keychain, autofunded on testnet
 mppx account create
 
+# fund any address with testnet tokens
+mppx account fund --address 0x742d35Cc6634c0532925a3b844bC9e7595F8fE00
+
 # make request - automatic payment handling, curl-like api
 mppx example.com
 
