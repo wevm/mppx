@@ -67,6 +67,7 @@ describe('Https.refusal', () => {
     expect(response.headers.get('Content-Type')).toBe('application/problem+json')
     expect(await response.json()).toMatchInlineSnapshot(`
       {
+        "code": "bad_request",
         "detail": "Bad request: Payment requires HTTPS.",
         "status": 400,
         "title": "Bad Request",

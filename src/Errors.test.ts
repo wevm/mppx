@@ -14,20 +14,25 @@ import {
   InvalidPayloadError,
   InvalidSignatureError,
   MalformedCredentialError,
+  MppxError,
   MultipleCredentialsError,
   PaymentActionRequiredError,
   PaymentExpiredError,
   PaymentInsufficientError,
   PaymentMethodUnsupportedError,
+  PaymentError,
   PaymentOutcomeUnknownError,
   PaymentRequiredError,
   SignerMismatchError,
   VerificationFailedError,
+  code,
+  find,
 } from './Errors.js'
 
-function errorSnapshot(error: Error & { type: string; status: number }) {
+function errorSnapshot(error: Error & { code: string; type: string; status: number }) {
   return {
     name: error.name,
+    code: error.code,
     message: error.message,
     type: error.type,
     status: error.status,
@@ -38,6 +43,7 @@ describe('MalformedCredentialError', () => {
   test('default', () => {
     expect(errorSnapshot(new MalformedCredentialError())).toMatchInlineSnapshot(`
       {
+        "code": "malformed_credential",
         "message": "Credential is malformed.",
         "name": "MalformedCredentialError",
         "status": 402,
@@ -50,6 +56,7 @@ describe('MalformedCredentialError', () => {
     expect(errorSnapshot(new MalformedCredentialError({ reason: 'invalid base64url' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "malformed_credential",
           "message": "Credential is malformed: invalid base64url.",
           "name": "MalformedCredentialError",
           "status": 402,
@@ -63,6 +70,7 @@ describe('InvalidChallengeError', () => {
   test('default', () => {
     expect(errorSnapshot(new InvalidChallengeError())).toMatchInlineSnapshot(`
       {
+        "code": "invalid_challenge",
         "message": "Challenge is invalid.",
         "name": "InvalidChallengeError",
         "status": 402,
@@ -74,6 +82,7 @@ describe('InvalidChallengeError', () => {
   test('with id', () => {
     expect(errorSnapshot(new InvalidChallengeError({ id: 'abc123' }))).toMatchInlineSnapshot(`
       {
+        "code": "invalid_challenge",
         "message": "Challenge "abc123" is invalid.",
         "name": "InvalidChallengeError",
         "status": 402,
@@ -85,6 +94,7 @@ describe('InvalidChallengeError', () => {
   test('with reason', () => {
     expect(errorSnapshot(new InvalidChallengeError({ reason: 'expired' }))).toMatchInlineSnapshot(`
       {
+        "code": "invalid_challenge",
         "message": "Challenge is invalid: expired.",
         "name": "InvalidChallengeError",
         "status": 402,
@@ -97,6 +107,7 @@ describe('InvalidChallengeError', () => {
     expect(errorSnapshot(new InvalidChallengeError({ id: 'abc123', reason: 'already used' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "invalid_challenge",
           "message": "Challenge "abc123" is invalid: already used.",
           "name": "InvalidChallengeError",
           "status": 402,
@@ -119,6 +130,7 @@ describe('VerificationFailedError', () => {
   test('default', () => {
     expect(errorSnapshot(new VerificationFailedError())).toMatchInlineSnapshot(`
       {
+        "code": "verification_failed",
         "message": "Payment verification failed.",
         "name": "VerificationFailedError",
         "status": 402,
@@ -131,6 +143,7 @@ describe('VerificationFailedError', () => {
     expect(errorSnapshot(new VerificationFailedError({ reason: 'invalid signature' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "verification_failed",
           "message": "Payment verification failed: invalid signature.",
           "name": "VerificationFailedError",
           "status": 402,
@@ -148,6 +161,7 @@ describe('VerificationFailedError', () => {
     expect(error.details).toEqual({ party: 'originator' })
     expect(error.toProblemDetails('challenge-id')).toEqual({
       challengeId: 'challenge-id',
+      code: 'verification_failed',
       detail: 'Payment verification failed: Originator matched a sanctions list.',
       details: { party: 'originator' },
       status: 402,
@@ -181,6 +195,7 @@ describe('CredentialReplayedError', () => {
   test('default', () => {
     expect(errorSnapshot(new CredentialReplayedError())).toMatchInlineSnapshot(`
       {
+        "code": "credential_replayed",
         "message": "Challenge is invalid: Credential has already been used.",
         "name": "CredentialReplayedError",
         "status": 402,
@@ -195,9 +210,11 @@ describe('CredentialReplayedError', () => {
       const error = new CredentialReplayedError({ reason })
 
       expect(error).toBeInstanceOf(InvalidChallengeError)
-      expect(error.toProblemDetails('challenge-id')).toEqual(
-        new InvalidChallengeError({ reason }).toProblemDetails('challenge-id'),
-      )
+      // The same problem, with a code that tells a replay from another invalid Challenge.
+      expect(error.toProblemDetails('challenge-id')).toEqual({
+        ...new InvalidChallengeError({ reason }).toProblemDetails('challenge-id'),
+        code: 'credential_replayed',
+      })
     },
   )
 })
@@ -208,6 +225,7 @@ describe('MultipleCredentialsError', () => {
     expect(error).toBeInstanceOf(BadRequestError)
     expect(errorSnapshot(error)).toMatchInlineSnapshot(`
       {
+        "code": "multiple_credentials",
         "message": "Bad request: request carries more than one Payment credential.",
         "name": "MultipleCredentialsError",
         "status": 400,
@@ -221,6 +239,7 @@ describe('InternalPaymentError', () => {
   test('default', () => {
     expect(errorSnapshot(new InternalPaymentError())).toMatchInlineSnapshot(`
       {
+        "code": "internal_payment_error",
         "message": "An internal payment error occurred.",
         "name": "InternalPaymentError",
         "status": 500,
@@ -246,6 +265,7 @@ describe('PaymentExpiredError', () => {
   test('default', () => {
     expect(errorSnapshot(new PaymentExpiredError())).toMatchInlineSnapshot(`
       {
+        "code": "payment_expired",
         "message": "Payment has expired.",
         "name": "PaymentExpiredError",
         "status": 402,
@@ -258,6 +278,7 @@ describe('PaymentExpiredError', () => {
     expect(errorSnapshot(new PaymentExpiredError({ expires: '2025-01-26T12:00:00Z' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "payment_expired",
           "message": "Payment expired at 2025-01-26T12:00:00Z.",
           "name": "PaymentExpiredError",
           "status": 402,
@@ -285,6 +306,7 @@ describe('PaymentOutcomeUnknownError', () => {
     })
     expect(errorSnapshot(error)).toMatchInlineSnapshot(`
       {
+        "code": "payment_outcome_unknown",
         "message": "Payment outcome is unknown after sending a credential for challenge "abc". Do not blindly retry.",
         "name": "PaymentOutcomeUnknownError",
         "status": 402,
@@ -304,6 +326,7 @@ describe('PaymentRequiredError', () => {
   test('default', () => {
     expect(errorSnapshot(new PaymentRequiredError())).toMatchInlineSnapshot(`
       {
+        "code": "payment_required",
         "message": "Payment is required.",
         "name": "PaymentRequiredError",
         "status": 402,
@@ -316,6 +339,7 @@ describe('PaymentRequiredError', () => {
     expect(errorSnapshot(new PaymentRequiredError({ description: 'API access fee' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "payment_required",
           "message": "Payment is required (API access fee).",
           "name": "PaymentRequiredError",
           "status": 402,
@@ -329,6 +353,7 @@ describe('PaymentRequiredError', () => {
     expect(error.toProblemDetails('ch_abc')).toMatchInlineSnapshot(`
       {
         "challengeId": "ch_abc",
+        "code": "payment_required",
         "detail": "Payment is required (API access fee).",
         "hint": "Use a supported wallet to pay for this resource using one of the supported payment methods returned in the WWW-Authenticate header. See https://mpp.dev/tools/wallet.md",
         "status": 402,
@@ -343,6 +368,7 @@ describe('InvalidPayloadError', () => {
   test('default', () => {
     expect(errorSnapshot(new InvalidPayloadError())).toMatchInlineSnapshot(`
       {
+        "code": "invalid_payload",
         "message": "Credential payload is invalid.",
         "name": "InvalidPayloadError",
         "status": 402,
@@ -355,6 +381,7 @@ describe('InvalidPayloadError', () => {
     expect(errorSnapshot(new InvalidPayloadError({ reason: 'missing signature field' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "invalid_payload",
           "message": "Credential payload is invalid: missing signature field.",
           "name": "InvalidPayloadError",
           "status": 402,
@@ -368,6 +395,7 @@ describe('BadRequestError', () => {
   test('default', () => {
     expect(errorSnapshot(new BadRequestError())).toMatchInlineSnapshot(`
       {
+        "code": "bad_request",
         "message": "Bad request.",
         "name": "BadRequestError",
         "status": 400,
@@ -380,6 +408,7 @@ describe('BadRequestError', () => {
     expect(errorSnapshot(new BadRequestError({ reason: 'cannot combine hash type with feePayer' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "bad_request",
           "message": "Bad request: cannot combine hash type with feePayer.",
           "name": "BadRequestError",
           "status": 400,
@@ -393,6 +422,7 @@ describe('PaymentInsufficientError', () => {
   test('default', () => {
     expect(errorSnapshot(new PaymentInsufficientError())).toMatchInlineSnapshot(`
       {
+        "code": "payment_insufficient",
         "message": "Payment amount is insufficient.",
         "name": "PaymentInsufficientError",
         "status": 402,
@@ -405,6 +435,7 @@ describe('PaymentInsufficientError', () => {
     expect(errorSnapshot(new PaymentInsufficientError({ reason: 'expected 1000, received 500' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "payment_insufficient",
           "message": "Payment insufficient: expected 1000, received 500.",
           "name": "PaymentInsufficientError",
           "status": 402,
@@ -418,6 +449,7 @@ describe('PaymentMethodUnsupportedError', () => {
   test('default', () => {
     expect(errorSnapshot(new PaymentMethodUnsupportedError())).toMatchInlineSnapshot(`
       {
+        "code": "method_unsupported",
         "message": "Payment method is not supported.",
         "name": "PaymentMethodUnsupportedError",
         "status": 400,
@@ -430,6 +462,7 @@ describe('PaymentMethodUnsupportedError', () => {
     expect(errorSnapshot(new PaymentMethodUnsupportedError({ method: 'bitcoin' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "method_unsupported",
           "message": "Payment method "bitcoin" is not supported.",
           "name": "PaymentMethodUnsupportedError",
           "status": 400,
@@ -442,6 +475,7 @@ describe('PaymentMethodUnsupportedError', () => {
     const error = new PaymentMethodUnsupportedError({ method: 'bitcoin' })
     expect(error.toProblemDetails()).toMatchInlineSnapshot(`
       {
+        "code": "method_unsupported",
         "detail": "Payment method "bitcoin" is not supported.",
         "hint": "Use a supported wallet to pay for this resource using one of the supported payment methods returned in the WWW-Authenticate header. See https://mpp.dev/tools/wallet.md",
         "status": 400,
@@ -462,6 +496,7 @@ describe('InsufficientBalanceError', () => {
     )
     expect(error.toProblemDetails('challenge')).toEqual({
       challengeId: 'challenge',
+      code: 'session.insufficient_balance',
       detail: error.message,
       fundingUrl,
       status: 402,
@@ -474,6 +509,7 @@ describe('InsufficientBalanceError', () => {
   test('default', () => {
     expect(errorSnapshot(new InsufficientBalanceError())).toMatchInlineSnapshot(`
       {
+        "code": "session.insufficient_balance",
         "message": "Insufficient balance.",
         "name": "InsufficientBalanceError",
         "status": 402,
@@ -486,6 +522,7 @@ describe('InsufficientBalanceError', () => {
     expect(errorSnapshot(new InsufficientBalanceError({ reason: 'requested 500, available 100' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "session.insufficient_balance",
           "message": "Insufficient balance: requested 500, available 100.",
           "name": "InsufficientBalanceError",
           "status": 402,
@@ -499,6 +536,7 @@ describe('InvalidSignatureError', () => {
   test('default', () => {
     expect(errorSnapshot(new InvalidSignatureError())).toMatchInlineSnapshot(`
       {
+        "code": "session.invalid_signature",
         "message": "Invalid signature.",
         "name": "InvalidSignatureError",
         "status": 402,
@@ -511,6 +549,7 @@ describe('InvalidSignatureError', () => {
     expect(errorSnapshot(new InvalidSignatureError({ reason: 'ECDSA recovery failed' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "session.invalid_signature",
           "message": "Invalid signature: ECDSA recovery failed.",
           "name": "InvalidSignatureError",
           "status": 402,
@@ -524,6 +563,7 @@ describe('SignerMismatchError', () => {
   test('default', () => {
     expect(errorSnapshot(new SignerMismatchError())).toMatchInlineSnapshot(`
       {
+        "code": "session.signer_mismatch",
         "message": "Signer is not authorized for this channel.",
         "name": "SignerMismatchError",
         "status": 402,
@@ -537,6 +577,7 @@ describe('AmountExceedsDepositError', () => {
   test('default', () => {
     expect(errorSnapshot(new AmountExceedsDepositError())).toMatchInlineSnapshot(`
       {
+        "code": "session.amount_exceeds_deposit",
         "message": "Voucher amount exceeds channel deposit.",
         "name": "AmountExceedsDepositError",
         "status": 402,
@@ -550,6 +591,7 @@ describe('DeltaTooSmallError', () => {
   test('default', () => {
     expect(errorSnapshot(new DeltaTooSmallError())).toMatchInlineSnapshot(`
       {
+        "code": "session.delta_too_small",
         "message": "Amount increase below minimum voucher delta.",
         "name": "DeltaTooSmallError",
         "status": 402,
@@ -563,6 +605,7 @@ describe('ChannelNotFoundError', () => {
   test('default', () => {
     expect(errorSnapshot(new ChannelNotFoundError())).toMatchInlineSnapshot(`
       {
+        "code": "session.channel_not_found",
         "message": "No channel with this ID exists.",
         "name": "ChannelNotFoundError",
         "status": 410,
@@ -576,6 +619,7 @@ describe('ChannelClosedError', () => {
   test('default', () => {
     expect(errorSnapshot(new ChannelClosedError())).toMatchInlineSnapshot(`
       {
+        "code": "session.channel_finalized",
         "message": "Channel is closed.",
         "name": "ChannelClosedError",
         "status": 410,
@@ -588,6 +632,7 @@ describe('ChannelClosedError', () => {
     expect(errorSnapshot(new ChannelClosedError({ reason: 'channel is finalized on-chain' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "session.channel_finalized",
           "message": "Channel closed: channel is finalized on-chain.",
           "name": "ChannelClosedError",
           "status": 410,
@@ -601,6 +646,7 @@ describe('PaymentActionRequiredError', () => {
   test('default', () => {
     expect(errorSnapshot(new PaymentActionRequiredError())).toMatchInlineSnapshot(`
       {
+        "code": "payment_action_required",
         "message": "Payment requires action.",
         "name": "PaymentActionRequiredError",
         "status": 402,
@@ -613,6 +659,7 @@ describe('PaymentActionRequiredError', () => {
     expect(errorSnapshot(new PaymentActionRequiredError({ reason: 'requires_action' })))
       .toMatchInlineSnapshot(`
         {
+          "code": "payment_action_required",
           "message": "Payment requires action: requires_action.",
           "name": "PaymentActionRequiredError",
           "status": 402,
@@ -626,6 +673,7 @@ describe('PaymentActionRequiredError', () => {
     expect(error.toProblemDetails('ch_123')).toMatchInlineSnapshot(`
       {
         "challengeId": "ch_123",
+        "code": "payment_action_required",
         "detail": "Payment requires action: Stripe PaymentIntent requires action.",
         "status": 402,
         "title": "Payment Action Required",
@@ -640,6 +688,7 @@ describe('toProblemDetails', () => {
     const error = new MalformedCredentialError({ reason: 'invalid JSON' })
     expect(error.toProblemDetails()).toMatchInlineSnapshot(`
       {
+        "code": "malformed_credential",
         "detail": "Credential is malformed: invalid JSON.",
         "hint": "Use a supported wallet to construct valid credentials for one of the supported payment methods returned in the WWW-Authenticate header. See https://mpp.dev/tools/wallet.md",
         "status": 402,
@@ -654,11 +703,109 @@ describe('toProblemDetails', () => {
     expect(error.toProblemDetails('abc123')).toMatchInlineSnapshot(`
       {
         "challengeId": "abc123",
+        "code": "invalid_challenge",
         "detail": "Challenge "abc123" is invalid: expired.",
         "status": 402,
         "title": "Invalid Challenge",
         "type": "https://paymentauth.org/problems/invalid-challenge",
       }
     `)
+  })
+})
+
+describe('code', () => {
+  test.each([
+    [new MalformedCredentialError(), 'malformed_credential'],
+    [new InvalidChallengeError(), 'invalid_challenge'],
+    [new VerificationFailedError(), 'verification_failed'],
+    [new CredentialReplayedError(), 'credential_replayed'],
+    [new InternalPaymentError(), 'internal_payment_error'],
+    [new PaymentActionRequiredError(), 'payment_action_required'],
+    [new PaymentExpiredError(), 'payment_expired'],
+    [new PaymentRequiredError(), 'payment_required'],
+    [new InvalidPayloadError(), 'invalid_payload'],
+    [new BadRequestError(), 'bad_request'],
+    [new MultipleCredentialsError(), 'multiple_credentials'],
+    [new PaymentInsufficientError(), 'payment_insufficient'],
+    [new PaymentMethodUnsupportedError(), 'method_unsupported'],
+    [new InsufficientBalanceError(), 'session.insufficient_balance'],
+    [new InvalidSignatureError(), 'session.invalid_signature'],
+    [new SignerMismatchError(), 'session.signer_mismatch'],
+    [new AmountExceedsDepositError(), 'session.amount_exceeds_deposit'],
+    [new DeltaTooSmallError(), 'session.delta_too_small'],
+    [new ChannelNotFoundError(), 'session.channel_not_found'],
+    [new ChannelClosedError(), 'session.channel_finalized'],
+  ] as const)('%o has code %s', (error, expected) => {
+    expect(error).toBeInstanceOf(MppxError)
+    expect(error.code).toBe(expected)
+    expect(error.toProblemDetails().code).toBe(expected)
+  })
+
+  test('derives a custom problem type from its last path segment', () => {
+    class QuotaExceededError extends PaymentError {
+      readonly title = 'Quota Exceeded'
+      readonly type = 'https://example.com/problems/quota-exceeded'
+
+      constructor() {
+        super('Quota exceeded.')
+      }
+    }
+
+    expect(new QuotaExceededError().code).toBe('quota_exceeded')
+  })
+
+  test('lets a subclass field, an assignment or a prototype-preserving copy set its own code', () => {
+    class LegacyCodeError extends VerificationFailedError {
+      // A subclass written before `code` existed may declare its own.
+      readonly code = 'legacy_code'
+    }
+    const legacy = new LegacyCodeError()
+    expect(legacy.code).toBe('legacy_code')
+    expect(legacy.toProblemDetails().code).toBe('legacy_code')
+
+    // What the server's error snapshot does: copy own fields onto an object with the same prototype.
+    const copy = Object.assign(Object.create(Object.getPrototypeOf(legacy)), legacy)
+    expect(copy.code).toBe('legacy_code')
+
+    const assigned = new VerificationFailedError() as VerificationFailedError & { code: string }
+    assigned.code = 'custom_code'
+    expect(assigned.code).toBe('custom_code')
+    expect(new VerificationFailedError().code).toBe('verification_failed')
+  })
+
+  test('finds the first mppx error in the cause chain', () => {
+    const replayed = new CredentialReplayedError()
+    const wrapped = new Error('request failed', { cause: new Error('verify', { cause: replayed }) })
+
+    expect(code(wrapped)).toBe('credential_replayed')
+    expect(code(replayed)).toBe('credential_replayed')
+  })
+
+  test('returns undefined without an mppx error', () => {
+    const system = Object.assign(new Error('reset'), { code: 'ECONNRESET' })
+
+    expect(code(system)).toBeUndefined()
+    expect(code(new Error('outer', { cause: system }))).toBeUndefined()
+    expect(code(undefined)).toBeUndefined()
+    expect(code('verification_failed')).toBeUndefined()
+  })
+})
+
+describe('find', () => {
+  test('returns the first instance of a class in the cause chain', () => {
+    const replayed = new CredentialReplayedError()
+    const wrapped = new InternalPaymentError({ cause: replayed })
+
+    expect(find(wrapped, CredentialReplayedError)).toBe(replayed)
+    expect(find(wrapped, InvalidChallengeError)).toBe(replayed)
+    expect(find(wrapped, InternalPaymentError)).toBe(wrapped)
+    expect(find(wrapped, VerificationFailedError)).toBeUndefined()
+  })
+
+  test('stops on a cyclic cause chain', () => {
+    const error = new Error('loop') as Error & { cause?: unknown }
+    error.cause = error
+
+    expect(find(error, VerificationFailedError)).toBeUndefined()
   })
 })
