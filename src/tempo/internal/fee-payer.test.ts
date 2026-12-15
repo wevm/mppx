@@ -5,7 +5,8 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
-import { PaymentSimulationError } from '../../Errors.js'
+import * as Errors from '../../Errors.js'
+import { MppxError, PaymentSimulationError } from '../../Errors.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
 import { escrowAbi } from '../session/precompile/escrow.abi.js'
 import * as defaults from './defaults.js'
@@ -609,6 +610,27 @@ describe('fee token allowlist', () => {
         defaultAllowedFeeTokens(defaults.chainId.mainnet),
       ),
     ).toThrow('feeToken is not allowed')
+  })
+
+  test('error: names the rejected fee token in typed fields', () => {
+    let error: unknown
+    try {
+      assertAllowedFeeToken(
+        { feeToken: swapTokenIn },
+        defaultAllowedFeeTokens(defaults.chainId.mainnet),
+      )
+    } catch (e) {
+      error = e
+    }
+
+    expect(error).toBeInstanceOf(FeePayerValidationError)
+    expect(error).toBeInstanceOf(MppxError)
+    expect(error).toMatchObject({
+      code: 'tempo.fee_payer_rejected',
+      details: { feeToken: swapTokenIn },
+      reason: 'fee-sponsored transaction feeToken is not allowed',
+    })
+    expect(Errors.code(new Error('wrapped', { cause: error }))).toBe('tempo.fee_payer_rejected')
   })
 
   test('error: rejects MACH as a fee token', () => {
@@ -2283,3 +2305,25 @@ function hostedFeePayerSignPayload(rpc: Record<string, any>, feeToken: `0x${stri
     { sender: rpc.from },
   )
 }
+
+describe('FeePayerValidationError', () => {
+  test('is exported from mppx/tempo', async () => {
+    const Tempo = await import('mppx/tempo')
+
+    expect(Tempo.FeePayerValidationError).toBe(FeePayerValidationError)
+  })
+
+  test('keeps the message format', () => {
+    const error = new FeePayerValidationError(
+      'fee-sponsored transaction gas exceeds sponsor policy',
+      {
+        gas: '2000000',
+      },
+    )
+
+    expect(error.message).toBe(
+      'Invalid transaction: fee-sponsored transaction gas exceeds sponsor policy\n  - gas: 2000000',
+    )
+    expect(error.details).toEqual({ gas: '2000000' })
+  })
+})

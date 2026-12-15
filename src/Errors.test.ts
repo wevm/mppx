@@ -4,7 +4,17 @@ import * as Challenge from './Challenge.js'
 import {
   AmountExceedsDepositError,
   BadRequestError,
+  BroadcastOutcomeUnknownError,
   ChannelClosedError,
+  ConfigurableVouchersUnsupportedError,
+  FacilitatorResponseError,
+  LegacyUnicodeEscapedChallengeError,
+  OfferUnavailableError,
+  PaymentLimitExceededError,
+  PaymentSimulationError,
+  SignerConfigChangedError,
+  SpendingLimitExceededError,
+  ZoneSettlementPendingError,
   ChannelNotFoundError,
   CredentialReplayedError,
   DeltaTooSmallError,
@@ -807,5 +817,65 @@ describe('find', () => {
     error.cause = error
 
     expect(find(error, VerificationFailedError)).toBeUndefined()
+  })
+})
+
+describe('operator error codes', () => {
+  const address = '0x0000000000000000000000000000000000000001'
+  const hash = `0x${'11'.repeat(32)}` as const
+
+  test.each([
+    [new BroadcastOutcomeUnknownError({ transactionHash: hash }), 'broadcast_outcome_unknown'],
+    [
+      new FacilitatorResponseError({ body: '', path: 'verify', status: 500 }),
+      'x402.facilitator_response_invalid',
+    ],
+    [new PaymentSimulationError({ phase: 'sponsored' }), 'tempo.simulation_failed'],
+    [new LegacyUnicodeEscapedChallengeError(), 'legacy_unicode_escaped_challenge'],
+    [
+      new ConfigurableVouchersUnsupportedError({ signer: address }),
+      'tempo.configurable_vouchers_unsupported',
+    ],
+    [
+      new SignerConfigChangedError({ channelId: hash, reason: 'RootKeyRetired', signer: address }),
+      'tempo.signer_config_changed',
+    ],
+    [new SpendingLimitExceededError({ account: address }), 'tempo.spending_limit_exceeded'],
+    [
+      new ZoneSettlementPendingError({ challengeId: 'id', zoneId: 3 }),
+      'tempo.zone_settlement_pending',
+    ],
+    [
+      new PaymentLimitExceededError({ limit: 'budget', reason: 'amount' }),
+      'payment_limit_exceeded',
+    ],
+    [new OfferUnavailableError('amount under 0.01'), 'offer_unavailable'],
+  ] as const)('%o has code %s', (error, expected) => {
+    expect(error).toBeInstanceOf(MppxError)
+    expect(error).not.toBeInstanceOf(PaymentError)
+    expect(error.code).toBe(expected)
+  })
+
+  test('code() reads an operator error behind an InternalPaymentError', () => {
+    const simulation = new PaymentSimulationError({ phase: 'sender' })
+    const error = new InternalPaymentError({ cause: simulation })
+
+    expect(error.code).toBe('internal_payment_error')
+    expect(code(error)).toBe('internal_payment_error')
+    expect(code(error.cause)).toBe('tempo.simulation_failed')
+    expect(find(error, PaymentSimulationError)?.phase).toBe('sender')
+  })
+})
+
+describe('VerificationFailedError.reason', () => {
+  test('keeps the reason without the message prefix', () => {
+    expect(new VerificationFailedError({ reason: 'transaction reverted' }).reason).toBe(
+      'transaction reverted',
+    )
+    expect(
+      new VerificationFailedError({ fundingUrl: 'https://wallet.example', reason: 'low balance' })
+        .reason,
+    ).toBe('low balance')
+    expect(new VerificationFailedError().reason).toBeUndefined()
   })
 })
