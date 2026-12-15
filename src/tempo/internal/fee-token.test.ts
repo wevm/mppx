@@ -300,6 +300,14 @@ describe('resolveFeeToken: gas budget', () => {
     expect(await resolve(client, 2_000n)).toBe(defaults.tokens.ousd)
   })
 
+  test('falls back to an unread OUSD rather than a pathUSD read as empty', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 'error',
+      [defaults.tokens.pathUsd]: 0n,
+    })
+    expect(await resolve(client, 2_000n)).toBe(defaults.tokens.ousd)
+  })
+
   test('falls back to pathUSD rather than OUSD when no token is funded', async () => {
     expect(await resolve(balancesClient({}), 2_000n)).toBe(defaults.tokens.pathUsd)
   })
