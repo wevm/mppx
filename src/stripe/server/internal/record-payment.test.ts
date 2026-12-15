@@ -162,7 +162,8 @@ describe('recordCryptoPayment', () => {
         },
       }),
     ).resolves.toBeUndefined()
-    expect(error).toHaveBeenCalledWith('[stripe] onRecordError threw:', hookError)
+    expect(error).toHaveBeenCalledWith('[stripe] onRecordError threw:', 'Error')
+    expect(error).not.toHaveBeenCalledWith(expect.anything(), hookError)
   })
 })
 

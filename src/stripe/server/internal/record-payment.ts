@@ -93,7 +93,11 @@ export function recordCryptoPayment(
             reference,
           })
         } catch (hookError) {
-          console.error('[stripe] onRecordError threw:', hookError)
+          // Only the error's name: the hook may forward an upstream error carrying credentials.
+          console.error(
+            '[stripe] onRecordError threw:',
+            hookError instanceof Error ? hookError.name : typeof hookError,
+          )
         }
       },
     )
