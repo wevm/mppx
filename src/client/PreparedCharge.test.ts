@@ -23,6 +23,7 @@ function required(id = offer.id) {
 
 async function setup(
   options: {
+    broadcast?: boolean
     identity?: boolean
     rejectProof?: boolean
     rejectSigning?: boolean
@@ -33,10 +34,13 @@ async function setup(
     if (options.rejectSigning) throw new Error('declined')
     return Credential.serialize({ challenge: offer, payload: {} })
   })
-  const method = MethodResponse.registerTransactionHash(
+  const hashed = MethodResponse.registerTransactionHash(
     { name: 'test', intent: 'charge', createCredential },
     () => hash,
   )
+  const method = options.broadcast
+    ? MethodResponse.registerBroadcastHash(hashed, () => hash)
+    : hashed
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(required())
   const client = Mppx.create({
     methods: [method],
@@ -194,6 +198,19 @@ test('prepared charge: a request aborted before the paid send is not a lost resp
   send.mockRejectedValueOnce(cause)
   await expect(payment.pay()).rejects.toBe(cause)
   expect(failed).not.toHaveBeenCalled()
+})
+
+test('prepared charge: an aborted send still reports a payment broadcast before it', async () => {
+  const controller = new AbortController()
+  const { failed, payment, send } = await setup({ broadcast: true, signal: controller.signal })
+  controller.abort()
+  const cause = new DOMException('aborted', 'AbortError')
+  send.mockRejectedValueOnce(cause)
+  await expect(payment.pay()).rejects.toBe(cause)
+  expect(failed).toHaveBeenCalledOnce()
+  const event = failed.mock.calls[0]![0]
+  expect(event.error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(event.error.transactionHash).toBe(hash)
 })
 
 test('a prepared charge reports the terms a same-ID Credential pays', async () => {

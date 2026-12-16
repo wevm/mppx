@@ -75,7 +75,9 @@ export declare namespace PreparedRequest {
        * Creates and sends a credential to the prepared request without following redirects.
        * For a charge, a transport error, 5xx or 402 carrying a Receipt also notifies
        * `payment.failed` observers with a `PaymentOutcomeUnknownError`. The caller still
-       * receives the original response or transport error.
+       * receives the response or transport error. When observers are registered, that
+       * response's body is read first, and one over 64 KiB or still arriving after 2 seconds is
+       * cut off and marked with an `Mppx-Body-Truncated: true` header.
        */
       pay: (context?: AnyContextFor<methods> | undefined) => Promise<Response>
     }
@@ -620,21 +622,29 @@ export function create<
         // Observe the wire send, not credential creation or a prover that may decline before it.
         const send: typeof rawFetch = async (...args) => {
           const [input, init] = args
-          // fetch rejects an already aborted request before sending it, so nothing was paid.
-          if ((init?.signal ?? (input instanceof Request ? input.signal : undefined))?.aborted)
-            return rawFetch(...args)
+          const abortedBeforeSend = (
+            init?.signal ?? (input instanceof Request ? input.signal : undefined)
+          )?.aborted
+          // A resumed payment may carry an earlier Challenge, and a handler's Credential may pay
+          // another offer, even one sharing the selected offer's ID: report the offer its echo
+          // repeats exactly, else the echo.
+          const challenge =
+            SpendGate.replacedChallenge(credential, payment.challenges) ??
+            MethodResponse.credentialChallenge(credential, payment.challenge, { exact: true })
+          const method =
+            paymentMethod.name === challenge.method && paymentMethod.intent === challenge.intent
+              ? paymentMethod
+              : methods.find((m) => m.name === challenge.method && m.intent === challenge.intent)
+          const broadcast = () => {
+            try {
+              return !method || MethodResponse.getBroadcastHash(method, credential) !== undefined
+            } catch {
+              // An unreadable Credential does not show that nothing was broadcast.
+              return true
+            }
+          }
           const report = (response?: Response, cause?: unknown) => {
-            // A resumed payment may carry an earlier Challenge, and a handler's Credential may pay
-            // another offer, even one sharing the selected offer's ID: report the offer its echo
-            // repeats exactly, else the echo.
-            const challenge =
-              SpendGate.replacedChallenge(credential, payment.challenges) ??
-              MethodResponse.credentialChallenge(credential, payment.challenge, { exact: true })
             if (challenge.intent !== Constants.Intents.charge) return
-            const method =
-              paymentMethod.name === challenge.method && paymentMethod.intent === challenge.intent
-                ? paymentMethod
-                : methods.find((m) => m.name === challenge.method && m.intent === challenge.intent)
             return events.emit(
               'payment.failed',
               createPaymentFailedPayload({
@@ -655,7 +665,9 @@ export function create<
           try {
             response = await rawFetch(...args)
           } catch (cause) {
-            await report(undefined, cause)
+            // fetch rejects an already aborted request before sending it: a pull Credential then
+            // paid nothing, but a push payment was broadcast when its Credential was created.
+            if (!abortedBeforeSend || broadcast()) await report(undefined, cause)
             throw cause
           }
           if (
