@@ -189,6 +189,28 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
   }
 
   /**
+   * Records in this request's own reservation the SDK identifier its create is sent with. A
+   * reservation that is no longer this request's, or a store that can't be written, stops the
+   * charge before Stripe sees it.
+   */
+  async function recordSdk(key: ChargeKey, owner: string, sdk: string | undefined) {
+    const recorded = await store
+      .update<ChargeKey, boolean>(key, (current) => {
+        if (!isLive(current) || current.type !== 'mppx:stripe:reserved' || current.owner !== owner)
+          return { op: 'noop', result: false }
+        const { sdk: _, ...rest } = current
+        return { op: 'set', value: { ...rest, ...(sdk !== undefined && { sdk }) }, result: true }
+      })
+      .catch((cause: unknown) => {
+        throw new InternalPaymentError({ cause })
+      })
+    if (!recorded)
+      throw new InternalPaymentError({
+        cause: new Error('The charge reservation was lost before the charge was sent.'),
+      })
+  }
+
+  /**
    * Deletes a Credential's record once Stripe has definitively not charged for it: this request's
    * own reservation or, when recovering, the pending record.
    */
@@ -427,11 +449,13 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           ...(customer !== undefined && { customer }),
           ...(hooks !== undefined && { hooks }),
           metadata: {
-            // A retry must send the create's parameters unchanged for Stripe to replay its result,
-            // so a recovered charge keeps the SDK identifier it was first sent with.
-            ...buildAnalytics({ challenge, sdk: recordedSdk }),
+            ...buildAnalytics({ challenge }),
             ...userMetadata,
             ...optionMetadata,
+            // A retry must send the create's parameters unchanged for Stripe to replay its result,
+            // so a recovered charge sends the SDK identifier its record holds, which is the one its
+            // create was first sent with, even when the options now set another.
+            ...(!owner && recordedSdk !== undefined && { mpp_sdk: recordedSdk }),
           },
           ...(receipt_email !== undefined && { receipt_email }),
         }
@@ -449,8 +473,10 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       } = await reserve(key, recordExpiry(challenge.expires), stripeAccount)
       // This request's reservation, or none when recovering a charge an earlier request left pending.
       const owner = reservation?.owner
+      /** The SDK identifier this request's create is sent with, once known. */
+      let sentSdk = recordedSdk
       const pending = (error: StripeChargeError) =>
-        unsettled(error, key, expires, challenge.expires, stripeAccount, recordedSdk)
+        unsettled(error, key, expires, challenge.expires, stripeAccount, sentSdk)
       /**
        * Reads a PaymentIntent's status again, on the Connect account it was created on (none for
        * the platform); a failed read leaves the outcome unknown.
@@ -479,6 +505,13 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         : await (async () => {
             // A failure here sent nothing to Stripe; it is handled below like a refusal.
             const paymentIntentOptions = await resolvePaymentIntentOptions()
+            const effectiveSdk = paymentIntentOptions.metadata.mpp_sdk
+            // The options can set another `mpp_sdk`: the reservation records the one the create
+            // is sent with, before it is sent, so a retry after an unknown outcome sends it too.
+            if (owner) {
+              if (effectiveSdk !== recordedSdk) await recordSdk(key, owner, effectiveSdk)
+              sentSdk = effectiveSdk
+            }
             return client
               ? createWithClient({
                   client,
