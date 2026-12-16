@@ -273,13 +273,21 @@ export type ChargeTransfer = z.output<typeof chargeTransfer>
  */
 export function parseChargeTransfer(request: unknown): ChargeTransfer {
   const result = chargeTransfer.safeParse(request)
-  if (!result.success) throw new Error('Invalid Tempo charge transfer.', { cause: result.error })
+  if (!result.success) throw invalidChargeTransfer(result.error)
   try {
     getTransfers({ ...result.data, methodDetails: result.data.methodDetails ?? {} })
   } catch (cause) {
-    throw new Error('Invalid Tempo charge transfer.', { cause })
+    throw invalidChargeTransfer(cause)
   }
   return result.data
+}
+
+/** @internal */
+function invalidChargeTransfer(cause: unknown): Error {
+  const error = new Error('Invalid Tempo charge transfer.')
+  // Defined manually (non-enumerable, like native `cause`) so consumers on pre-ES2022 libs still typecheck.
+  Object.defineProperty(error, 'cause', { configurable: true, value: cause, writable: true })
+  return error
 }
 
 /**
