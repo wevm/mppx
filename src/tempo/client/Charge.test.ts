@@ -2775,6 +2775,123 @@ describe('pre-signing simulation', () => {
     })
   }
 
+  describe('fetch tries an equivalent offer in another currency', () => {
+    const thirdCurrency = '0x5555555555555555555555555555555555555555'
+    const balanceRevert = encodeErrorResult({
+      abi: Abis.tip20,
+      args: [0n, 1n, currency],
+      errorName: 'InsufficientBalance',
+    })
+
+    function run(
+      offers: Partial<Parameters<typeof Methods.charge.schema.request.parse>[0]>[],
+      options: {
+        revert?: `0x${string}`
+        expired?: number[]
+        fundedFrom?: number
+        onChallenge?: boolean
+      } = {},
+    ) {
+      const { revert = balanceRevert, fundedFrom = 1 } = options
+      const challenges = offers.map((offer, index) => ({
+        ...createChallenge({
+          amount: '1',
+          chainId: 42431,
+          feePayer: true,
+          supportedModes: ['pull'],
+          ...offer,
+        }),
+        id: `offer-${index}`,
+        // mppx servers add a fresh nonce to each offer.
+        meta: { _mpp_nonce: `nonce-${index}` },
+        ...(options.expired?.includes(index) && {
+          expires: new Date(Date.now() - 1_000).toISOString(),
+        }),
+      }))
+      let estimates = 0
+      const client = createClient({
+        account,
+        chain: { ...tempoLocalnet, id: 42431 },
+        transport: custom(
+          {
+            async request(args) {
+              if (args.method === 'eth_chainId') return '0xa5bf'
+              if (args.method === 'eth_getTransactionCount') return '0x0'
+              if (args.method === 'eth_maxPriorityFeePerGas') return '0x1'
+              if (args.method === 'eth_getBlockByNumber') return { baseFeePerGas: '0x1' }
+              if (args.method === 'eth_estimateGas') {
+                if (++estimates > fundedFrom) return '0x186a0'
+                throw Object.assign(new Error('execution reverted'), { code: 3, data: revert })
+              }
+              throw new Error(`unexpected rpc request: ${args.method}`)
+            },
+          },
+          { retryCount: 0 },
+        ),
+      })
+      const paid: string[] = []
+      const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const authorization = new Headers(init?.headers).get('Authorization')
+        if (authorization) {
+          paid.push(Credential.deserialize(authorization).challenge.id)
+          return new Response('ok')
+        }
+        return new Response(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': challenges.map(Challenge.serialize).join(', ') },
+        })
+      })
+      const mppx = Mppx.create({
+        methods: [charge({ account, getClient: () => client })],
+        fetch,
+        polyfill: false,
+        ...(options.onChallenge && { onChallenge: async () => undefined }),
+      })
+      return { paid, fetch, response: mppx.fetch('https://api.example.com') }
+    }
+
+    test('pays the next currency after an unfunded first offer, once per currency', async () => {
+      const result = run([{}, {}, { currency: otherCurrency }])
+      expect((await result.response).status).toBe(200)
+      expect(result.paid).toEqual(['offer-2'])
+    })
+
+    test('moves on after an access key limit', async () => {
+      const result = run([{}, { currency: otherCurrency }], {
+        revert: encodeErrorResult({
+          abi: Abis.accountKeychain,
+          errorName: 'SpendingLimitExceeded',
+        }),
+      })
+      expect((await result.response).status).toBe(200)
+      expect(result.paid).toEqual(['offer-1'])
+    })
+
+    test('skips expired offers', async () => {
+      const result = run([{}, { currency: otherCurrency }, { currency: thirdCurrency }], {
+        expired: [1],
+      })
+      expect((await result.response).status).toBe(200)
+      expect(result.paid).toEqual(['offer-2'])
+    })
+
+    test.each([
+      [
+        'an unrecognized revert',
+        [{}, { currency: otherCurrency }],
+        { revert: '0xdeadbeef' as const },
+      ],
+      ['a different amount', [{}, { amount: '2', currency: otherCurrency }], {}],
+      ['a different recipient', [{}, { currency: otherCurrency, recipient: thirdCurrency }], {}],
+      ['an onChallenge hook', [{}, { currency: otherCurrency }], { onChallenge: true }],
+      ['every offer unfunded', [{}, { currency: otherCurrency }], { fundedFrom: 2 }],
+    ] as const)('does not pay another offer after %s', async (_, offers, options) => {
+      const result = run([...offers], options)
+      await expect(result.response).rejects.toThrow()
+      expect(result.paid).toEqual([])
+    })
+  })
+
   test('throws SpendingLimitExceededError instead of signing a sponsored charge', async () => {
     await expect(
       createCredential(

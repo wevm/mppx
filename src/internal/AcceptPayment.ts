@@ -32,8 +32,10 @@ export type ChallengeCandidate<method extends MethodLike = MethodLike> = method 
 /**
  * Hook for filtering and sorting supported challenges before credential creation.
  *
- * Return candidates in preference order. The SDK signs the first returned
- * candidate. Return an empty array to reject all offered challenges.
+ * Return candidates in preference order. The SDK pays the first returned
+ * candidate. If it can't be paid before signing, fetch may try a later one that
+ * differs only in currency, so return one candidate to pin it. Return an empty
+ * array to reject all offered challenges.
  */
 export type OrderChallenges<methods extends readonly MethodLike[]> = (
   candidates: readonly ChallengeCandidate<methods[number]>[],
