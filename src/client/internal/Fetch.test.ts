@@ -2792,6 +2792,55 @@ describe('Fetch.from: 402 retry path', () => {
       ])
     })
 
+    test.each([
+      { name: 'createCredential()', override: false },
+      { name: 'createCredential(context)', override: true },
+    ])('settles the attempt of a Credential from $name sent again', async ({ override }) => {
+      const settlements: string[] = []
+      let opens = 0
+      const method = {
+        ...noopMethod,
+        async createCredential(parameters: object) {
+          const attempt = MethodResponse.getAttempt(parameters)
+          const channel = ++opens
+          if (attempt)
+            attempt.settle = (outcome) => {
+              settlements.push(`${channel}:${outcome.status}`)
+              return outcome.status !== 'pending'
+            }
+          return `open-${channel}`
+        },
+      }
+      MethodChallenge.register(method, () => undefined)
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return make402({ id: 'first' })
+        if (requests.length === 2) return makeExpired402(['first'])
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [MethodResponse.register(method, ({ response }) => response)],
+        ...(override
+          ? {
+              onChallenge: async (_challenge, { createCredential }) =>
+                createCredential({ account: 'override' } as never),
+            }
+          : {}),
+      })
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(200)
+      expect(requests.map((headers) => headers.get('Authorization'))).toEqual([
+        null,
+        'open-1',
+        'open-1',
+      ])
+      expect(settlements).toEqual(['1:pending', '1:accepted'])
+    })
+
     test('leaves a Credential the caller attached to the caller', async () => {
       const createCredential = vi.fn(
         async ({ challenge }: { challenge: Challenge.Challenge }) => `credential-${challenge.id}`,

@@ -557,7 +557,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // The Credential this client sent last, and the Challenge it pays (`key`, unset when it pays
     // another offer than the one selected).
     let sentCredential:
-      | { credential: string; key?: string | undefined; method: methods[number] }
+      | {
+          credential: string
+          key?: string | undefined
+          method: methods[number]
+          // The attempt that produced the Credential, settled when it is sent again.
+          prepared?: PreparedCredential | undefined
+        }
       | undefined
     // Set when a 402 answers a push payment the client or caller already broadcast.
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
@@ -726,8 +732,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         )
         const previousCredential = preparedCredential
         const key = retryKey(selectedChallenge)
+        // A Credential sent again keeps the attempt that produced it, even one created with an
+        // override context, so its outcome still settles that attempt.
         const sameAttempt =
-          previousCredential?.method === selected.method && previousCredential?.key === key
+          (previousCredential?.method === selected.method && previousCredential?.key === key) ||
+          (resend !== undefined &&
+            previousCredential !== undefined &&
+            previousCredential === sentCredential?.prepared)
         let canReusePrevious = false
         if (previousCredential) {
           const settled = await settleAttempt(previousCredential, {
@@ -939,6 +950,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           credential,
           key: paidChallenge.id === selectedChallenge.id ? key : undefined,
           method: selected.method,
+          prepared: preparedCredential,
         }
         const paymentRequired = await transport.isPaymentRequired(
           response,
