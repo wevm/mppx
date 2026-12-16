@@ -1746,6 +1746,88 @@ describe('stripe.charge unknown outcomes', () => {
     )
   })
 
+  /** A route whose Connect account and PaymentIntent options the test changes between requests. */
+  async function routed(paymentIntents: Record<string, unknown>) {
+    const state: { account: string | undefined; options: () => unknown } = {
+      account: undefined,
+      options: () => ({}),
+    }
+    const route = Mppx.create({
+      methods: [
+        stripe.charge({
+          client: { paymentIntents } as unknown as StripeClient,
+          connect: () => (state.account ? { stripeAccount: state.account } : undefined),
+          networkId: 'internal',
+          paymentMethodTypes: ['card'],
+        }),
+      ],
+      realm,
+      secretKey,
+    }).charge({
+      amount: '1',
+      currency: 'usd',
+      decimals: 2,
+      paymentIntentOptions: () => state.options() as never,
+    })
+    const first = await route(new Request('https://example.com'))
+    if (first.status !== 402) throw new Error()
+    const credential = Credential.from({
+      challenge: Challenge.fromResponse(first.challenge),
+      payload: { spt: 'spt_test_token' },
+    })
+    const send = () =>
+      route(
+        new Request('https://example.com', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+    return { send, state }
+  }
+
+  test('reads a pending platform PaymentIntent on the platform after routing moves to Connect', async () => {
+    const create = vi.fn().mockResolvedValueOnce({ id: 'pi_slow', status: 'processing' })
+    const retrieve = vi.fn().mockResolvedValueOnce({ id: 'pi_slow', status: 'succeeded' })
+    const { send, state } = await routed({ create, retrieve })
+
+    expect((await send()).status).toBe(402)
+    state.account = 'acct_connect'
+    expect((await send()).status).toBe(200)
+    expect(retrieve.mock.calls[0]![2]).not.toHaveProperty('stripeAccount')
+  })
+
+  test('keeps a charge pending when a refusal comes from another Connect account', async () => {
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(connectionError())
+      .mockRejectedValueOnce({
+        raw: { code: 'card_declined', message: 'Declined', type: 'card_error' },
+        rawType: 'card_error',
+        statusCode: 402,
+      })
+      .mockResolvedValueOnce(replayedSuccess())
+    const { send, state } = await routed({ create })
+    state.account = 'acct_first'
+
+    expect(await code(await send())).toBe('internal_payment_error')
+    // The second account never saw the idempotency key: its decline says nothing about the first.
+    state.account = 'acct_second'
+    expect(await code(await send())).toBe('internal_payment_error')
+    state.account = 'acct_first'
+    expect(await code(await send())).toBe('ok')
+  })
+
+  test('recovers a known pending PaymentIntent without resolving PaymentIntent options', async () => {
+    const create = vi.fn().mockResolvedValueOnce({ id: 'pi_slow', status: 'processing' })
+    const retrieve = vi.fn().mockResolvedValueOnce({ id: 'pi_slow', status: 'succeeded' })
+    const { send, state } = await routed({ create, retrieve })
+
+    expect((await send()).status).toBe(402)
+    state.options = () => {
+      throw new Error('options unavailable')
+    }
+    expect((await send()).status).toBe(200)
+  })
+
   test('drops its own record when Stripe replays a 5xx for a Credential it never left pending', async () => {
     const store = Store.memory()
     const { client, create } = createMockStripeClient()

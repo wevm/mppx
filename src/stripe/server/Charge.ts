@@ -120,14 +120,18 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
    * Reserves a Credential's charge before it is sent to Stripe. Returns the new `reservation`,
    * or none when an earlier request left the charge pending: the only case in which Stripe's
    * replayed result can pay for this request. `expires` is when the record stops counting, and
-   * `paymentIntent` the pending charge's PaymentIntent when Stripe returned one, with the Connect
-   * `stripeAccount` it was created on. A Credential
+   * `stripeAccount` the Connect account the charge was first sent to (none for the platform), and
+   * `paymentIntent` the pending charge's PaymentIntent when Stripe returned one. A Credential
    * already served is a replay, one reserved by a request still in flight is already being
    * processed, and a store that can't be written stops the charge before Stripe sees it. A
    * reservation whose lease ran out (its request crashed, or couldn't record a success) counts as
    * pending.
    */
-  async function reserve(key: ChargeKey, expires: number): Promise<Reserved> {
+  async function reserve(
+    key: ChargeKey,
+    expires: number,
+    stripeAccount: string | undefined,
+  ): Promise<Reserved> {
     const reservation = { lease: Date.now() + leaseMs, owner: globalThis.crypto.randomUUID() }
     const state = await store
       .update<ChargeKey, Reserved | 'mppx:stripe:reserved' | 'mppx:stripe:served'>(
@@ -136,14 +140,23 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           if (!isLive(current))
             return {
               op: 'set',
-              value: { ...reservation, expires, type: 'mppx:stripe:reserved' },
-              result: { expires, reservation },
+              value: {
+                ...reservation,
+                expires,
+                ...(stripeAccount && { stripeAccount }),
+                type: 'mppx:stripe:reserved',
+              },
+              result: { expires, reservation, stripeAccount },
             }
           if (current.type === 'mppx:stripe:reserved' && current.lease <= Date.now())
             return {
               op: 'set',
-              value: { expires: current.expires, type: 'mppx:stripe:pending' },
-              result: { expires: current.expires },
+              value: {
+                expires: current.expires,
+                ...(current.stripeAccount && { stripeAccount: current.stripeAccount }),
+                type: 'mppx:stripe:pending',
+              },
+              result: { expires: current.expires, stripeAccount: current.stripeAccount },
             }
           if (current.type === 'mppx:stripe:pending')
             return {
@@ -202,19 +215,18 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         if (isLive(current) && current.type === 'mppx:stripe:served')
           return { op: 'noop', result: undefined }
         const kept = isLive(current) ? current.expires : expires
-        // A PaymentIntent already recorded keeps the account it was created on.
-        const known =
-          isLive(current) && current.type === 'mppx:stripe:pending' && current.paymentIntent
-            ? { paymentIntent: current.paymentIntent, stripeAccount: current.stripeAccount }
-            : error.stripe.paymentIntent
-              ? { paymentIntent: error.stripe.paymentIntent, stripeAccount }
-              : undefined
+        // The record keeps the account the charge was first sent to, and any PaymentIntent it has.
+        const account = isLive(current) ? current.stripeAccount : stripeAccount
+        const paymentIntent =
+          (isLive(current) && current.type === 'mppx:stripe:pending'
+            ? current.paymentIntent
+            : undefined) ?? error.stripe.paymentIntent
         return {
           op: 'set',
           value: {
             expires: kept,
-            ...(known && { paymentIntent: known.paymentIntent }),
-            ...(known?.stripeAccount && { stripeAccount: known.stripeAccount }),
+            ...(paymentIntent && { paymentIntent }),
+            ...(account && { stripeAccount: account }),
             type: 'mppx:stripe:pending',
           },
           result: kept,
@@ -383,47 +395,50 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
             ? await connect({ challenge, credential, envelope, request: resolvedRequest })
             : connect,
       })
-      const paymentIntentOptions = await PaymentIntent.resolve(paymentIntentOptionsInput, {
-        challenge,
-        credential,
-        envelope,
-        request: resolvedRequest,
-      })
-      const {
-        customer,
-        hooks,
-        metadata: optionMetadata,
-        receipt_email,
-      } = paymentIntentOptions ?? {}
-      const resolvedPaymentIntentOptions: ResolvedPaymentIntentOptions = {
-        ...(customer !== undefined && { customer }),
-        ...(hooks !== undefined && { hooks }),
-        metadata: {
-          ...buildAnalytics({ challenge }),
-          ...userMetadata,
-          ...optionMetadata,
-        },
-        ...(receipt_email !== undefined && { receipt_email }),
+      /** The PaymentIntent options, resolved only when a PaymentIntent is created. */
+      const resolvePaymentIntentOptions = async (): Promise<ResolvedPaymentIntentOptions> => {
+        const paymentIntentOptions = await PaymentIntent.resolve(paymentIntentOptionsInput, {
+          challenge,
+          credential,
+          envelope,
+          request: resolvedRequest,
+        })
+        const {
+          customer,
+          hooks,
+          metadata: optionMetadata,
+          receipt_email,
+        } = paymentIntentOptions ?? {}
+        return {
+          ...(customer !== undefined && { customer }),
+          ...(hooks !== undefined && { hooks }),
+          metadata: {
+            ...buildAnalytics({ challenge }),
+            ...userMetadata,
+            ...optionMetadata,
+          },
+          ...(receipt_email !== undefined && { receipt_email }),
+        }
       }
       // The same Credential always sends the same idempotency key, so sending it again after an
       // unknown outcome gets Stripe's stored result for the first request instead of a new charge.
       const key = chargeKey(challenge.id, spt)
+      const stripeAccount = settlement?.stripeAccount
       const {
         expires,
         paymentIntent: pendingIntent,
         reservation,
-        stripeAccount: pendingAccount,
-      } = await reserve(key, recordExpiry(challenge.expires))
+        stripeAccount: recordedAccount,
+      } = await reserve(key, recordExpiry(challenge.expires), stripeAccount)
       // This request's reservation, or none when recovering a charge an earlier request left pending.
       const owner = reservation?.owner
-      const stripeAccount = settlement?.stripeAccount
       const pending = (error: StripeChargeError) =>
         unsettled(error, key, expires, challenge.expires, stripeAccount)
       /**
-       * Reads a PaymentIntent's status again, on the Connect account it was created on; a failed
-       * read leaves the outcome unknown.
+       * Reads a PaymentIntent's status again, on the Connect account it was created on (none for
+       * the platform); a failed read leaves the outcome unknown.
        */
-      const read = async (pi: { id: string; status: string }, account = stripeAccount) =>
+      const read = async (pi: { id: string; status: string }, account: string | undefined) =>
         (client
           ? retrieveWithClient({ client, id: pi.id, stripeAccount: account })
           : retrieveWithSecretKey({ id: pi.id, secretKey: secretKey!, stripeAccount: account })
@@ -437,14 +452,16 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         ? {
             id: pendingIntent,
             replayed: true,
-            status: await read({ id: pendingIntent, status: 'processing' }, pendingAccount),
+            status: await read({ id: pendingIntent, status: 'processing' }, recordedAccount),
           }
-        : await (
-            client
+        : await (async () => {
+            // A failure here sent nothing to Stripe; it is handled below like a refusal.
+            const paymentIntentOptions = await resolvePaymentIntentOptions()
+            return client
               ? createWithClient({
                   client,
                   challenge,
-                  paymentIntentOptions: resolvedPaymentIntentOptions,
+                  paymentIntentOptions,
                   request: resolvedRequest,
                   spt,
                   settlement,
@@ -452,12 +469,12 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               : createWithSecretKey({
                   secretKey: secretKey!,
                   challenge,
-                  paymentIntentOptions: resolvedPaymentIntentOptions,
+                  paymentIntentOptions,
                   request: resolvedRequest,
                   spt,
                   settlement,
                 })
-          ).catch(async (error: unknown) => {
+          })().catch(async (error: unknown) => {
             // An error Stripe replayed answered an earlier request that this server did not leave
             // pending: the Credential is being used again.
             if (owner && error instanceof StripeChargeError && error.stripe.replayed) {
@@ -472,8 +489,9 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               throw error
             }
             // Recovering: a refusal that settles the earlier request's charge (see `settles`)
-            // releases the pending record and is the answer.
-            if (settles(error)) {
+            // releases the pending record and is the answer. Stripe keeps idempotency keys per
+            // account, so only a refusal from the account the charge was first sent to settles it.
+            if (recordedAccount === stripeAccount && settles(error)) {
               await release(key, undefined)
               throw error
             }
@@ -502,7 +520,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         !pendingIntent &&
         pi.status !== 'succeeded' &&
         !notChargedStatuses.has(pi.status)
-          ? await read(pi)
+          ? await read(pi, stripeAccount)
           : pi.status
       if (status === 'requires_action') {
         await release(key, owner)
@@ -563,7 +581,7 @@ export declare namespace charge {
         expires: number
         /** The pending charge's PaymentIntent, once Stripe returned one. */
         paymentIntent?: string | undefined
-        /** The Connect account the PaymentIntent was created on, when not the platform's. */
+        /** The Connect account the charge was first sent to, when not the platform's. */
         stripeAccount?: string | undefined
         type: 'mppx:stripe:pending'
       }
@@ -577,6 +595,8 @@ export declare namespace charge {
         lease: number
         /** The request that reserved it. */
         owner: string
+        /** The Connect account the charge is sent to, when not the platform's. */
+        stripeAccount?: string | undefined
         type: 'mppx:stripe:reserved'
       }
 
