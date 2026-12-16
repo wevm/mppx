@@ -157,8 +157,12 @@ export function charge(parameters: charge.Parameters = {}) {
   }
 
   // Why client policy skips an offer, so an acceptable offer can be chosen and the error for an
-  // unpayable Response can say why. `undefined` when the client can pay the offer.
-  const rejectionReason: Method.RejectionReasonFn = ({ challenge, context }) => {
+  // unpayable Response can say why. `undefined` when the client can pay the offer. Selection
+  // passes `describe: false`, so a policy error's reason is only built for a diagnostic.
+  const checkChallenge = (
+    { challenge, context }: Parameters<Method.RejectionReasonFn>[0],
+    describe: boolean,
+  ): string | undefined => {
     try {
       assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
       // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
@@ -188,13 +192,15 @@ export function charge(parameters: charge.Parameters = {}) {
         return 'a challenge with a memo or fee payer must support pull mode'
       return undefined
     } catch (error) {
+      if (!describe) return 'the challenge violates the client policy'
       const { message, reason } = (error ?? {}) as { message?: string; reason?: string }
       return reason ?? message ?? 'the challenge violates the client policy'
     }
   }
+  const rejectionReason: Method.RejectionReasonFn = (options) => checkChallenge(options, true)
 
   const method = Method.toClient(Methods.charge, {
-    canHandleChallenge: (options) => rejectionReason(options) === undefined,
+    canHandleChallenge: (options) => checkChallenge(options, false) === undefined,
     rejectionReason,
     context: chargeContextSchema,
 
@@ -1772,10 +1778,19 @@ function assertChallengePolicy(
         decimals: parameters.decimals,
       })
     : undefined
-  if (parameters.currencies && !currency)
-    throw Object.assign(new Error(`Tempo charge currency is not allowed: ${request.currency}.`), {
-      reason: `currency ${tokenLabel(request.currency)} is not one of the client's currencies: ${parameters.currencies.map(tokenLabel).join(', ')}`,
-    })
+  if (parameters.currencies && !currency) {
+    const currencies = parameters.currencies
+    // Built only when read, since it lists every currency the client allows.
+    throw Object.defineProperty(
+      new Error(`Tempo charge currency is not allowed: ${request.currency}.`),
+      'reason',
+      {
+        enumerable: true,
+        get: () =>
+          `currency ${tokenLabel(request.currency)} is not one of the client's currencies: ${currencies.map(tokenLabel).join(', ')}`,
+      },
+    )
+  }
 
   if (parameters.expectedRecipients) {
     const allowed = new Set(parameters.expectedRecipients.map((a) => a.toLowerCase()))
