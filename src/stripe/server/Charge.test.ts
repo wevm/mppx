@@ -1497,6 +1497,30 @@ describe('stripe.charge unknown outcomes', () => {
     expect((await send(route(second.client))).status).toBe(200)
   })
 
+  test('recovers a charge left pending by another SDK version with its first metadata', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    // The pending record was written by a build of another version.
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    expect(record).toMatchObject({ sdk: sdkIdentifier, type: 'mppx:stripe:pending' })
+    await store.put(key, { ...record, sdk: 'mppx/0.0.1' } as never)
+
+    expect((await send(route(second.client))).status).toBe(200)
+    // Stripe replays a result only for the same parameters, so the retry sends the first metadata.
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe('mppx/0.0.1')
+  })
+
   test('rejects a replay as before when this server never answered it as unknown', async () => {
     const first = createMockStripeClient()
     first.create.mockRejectedValueOnce(connectionError())

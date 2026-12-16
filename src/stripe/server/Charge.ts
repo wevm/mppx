@@ -14,6 +14,7 @@ import * as Expires from '../../Expires.js'
 import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
 import type { ConfiguredDefaults, LooseOmit, MaybePromise, OneOf } from '../../internal/types.js'
+import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
 import * as Store from '../../Store.js'
 import type * as z from '../../zod.js'
@@ -143,20 +144,26 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               value: {
                 ...reservation,
                 expires,
+                sdk: sdkIdentifier,
                 ...(stripeAccount && { stripeAccount }),
                 type: 'mppx:stripe:reserved',
               },
-              result: { expires, reservation, stripeAccount },
+              result: { expires, reservation, sdk: sdkIdentifier, stripeAccount },
             }
           if (current.type === 'mppx:stripe:reserved' && current.lease <= Date.now())
             return {
               op: 'set',
               value: {
                 expires: current.expires,
+                ...(current.sdk && { sdk: current.sdk }),
                 ...(current.stripeAccount && { stripeAccount: current.stripeAccount }),
                 type: 'mppx:stripe:pending',
               },
-              result: { expires: current.expires, stripeAccount: current.stripeAccount },
+              result: {
+                expires: current.expires,
+                sdk: current.sdk,
+                stripeAccount: current.stripeAccount,
+              },
             }
           if (current.type === 'mppx:stripe:pending')
             return {
@@ -164,6 +171,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               result: {
                 expires: current.expires,
                 paymentIntent: current.paymentIntent,
+                sdk: current.sdk,
                 stripeAccount: current.stripeAccount,
               },
             }
@@ -217,6 +225,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         const kept = isLive(current) ? current.expires : expires
         // The record keeps the account the charge was first sent to, and any PaymentIntent it has.
         const account = isLive(current) ? current.stripeAccount : stripeAccount
+        // And the SDK identifier its create was sent with, which a retry must send unchanged.
+        const sdk = isLive(current) ? current.sdk : sdkIdentifier
         const paymentIntent =
           (isLive(current) && current.type === 'mppx:stripe:pending'
             ? current.paymentIntent
@@ -226,6 +236,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           value: {
             expires: kept,
             ...(paymentIntent && { paymentIntent }),
+            ...(sdk && { sdk }),
             ...(account && { stripeAccount: account }),
             type: 'mppx:stripe:pending',
           },
@@ -413,7 +424,9 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           ...(customer !== undefined && { customer }),
           ...(hooks !== undefined && { hooks }),
           metadata: {
-            ...buildAnalytics({ challenge }),
+            // A retry must send the create's parameters unchanged for Stripe to replay its result,
+            // so a recovered charge keeps the SDK identifier it was first sent with.
+            ...buildAnalytics({ challenge, sdk: recordedSdk }),
             ...userMetadata,
             ...optionMetadata,
           },
@@ -428,6 +441,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         expires,
         paymentIntent: pendingIntent,
         reservation,
+        sdk: recordedSdk,
         stripeAccount: recordedAccount,
       } = await reserve(key, recordExpiry(challenge.expires), stripeAccount)
       // This request's reservation, or none when recovering a charge an earlier request left pending.
@@ -586,6 +600,8 @@ export declare namespace charge {
         expires: number
         /** The pending charge's PaymentIntent, once Stripe returned one. */
         paymentIntent?: string | undefined
+        /** The `mpp_sdk` metadata the charge was first sent with. */
+        sdk?: string | undefined
         /** The Connect account the charge was first sent to, when not the platform's. */
         stripeAccount?: string | undefined
         type: 'mppx:stripe:pending'
@@ -600,6 +616,8 @@ export declare namespace charge {
         lease: number
         /** The request that reserved it. */
         owner: string
+        /** The `mpp_sdk` metadata the charge is sent with. */
+        sdk?: string | undefined
         /** The Connect account the charge is sent to, when not the platform's. */
         stripeAccount?: string | undefined
         type: 'mppx:stripe:reserved'
@@ -999,6 +1017,8 @@ type ChargeKey = ReturnType<typeof chargeKey>
 type Reserved = {
   expires: number
   paymentIntent?: string | undefined
+  /** The `mpp_sdk` metadata the charge was first sent with, when recorded. */
+  sdk?: string | undefined
   stripeAccount?: string | undefined
   reservation?: { lease: number; owner: string } | undefined
 }
