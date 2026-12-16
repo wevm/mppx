@@ -561,10 +561,14 @@ function parseAuthParams(input: string, legacyEscaped?: Set<string>): Record<str
     const key = input.slice(keyStart, i).toLowerCase()
     if (!key) throw new Error('Malformed auth-param.')
 
+    const keyEnd = i
     while (i < input.length && owsPattern.test(input[i] ?? '')) i++
 
-    // If there is no '=' after a token, this is likely another auth scheme.
-    if (input[i] !== '=') break
+    if (input[i] !== '=') {
+      // A token followed by OWS, a comma or the end starts another auth scheme.
+      if (i >= input.length || i > keyEnd || input[i] === ',') break
+      throw new Error('Malformed auth-param.')
+    }
     i++
 
     while (i < input.length && owsPattern.test(input[i] ?? '')) i++
@@ -652,7 +656,9 @@ function readQuotedAuthParamValue(
 function startsWithSchemeToken(value: string, index: number, token: string): boolean {
   if (value.slice(index, index + token.length).toLowerCase() !== token.toLowerCase()) return false
   const next = value[index + token.length]
-  return Boolean(next && owsPattern.test(next))
+  // Any whitespace marks the scheme, so a separator other than SP is rejected as malformed
+  // instead of hiding the challenge.
+  return Boolean(next && /\s/.test(next))
 }
 
 /**

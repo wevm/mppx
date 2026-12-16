@@ -1002,8 +1002,16 @@ describe('deserialize', () => {
     'Payment id=a\u000b, realm=api, method=tempo, intent=charge, request=e30',
     'Payment id=a,\u000crealm=api, method=tempo, intent=charge, request=e30',
     'Payment\u00a0id=a, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a, realm=api, method=tempo, intent=charge, request=e30, opaque\u00a0=e30',
+    'Payment id=a, realm=api, method=tempo, intent=charge, request=e30, expires\u2028="2030-01-01T00:00:00Z"',
   ])('rejects malformed Payment syntax (%s)', (value) => {
     expect(() => Challenge.deserialize(value)).toThrow()
+  })
+
+  test('rejects a Payment challenge with a non-SP scheme separator in a list', () => {
+    const value = 'Payment\u00a0id=a, realm=api, method=tempo, intent=charge, request=e30'
+    expect(Challenge.hasPaymentScheme(value)).toBe(true)
+    expect(() => Challenge.deserializeList(value)).toThrow()
   })
 
   test('accepts optional whitespace before an empty leading list element', () => {
