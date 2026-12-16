@@ -1008,6 +1008,23 @@ describe('deserialize', () => {
     expect(() => Challenge.deserialize(value)).toThrow()
   })
 
+  test.each([
+    'Payment id=a, realm=api, method=tempo, intent=charge, request=e30, Custom.Auth realm="x"',
+    'Payment id=a, realm=api, method=tempo, intent=charge, request=e30, My+Scheme abc==',
+    'Payment id=a, realm=api, method=tempo, intent=charge, request=e30, X~Auth',
+  ])('ends Payment params at a later auth scheme with any tchar (%s)', (value) => {
+    expect(Challenge.deserialize(value).request).toEqual({})
+    expect(Challenge.deserializeList(value)).toHaveLength(1)
+  })
+
+  test('rejects a non-OWS boundary before a Payment challenge', () => {
+    const value =
+      'Basic realm="other",\u00a0Payment id=a, realm=api, method=tempo, intent=charge, request=e30'
+    expect(Challenge.hasPaymentScheme(value)).toBe(true)
+    expect(() => Challenge.deserialize(value)).toThrow('Invalid Payment scheme separator.')
+    expect(() => Challenge.deserializeList(value)).toThrow('Invalid Payment scheme separator.')
+  })
+
   test('rejects a Payment challenge with a non-SP scheme separator in a list', () => {
     const value = 'Payment\u00a0id=a, realm=api, method=tempo, intent=charge, request=e30'
     expect(Challenge.hasPaymentScheme(value)).toBe(true)

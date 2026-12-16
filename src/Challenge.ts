@@ -535,6 +535,10 @@ function extractPaymentAuthParams(header: string): string | null {
   const [start] = findSchemeStarts(header, token)
   if (start === undefined) return null
 
+  // Only OWS may sit between the preceding list comma and the scheme.
+  for (let i = start - 1; i >= 0 && /\s/.test(header[i] ?? ''); i--)
+    if (!owsPattern.test(header[i] ?? '')) throw new Error('Invalid Payment scheme separator.')
+
   let paramsStart = start + token.length
   if (header[paramsStart] !== ' ') throw new Error('Invalid Payment scheme separator.')
   while (header[paramsStart] === ' ') paramsStart++
@@ -565,8 +569,12 @@ function parseAuthParams(input: string, legacyEscaped?: Set<string>): Record<str
     while (i < input.length && owsPattern.test(input[i] ?? '')) i++
 
     if (input[i] !== '=') {
-      // A token followed by OWS, a comma or the end starts another auth scheme.
-      if (i >= input.length || i > keyEnd || input[i] === ',') break
+      // An auth-scheme token (any tchar) followed by OWS, a comma or the end starts another
+      // auth scheme. Anything else, such as non-OWS whitespace before '=', is malformed.
+      let end = keyEnd
+      while (end < input.length && tcharPattern.test(input[end] ?? '')) end++
+      const next = input[end]
+      if (next === undefined || owsPattern.test(next) || next === ',') break
       throw new Error('Malformed auth-param.')
     }
     i++
@@ -699,8 +707,9 @@ function findSchemeStarts(value: string, token: string): number[] {
 
     if (!startsWithSchemeToken(value, i, token)) continue
 
+    // Scan any whitespace so a malformed boundary is still found and then rejected.
     let boundary = i - 1
-    while (boundary >= 0 && owsPattern.test(value[boundary] ?? '')) boundary--
+    while (boundary >= 0 && /\s/.test(value[boundary] ?? '')) boundary--
     if (boundary >= 0 && value[boundary] !== ',') continue
     starts.push(i)
   }
@@ -873,8 +882,14 @@ function paymentChunks(value: string): string[] {
   const starts = findSchemeStarts(value, Constants.Schemes.payment)
   // Slice each scheme from its `Payment ` prefix up to the next scheme boundary,
   // trimming any trailing comma/whitespace between schemes.
-  return starts.map((start, i) => {
-    const end = i + 1 < starts.length ? starts[i + 1]! : value.length
+  // Keep the whitespace before each scheme so deserialize can reject a non-OWS boundary.
+  const chunkStarts = starts.map((start) => {
+    let chunkStart = start
+    while (chunkStart > 0 && /\s/.test(value[chunkStart - 1] ?? '')) chunkStart--
+    return chunkStart
+  })
+  return chunkStarts.map((start, i) => {
+    const end = i + 1 < chunkStarts.length ? chunkStarts[i + 1]! : value.length
     return value.slice(start, end).replace(/,[ \t]*$/, '')
   })
 }
