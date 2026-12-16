@@ -381,7 +381,11 @@ export function create<
       if (!selected)
         throw new Error(
           Challenge.withSkippedChallenges(
-            `No method found for challenges: ${challenges.map((challenge) => `${challenge.method}.${challenge.intent}`).join(', ')}. Available: ${methods.map((m) => `${m.name}.${m.intent}`).join(', ')}`,
+            AcceptPayment.noMethodFoundMessage(
+              challenges,
+              methods,
+              selectionContext ?? AcceptPayment.deferredContext,
+            ),
             Fetch.skippedChallengeCount(response),
           ),
         )

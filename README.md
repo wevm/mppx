@@ -50,23 +50,27 @@ import { Mppx, tempo } from 'mppx/server'
 
 const mppx = Mppx.create({
   methods: [
-    tempo({
-      recipient: '0x742d35Cc6634c0532925a3b844bC9e7595F8fE00',
+    tempo.charge({
+      currencies: ['0x20c0000000000000000000006a37DA5C996874BE'], // OUSD on Tempo
+      recipient: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
+      testnet: true,
     }),
   ],
   secretKey: process.env.MPP_SECRET_KEY!,
 })
 
 export async function handler(request: Request) {
-  const response = await mppx.charge({ amount: '1' })(request)
+  const response = await mppx.charge({ amount: '0.1' })(request)
 
+  // Payment required: send 402 response with challenge
   if (response.status === 402) return response.challenge
 
+  // Payment verified: attach receipt and return resource
   return response.withReceipt(Response.json({ data: '...' }))
 }
 ```
 
-Generate `MPP_SECRET_KEY` with at least 32 bytes, for example: `openssl rand -base64 32`.
+Generate `MPP_SECRET_KEY` with `openssl rand -hex 32`. This example charges 0.1 OUSD on Tempo testnet; remove `testnet: true` to charge on mainnet.
 
 ### Client
 
@@ -74,13 +78,17 @@ Generate `MPP_SECRET_KEY` with at least 32 bytes, for example: `openssl rand -ba
 import { Mppx, tempo } from 'mppx/client'
 import { privateKeyToAccount } from 'viem/accounts'
 
+const account = privateKeyToAccount('0xabc…123')
+
 Mppx.create({
-  methods: [tempo({ account: privateKeyToAccount('0x...') })],
+  methods: [tempo({ account })],
 })
 
 // Global fetch now handles 402 automatically
-const res = await fetch('https://mpp.dev/api/ping/paid')
+const response = await fetch('https://mpp.dev/api/ping/paid')
 ```
+
+The paid ping demo charges on Tempo testnet. Fund your account with test stablecoins from the [Tempo faucet](https://tempo.com/developers/docs/quickstart/faucet).
 
 ### HTTPS
 

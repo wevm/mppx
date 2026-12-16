@@ -6,13 +6,35 @@ import { isAddress } from 'viem'
 /** The Tempo x402 facilitator. Fixed, so the API key only ever goes to Tempo over HTTPS. */
 export const url = 'https://api.tempo.xyz/v1/x402'
 
-/** Base mainnet, the network the Tempo x402 facilitator settles USDC on. */
+/** Base mainnet, the default network the Tempo x402 facilitator settles USDC on. */
 export const network = 'eip155:8453'
+
+/**
+ * Network buyers pay on: Base mainnet (`eip155:8453`), or Base Sepolia (`eip155:84532`) for a
+ * sandbox API key, which the facilitator pays out on Tempo testnet.
+ */
+export type Network = typeof network | 'eip155:84532'
+
+/** Default network, under a name {@link tempoX402}'s `network` option doesn't shadow. */
+const defaultNetwork = network
 
 /** Options for {@link tempoX402}. */
 export type Options = {
   /** Tempo API key with the `mpp:write` scope. @default process.env.TEMPO_API_KEY */
   apiKey?: string | undefined
+  /**
+   * Whether routes ask buyers to commit to the payout address in the authorization nonce
+   * (`extra.tempoSettlementBinding: 'nonce-v1'`). mppx clients sign it. The facilitator refuses
+   * unbound payments for routes that advertise it, so set `false` to accept x402 clients that
+   * can't sign the bound nonce.
+   * @default true
+   */
+  binding?: boolean | undefined
+  /**
+   * Network buyers pay on. Use `'eip155:84532'` (Base Sepolia) with a sandbox API key.
+   * @default 'eip155:8453'
+   */
+  network?: Network | undefined
   /**
    * Tempo address that receives each payment, as `extra.tempoSettlement`. A route can override it.
    * @default process.env.TEMPO_PAYOUT_ADDRESS
@@ -36,7 +58,7 @@ export type RouteOptions = Omit<RouteConfig, 'accepts'> & {
  * facilitator request, and `route()`, which builds a route's config: it sets `payTo` to the
  * facilitator's deposit address and `extra.tempoSettlement` to the payout address. The deposit
  * address comes from the facilitator's `GET /supported`, which the x402 SDK reads when the
- * middleware starts.
+ * middleware starts. Pass `network: 'eip155:84532'` with a sandbox API key to pay on Base Sepolia.
  *
  * @example
  * ```ts
@@ -48,6 +70,7 @@ export type RouteOptions = Omit<RouteConfig, 'accepts'> & {
  * ```
  */
 export function tempoX402(options: Options = {}) {
+  const { binding = true, network = defaultNetwork } = options
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
     ?.env
   const apiKey = options.apiKey || env?.TEMPO_API_KEY
@@ -57,8 +80,8 @@ export function tempoX402(options: Options = {}) {
 
   const server = new x402ResourceServer(
     new HTTPFacilitatorClient({
-      // GET /supported is public: the key goes only with verify and settle.
-      createAuthHeaders: async () => ({ settle: headers, supported: {}, verify: headers }),
+      // The facilitator lists the networks the key may use, so `GET /supported` sends it too.
+      createAuthHeaders: async () => ({ settle: headers, supported: headers, verify: headers }),
       url,
     }),
   ).register(network, new ExactEvmScheme())
@@ -84,8 +107,10 @@ export function tempoX402(options: Options = {}) {
     return {
       ...rest,
       accepts: {
-        // Asks buyers to sign the recipient commitment the facilitator requires (`nonce-v1`).
-        extra: { tempoSettlement, tempoSettlementBinding: 'nonce-v1' },
+        // Asks buyers to sign the recipient commitment (`nonce-v1`) unless binding is off.
+        extra: binding
+          ? { tempoSettlement, tempoSettlementBinding: 'nonce-v1' }
+          : { tempoSettlement },
         network,
         payTo: () => payTo(),
         price,
