@@ -3,6 +3,7 @@ import { Actions, TokenId } from 'viem/tempo'
 
 import * as TempoAddress from './address.js'
 import * as defaults from './defaults.js'
+import * as MachineTokenCharge from './machine-token-charge.js'
 
 function pushUnique(
   tokens: Address[],
@@ -84,6 +85,40 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
   pushUnique(tokens, defaults.currency[chainId as keyof typeof defaults.currency])
   pushUnique(tokens, defaults.tokens.pathUsd)
   return tokens
+}
+
+/**
+ * Whether a payee-side transaction's fee is paid by a Tempo access key: the fee payer when it is
+ * a local account at another address, else the sending account. A fee payer at the account's own
+ * address sponsors nothing: the account signs and pays the fee itself. A hosted fee payer
+ * (`true`) pays its own fees.
+ */
+export function paysWithAccessKey(
+  account: { address: Address } | undefined,
+  feePayer: { address: Address } | true | undefined,
+): boolean {
+  if (feePayer === true) return false
+  const selfSponsored =
+    !!account && !!feePayer && TempoAddress.isEqual(account.address, feePayer.address)
+  const payer = feePayer && !selfSponsored ? feePayer : account
+  return !!payer && 'accessKeyAddress' in payer
+}
+
+/**
+ * Returns the candidate fee tokens for a payee-side settle or close of a channel in `token`: the
+ * channel token, except for the chain's machine token (MACH), which cannot pay fees, so its
+ * channels pay in the fee tokens a machine-token charge uses: {@link defaultFeeTokens}, or
+ * {@link accessKeyFeeTokens} when `accessKey` (an access key pays the fee, and its spending
+ * limits may not cover OUSD).
+ */
+export function settlementFeeTokens(parameters: {
+  accessKey?: boolean | undefined
+  chainId: number | undefined
+  token: Address
+}): Address[] {
+  const { accessKey, chainId, token } = parameters
+  if (!MachineTokenCharge.isMachineToken({ chainId, currency: token })) return [token]
+  return accessKey ? accessKeyFeeTokens(chainId) : defaultFeeTokens(chainId)
 }
 
 /**

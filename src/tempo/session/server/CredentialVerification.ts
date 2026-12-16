@@ -21,6 +21,7 @@ import {
 } from '../../../Errors.js'
 import * as ConfigurableAccount from '../../internal/configurable-account.js'
 import type * as FeePayer from '../../internal/fee-payer.js'
+import { paysWithAccessKey, settlementFeeTokens } from '../../internal/fee-token.js'
 import * as Chain from '../precompile/Chain.js'
 import { readChannelClosedReceiptFields } from '../precompile/Chain.js'
 import * as Channel from '../precompile/Channel.js'
@@ -1605,7 +1606,11 @@ async function handleCloseCredential(
             ...(parameters.feePayer ? { feePayer: parameters.feePayer } : {}),
             ...(parameters.feePayerPolicy ? { feePayerPolicy: parameters.feePayerPolicy } : {}),
             ...(parameters.feeToken ? { feeToken: parameters.feeToken } : {}),
-            candidateFeeTokens: [channel.token],
+            candidateFeeTokens: settlementFeeTokens({
+              accessKey: paysWithAccessKey(account, parameters.feePayer),
+              chainId,
+              token: channel.token,
+            }),
             validBefore,
           }
         : { validBefore },
