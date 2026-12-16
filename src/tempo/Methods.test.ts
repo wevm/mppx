@@ -223,6 +223,65 @@ describe('charge', () => {
   })
 })
 
+describe('parseChargeTransfer', () => {
+  const currency = '0x20c0000000000000000000000000000000000001'
+  const recipient = '0x1111111111111111111111111111111111111111'
+  const other = '0x2222222222222222222222222222222222222222'
+  const request = { amount: '1000000', currency, recipient }
+
+  test('returns a valid transfer with extra fields unchanged', () => {
+    const value = {
+      ...request,
+      description: 'search',
+      methodDetails: {
+        chainId: 4217,
+        feePayer: true,
+        splits: [{ amount: '100', recipient: other }],
+        supportedModes: ['pull'],
+      },
+    }
+    expect(Methods.parseChargeTransfer(value)).toEqual(value)
+  })
+
+  test('the server builder output parses', () => {
+    const built = Methods.charge.schema.request.parse({
+      amount: '1.5',
+      chainId: 4217,
+      currency,
+      decimals: 6,
+      recipient,
+      splits: [{ amount: '0.5', recipient: other }],
+    })
+    expect(Methods.parseChargeTransfer(built)).toEqual(built)
+  })
+
+  test('accepts leading zeros without changing the amount', () => {
+    const amount = `${'0'.repeat(80)}1`
+    expect(Methods.parseChargeTransfer({ ...request, amount }).amount).toBe(amount)
+  })
+
+  test.each([
+    ['zero amount', { amount: '0' }],
+    ['decimal amount', { amount: '1.5' }],
+    ['amount over uint256', { amount: (1n << 256n).toString() }],
+    ['oversized amount', { amount: '9'.repeat(10_000) }],
+    ['bad currency', { currency: 'USD' }],
+    ['missing recipient', { recipient: undefined }],
+    ['bad chain ID', { methodDetails: { chainId: 1.5 } }],
+    ['string fee payer', { methodDetails: { feePayer: 'true' } }],
+    ['empty splits', { methodDetails: { splits: [] } }],
+    ['zero split', { methodDetails: { splits: [{ amount: '0', recipient: other }] } }],
+    [
+      'splits reach the amount',
+      { methodDetails: { splits: [{ amount: '1000000', recipient: other }] } },
+    ],
+  ])('rejects %s', (_, change) => {
+    expect(() => Methods.parseChargeTransfer({ ...request, ...change })).toThrow(
+      'Invalid Tempo charge transfer.',
+    )
+  })
+})
+
 describe('session', () => {
   test('has correct name and intent', () => {
     expect(Methods.session.intent).toBe('session')
