@@ -336,7 +336,9 @@ function createPaymentAwareCallTool<methods extends Methods>(
       )
     }
 
-    if (selected.challenge.expires)
+    // A Credential sent again goes as it is: whether its Challenge has since expired is the
+    // server's to answer, since it may already have settled.
+    if (!expired && selected.challenge.expires)
       Expires.assert(selected.challenge.expires, selected.challenge.id)
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 

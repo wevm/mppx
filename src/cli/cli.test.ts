@@ -417,6 +417,45 @@ export default defineConfig({
     }
   })
 
+  test('resends an x402 credential when payment-expired offers its challenge again', async () => {
+    const signatures: string[] = []
+    const httpServer = await Http.createServer((req, res) => {
+      const signature = req.headers['payment-signature'] as string | undefined
+      if (signature) signatures.push(signature)
+      if (signatures.length === 1 && signature) {
+        res.writeHead(402, {
+          [x402_Types.paymentRequiredHeader]: paymentRequired(req),
+          'content-type': 'application/problem+json',
+        })
+        res.end(
+          JSON.stringify({
+            status: 402,
+            title: 'Payment Expired',
+            type: 'https://paymentauth.org/problems/payment-expired',
+          }),
+        )
+        return
+      }
+      if (!signature) {
+        res.writeHead(402, { [x402_Types.paymentRequiredHeader]: paymentRequired(req) })
+        res.end()
+        return
+      }
+      res.end('paid-on-resend')
+    })
+
+    try {
+      const { output } = await serve([httpServer.url, '-s'], {
+        env: { MPPX_PRIVATE_KEY: testPrivateKey },
+      })
+      expect(output).toContain('paid-on-resend')
+      expect(signatures).toHaveLength(2)
+      expect(signatures[1]).toBe(signatures[0])
+    } finally {
+      httpServer.close()
+    }
+  })
+
   test('rejects a cross-origin x402 destination before sending a credential', async () => {
     const otherSignatures: string[] = []
     const otherServer = await Http.createServer((req, res) => {
@@ -2087,6 +2126,72 @@ export default defineConfig({ methods: [alpha] })
     requests.flatMap((request) =>
       request.authorization ? [Credential.deserialize(request.authorization).challenge.id] : [],
     )
+
+  test(
+    'sends the same credential again when payment-expired re-offers its ID as a session',
+    { timeout: 120_000 },
+    async () => {
+      const { Actions } = await import('viem/tempo')
+      const payerPrivateKey = generatePrivateKey()
+      await Actions.token.transferSync(client, {
+        account: accounts[0],
+        chain: client.chain,
+        token: asset,
+        to: privateKeyToAccount(payerPrivateKey).address,
+        amount: parseUnits('100', 6),
+      })
+      const charge = Challenge.from({
+        secretKey: roundsSecretKey,
+        realm: 'localhost',
+        method: 'tempo',
+        intent: 'charge',
+        request: {
+          amount: '1',
+          currency: asset,
+          decimals: 6,
+          methodDetails: { chainId: client.chain.id },
+          recipient: accounts[0].address,
+        },
+        expires: new Date(Date.now() + 60_000).toISOString(),
+      })
+      // The same ID, now offered as a session: opening a channel for it would pay again.
+      const session = Challenge.from({
+        id: charge.id,
+        realm: 'localhost',
+        method: 'tempo',
+        intent: 'session',
+        request: {
+          amount: '100',
+          currency: asset,
+          decimals: 6,
+          methodDetails: {
+            chainId: client.chain.id,
+            escrowContract: tip20ChannelEscrow,
+            sessionProtocol: Constants.SessionProtocols.v2,
+          },
+          recipient: accounts[0].address,
+          unitType: 'request',
+        },
+      })
+      const { httpServer, requests } = await roundsServer((credential, index) => {
+        if (!credential) return { challenges: [charge] }
+        if (index === 1) return { challenges: [session], expired: true }
+        return { paid: 'paid-once' }
+      })
+
+      try {
+        const { exitCode, output } = await serve([httpServer.url, '--rpc-url', rpcUrl, '-s'], {
+          env: { MPPX_PRIVATE_KEY: payerPrivateKey },
+        })
+        expect(exitCode).toBeUndefined()
+        expect(output).toContain('paid-once')
+        expect(requests).toHaveLength(3)
+        expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+      } finally {
+        httpServer.close()
+      }
+    },
+  )
 
   test(
     'pays the real charge when a zero-amount proof is answered with a new 402',

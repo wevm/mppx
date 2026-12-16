@@ -644,6 +644,46 @@ describe('MCP client replayed credentials', () => {
     },
   )
 
+  test('sends the same Credential again after its Challenge has expired', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const expiring = Challenge.from({
+        expires: new Date(Date.now() + 60_000).toISOString(),
+        id: 'replay-test-expiring',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'api.example.com',
+        request: {},
+      })
+      const { calls, createCredential, mcp } = setup((call) => {
+        if (call === 1)
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+            challenges: [expiring],
+            httpStatus: 402,
+          })
+        if (call === 2) {
+          vi.setSystemTime(Date.now() + 120_000)
+          throw new McpError(
+            core_Mcp.paymentVerificationFailedCode,
+            'Payment Expired',
+            paymentExpired([expiring]),
+          )
+        }
+        return { content: [{ type: 'text', text: 'ok' }] }
+      })
+
+      const result = await mcp.callTool({ name: 'paid_tool' })
+      expect(result.content).toEqual([{ type: 'text', text: 'ok' }])
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(calls).toHaveLength(3)
+      expect(calls[2]._meta[core_Mcp.credentialMetaKey]).toEqual(
+        calls[1]._meta[core_Mcp.credentialMetaKey],
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test.each(['error', 'result'] as const)(
     'does not pay a fresh Challenge a later payment-required %s offers after the Credential is sent again',
     async (answer) => {

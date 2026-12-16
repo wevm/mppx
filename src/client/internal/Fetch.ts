@@ -710,7 +710,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
         mi = selected.method
-        if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
+        // A Credential sent again goes as it is: whether its Challenge has since expired is the
+        // server's to answer, since it may already have settled.
+        if (challenge.expires && resend === undefined)
+          Expires.assert(challenge.expires, challenge.id)
         await identity?.challenge(
           response,
           { challenge: selectedChallenge },

@@ -322,24 +322,33 @@ async function bufferResponse(
   return { complete, response: buffered }
 }
 
+/** Whether a 402's challenges, MPP or x402, include the one a sent credential answered. */
+async function reoffersChallenge(
+  response: Response,
+  key: string | undefined,
+  protocol: ProtocolOption,
+  options: { ignoreX402ResponseUrl?: boolean | undefined } = {},
+): Promise<boolean> {
+  if (key === undefined) return false
+  const copy = response.clone()
+  try {
+    const challenges = await collectChallenges(copy, protocol, options)
+    return challenges.some((challenge) => answeredChallengeKey(challenge) === key)
+  } catch {
+    return false
+  } finally {
+    // An unread copy holds the response's body open, so cancelling the response would wait on it.
+    // Not awaited: a branch's cancel settles only once the response's branch is done too.
+    void copy.body?.cancel().catch(() => {})
+  }
+}
+
 /**
  * Identifies the challenge a sent credential answers. A native MPP challenge is its ID, which binds every
  * field that can change what is paid, so display text such as `description` can't make an
  * answered challenge look new. x402 challenges carry synthetic positional IDs, so they are
  * identified by their payment fields instead.
  */
-/** Whether a 402's WWW-Authenticate challenges include the one a sent credential answered. */
-function reoffersChallenge(headers: Headers, key: string | undefined): boolean {
-  if (key === undefined) return false
-  try {
-    return Challenge.fromHeadersList(headers).some(
-      (challenge) => answeredChallengeKey(challenge) === key,
-    )
-  } catch {
-    return false
-  }
-}
-
 function answeredChallengeKey(challenge: Challenge.Challenge): string {
   if (!x402_ChallengeBrand.is(challenge)) return `mpp:${challenge.id}`
   const { description: _, id: __, request, ...identity } = challenge
@@ -917,6 +926,19 @@ const cli = Cli.create('mppx', {
             return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
           return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
         }
+        // After payment-expired the round only sends the same credential again: no plugin, session
+        // or method may start a new payment, and an offer that credential can't answer as it is ends
+        // the request.
+        const resending = resendOnly !== undefined
+        if (
+          resending &&
+          (lastSent?.key !== answeredChallengeKey(challenge) ||
+            (configMethod && isTempoSessionChallenge(challenge)))
+        ) {
+          if (c.options.fail)
+            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+        }
         const isX402Challenge = x402_ChallengeBrand.is(challenge)
         const credentialTarget = isX402Challenge
           ? resolveX402CredentialTarget(
@@ -943,7 +965,7 @@ const cli = Cli.create('mppx', {
         let tokenDecimals = (challenge.request.decimals as number | undefined) ?? 6
         let explorerUrl: string | undefined
         let pluginResult: Awaited<ReturnType<Plugin['setup']>> | undefined
-        if (plugin) {
+        if (plugin && !resending) {
           pluginResult = await plugin.setup({
             challenge,
             options: {
@@ -1032,7 +1054,7 @@ const cli = Cli.create('mppx', {
               }
             }
           }
-          if (confirmEnabled) {
+          if (confirmEnabled && !resending) {
             info('\n')
             const ok = await confirm(`Proceed with ${challenge.intent}?`, true)
             if (!ok) {
@@ -1048,6 +1070,7 @@ const cli = Cli.create('mppx', {
         // Configured methods and plugins own their signing policies and channel storage.
         // Rebuilding a persistent manager would discard those policies.
         if (
+          !resending &&
           isTempoSessionChallenge(challenge) &&
           persistentSessionAccount &&
           !configMethod &&
@@ -1097,7 +1120,7 @@ const cli = Cli.create('mppx', {
           })
 
         const credentialContext =
-          configMethod && isTempoSessionChallenge(challenge)
+          resending || (configMethod && isTempoSessionChallenge(challenge))
             ? undefined
             : await preparePayment(
                 challenge,
@@ -1225,7 +1248,9 @@ const cli = Cli.create('mppx', {
             truncated ||
             problemType === 'https://paymentauth.org/problems/invalid-challenge' ||
             (problemType === paymentExpiredType &&
-              !reoffersChallenge(credentialResponse.headers, lastSent?.key))
+              !(await reoffersChallenge(credentialResponse, lastSent?.key, c.options.protocol, {
+                ignoreX402ResponseUrl,
+              })))
           if (problemType === paymentExpiredType && lastSent) resendOnly ??= lastSent.key
         }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
