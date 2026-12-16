@@ -1,5 +1,12 @@
 # mppx
 
+## 0.23.3
+
+### Patch Changes
+
+- dcb821b: Added `Errors.StripeChargeError`, which reports a failed Stripe charge with a `stripe.*` code, whether Stripe may have charged (`outcome`), and Stripe's error fields for server logs. Stripe's error message and decline code are no longer sent to clients, and a charge that may have succeeded is answered with a 500 instead of a 402, so clients don't pay again.
+- 911c51d: Added `network` and `binding` options to `tempoX402()`: `network: 'eip155:84532'` pays on Base Sepolia with a sandbox API key, and `binding: false` stops routes from advertising `extra.tempoSettlementBinding` so x402 clients that can't sign the bound nonce can pay. `tempoX402()` now also sends the API key on `GET /supported`, where the facilitator lists the networks the key may use.
+
 ## 0.23.2
 
 ### Patch Changes
