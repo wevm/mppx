@@ -89,14 +89,18 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
 
 /**
  * Whether a payee-side transaction's fee is paid by a Tempo access key: the fee payer when it is
- * a local account, else the sending account. A hosted fee payer (`true`) pays its own fees.
+ * a local account at another address, else the sending account. A fee payer at the account's own
+ * address sponsors nothing: the account signs and pays the fee itself. A hosted fee payer
+ * (`true`) pays its own fees.
  */
 export function paysWithAccessKey(
-  account: object | undefined,
-  feePayer: object | true | undefined,
+  account: { address: Address } | undefined,
+  feePayer: { address: Address } | true | undefined,
 ): boolean {
   if (feePayer === true) return false
-  const payer = feePayer ?? account
+  const selfSponsored =
+    !!account && !!feePayer && TempoAddress.isEqual(account.address, feePayer.address)
+  const payer = feePayer && !selfSponsored ? feePayer : account
   return !!payer && 'accessKeyAddress' in payer
 }
 

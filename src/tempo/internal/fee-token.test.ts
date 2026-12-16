@@ -21,6 +21,7 @@ import {
   defaultFeeTokens,
   feeBudget,
   payerFeeToken,
+  paysWithAccessKey,
   resolveFeeToken,
 } from './fee-token.js'
 
@@ -414,6 +415,34 @@ describe('payerFeeToken: gas in the payment currency', () => {
   test('keeps the payment currency when no other token covers gas', async () => {
     const client = balancesClient({ [defaults.tokens.ousd]: 1_000_000n })
     expect(await pay(client, 1_000_000n)).toBe(defaults.tokens.ousd)
+  })
+})
+
+describe('paysWithAccessKey', () => {
+  const root = privateKeyToAccount(generatePrivateKey())
+  const accessKey = {
+    accessKeyAddress: privateKeyToAccount(generatePrivateKey()).address,
+    address: root.address,
+  }
+
+  test('reads the sending account without a fee payer', () => {
+    expect(paysWithAccessKey(accessKey, undefined)).toBe(true)
+    expect(paysWithAccessKey(root, undefined)).toBe(false)
+  })
+
+  test('reads a fee payer at another address', () => {
+    const sponsor = testAccount()
+    expect(paysWithAccessKey(accessKey, sponsor)).toBe(false)
+    expect(paysWithAccessKey(root, { ...accessKey, address: sponsor.address })).toBe(true)
+  })
+
+  test('reads the sending account when the fee payer has its address', () => {
+    expect(paysWithAccessKey(accessKey, root)).toBe(true)
+    expect(paysWithAccessKey(root, accessKey)).toBe(false)
+  })
+
+  test('a hosted fee payer pays its own fees', () => {
+    expect(paysWithAccessKey(accessKey, true)).toBe(false)
   })
 })
 
