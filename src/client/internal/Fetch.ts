@@ -554,6 +554,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let preparedCredential: PreparedCredential | undefined
     // Set when the paid request throws after the credential was sent.
     let outcomeUnknown: PaymentOutcomeUnknownError | undefined
+    // The Credential this client sent last, and the Challenge it pays (`key`, unset when it pays
+    // another offer than the one selected).
+    let sentCredential:
+      | { credential: string; key?: string | undefined; method: methods[number] }
+      | undefined
     // Set when a 402 answers a push payment the client or caller already broadcast.
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
       methods,
@@ -616,6 +621,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }
+        // payment-expired answering a Credential this client sent doesn't say whether it settled:
+        // a paid request sent again after its Challenge expired gets the same answer. Only that
+        // Credential may be sent again, for the same Challenge; paying another could pay twice.
+        const expired =
+          sentCredential !== undefined &&
+          (await responseProblemType(response, transportRequest as RequestInit | undefined)) ===
+            paymentExpiredType
 
         const candidates = AcceptPayment.selectChallengeCandidates(
           challenges,
@@ -653,6 +665,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
           outcomeUnknown = pushedPayment
           throw pushedPayment
+        }
+        const resend =
+          expired &&
+          sentCredential &&
+          sentCredential.method === selected.method &&
+          sentCredential.key === retryKey(selected.challenge)
+            ? sentCredential.credential
+            : undefined
+        if (expired && resend === undefined) {
+          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          return response
         }
         // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
         // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
@@ -726,7 +749,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           selected.method,
           methods,
         )
-        let checkedCredential: Promise<string> | undefined
+        // A Credential sent again is not checked against spending options a second time.
+        let checkedCredential: Promise<string> | undefined =
+          resend === undefined ? undefined : Promise.resolve(resend)
         const createCredential = memoizeCreateCredential(
           async (overrideContext?: AnyContextFor<methods>) => {
             if (overrideContext === undefined && canReusePrevious && previousCredential) {
@@ -816,18 +841,21 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // Whether the credential is the one mppx created for the selected offer.
         let ownCredential = false
         try {
-          const eventCredential = await events.emit(
-            'challenge.received',
-            createChallengeReceivedPayload({
-              challenge: selectedChallenge,
-              challenges,
-              createCredential,
-              init,
-              input,
-              method: selected.method,
-              response,
-            }),
-          )
+          // A Credential sent again goes as it is, without asking handlers or `onChallenge`.
+          const eventCredential =
+            resend ??
+            (await events.emit(
+              'challenge.received',
+              createChallengeReceivedPayload({
+                challenge: selectedChallenge,
+                challenges,
+                createCredential,
+                init,
+                input,
+                method: selected.method,
+                response,
+              }),
+            ))
           const onChallengeCredential =
             eventCredential ??
             (onChallenge
@@ -906,6 +934,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         } catch (cause) {
           outcomeUnknown = unknownOutcome(cause)
           throw cause
+        }
+        sentCredential = {
+          credential,
+          key: paidChallenge.id === selectedChallenge.id ? key : undefined,
+          method: selected.method,
         }
         const paymentRequired = await transport.isPaymentRequired(
           response,
@@ -2012,15 +2045,33 @@ export async function isInvalidChallengeResponse(
   response: unknown,
   request: RequestInit | undefined,
 ): Promise<boolean> {
-  if (!(response instanceof globalThis.Response)) return false
-  if (await Mcp_protocol.isInvalidChallenge(response, request)) return true
+  return (
+    (await responseProblemType(response, request)) ===
+    'https://paymentauth.org/problems/invalid-challenge'
+  )
+}
+
+/** Problem type of a Credential whose Challenge expired before it was paid. */
+const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+
+/**
+ * The problem type a payment-required response carries, as an HTTP problem document or in an MCP
+ * payment-required error, read without consuming it.
+ */
+async function responseProblemType(
+  response: unknown,
+  request: RequestInit | undefined,
+): Promise<string | undefined> {
+  if (!(response instanceof globalThis.Response)) return undefined
+  const mcpType = await Mcp_protocol.problemType(response, request)
+  if (mcpType !== undefined) return mcpType
   if (!response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json'))
-    return false
+    return undefined
   try {
     const problem = (await response.clone().json()) as { type?: unknown }
-    return problem.type === 'https://paymentauth.org/problems/invalid-challenge'
+    return typeof problem.type === 'string' ? problem.type : undefined
   } catch {
-    return false
+    return undefined
   }
 }
 
