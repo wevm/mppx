@@ -155,7 +155,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               op: 'set',
               value: {
                 expires: current.expires,
-                ...(sdkOf(current) && { sdk: sdkOf(current) }),
+                ...(sdkOf(current) !== undefined && { sdk: sdkOf(current) }),
                 ...(current.stripeAccount && { stripeAccount: current.stripeAccount }),
                 type: 'mppx:stripe:pending',
               },
@@ -261,7 +261,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           value: {
             expires: kept,
             ...(paymentIntent && { paymentIntent }),
-            ...(sdk && { sdk }),
+            // An empty identifier is still the one the create was sent with.
+            ...(sdk !== undefined && { sdk }),
             ...(account && { stripeAccount: account }),
             type: 'mppx:stripe:pending',
           },

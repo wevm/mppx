@@ -1577,6 +1577,61 @@ describe('stripe.charge unknown outcomes', () => {
     })
   })
 
+  test('keeps an empty SDK identifier the options set when a charge is recovered', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const options = { metadata: { mpp_sdk: '' } }
+    const { route, send } = await setup({
+      client: first.client,
+      paymentIntentOptions: options,
+      store,
+    })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    expect(await store.get(key)).toMatchObject({ sdk: '', type: 'mppx:stripe:pending' })
+    // The options now set another identifier: the retry still sends the empty one.
+    options.metadata.mpp_sdk = 'custom/2.0.0'
+    expect((await send(route(second.client))).status).toBe(200)
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe('')
+  })
+
+  test('keeps an empty SDK identifier when an expired reservation becomes pending', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    first.create.mockRejectedValueOnce(connectionError())
+    const update = vi.spyOn(store, 'update')
+    const { send } = await setup({ client: first.client, store })
+
+    await send()
+    // A request reserved the charge with an empty identifier and stopped before its create.
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, {
+      expires: record.expires,
+      lease: 0,
+      owner: 'stopped',
+      sdk: '',
+      type: 'mppx:stripe:reserved',
+    } as never)
+
+    await send()
+    const [, [params]] = first.create.mock.calls as unknown as [
+      unknown,
+      [{ metadata: Record<string, string> }],
+    ]
+    expect(params.metadata.mpp_sdk).toBe('')
+    expect(await store.get(key)).toMatchObject({ sdk: '', type: 'mppx:stripe:pending' })
+  })
+
   test('records the SDK identifier the options set before the create is sent', async () => {
     const store = Store.memory()
     const first = createMockStripeClient()
