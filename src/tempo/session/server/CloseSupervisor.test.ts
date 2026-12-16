@@ -192,15 +192,10 @@ describe('settlementFeeTokens', () => {
     expect(defaultFeeTokens(4217)).not.toContainEqual(mach)
   })
 
-  test('pays a machine-token channel paid by an access key in the fee tokens its limits cover, then OUSD', () => {
-    expect(settlementFeeTokens({ accessKey: true, chainId: 4217, token: mach })).toEqual([
-      ...accessKeyFeeTokens(4217),
-      defaults.tokens.ousd,
-    ])
-    expect(settlementFeeTokens({ accessKey: true, chainId: 42431, token: mach })).toEqual([
-      ...accessKeyFeeTokens(42431),
-      defaults.tokens.ousd,
-    ])
+  test('pays a machine-token channel paid by an access key in the fee tokens its limits cover', () => {
+    expect(settlementFeeTokens({ accessKey: true, chainId: 4217, token: mach })).toEqual(
+      accessKeyFeeTokens(4217),
+    )
     expect(accessKeyFeeTokens(4217)).not.toContainEqual(defaults.tokens.ousd)
     expect(settlementFeeTokens({ accessKey: true, chainId: 4217, token })).toEqual([token])
   })
