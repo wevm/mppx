@@ -260,6 +260,7 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     memo: ('0x' + '11'.repeat(32)) as Hex,
     sponsored: true,
   })
+  let rejected = false
   const fetcher = createPaidFetch({
     getMppx: () => ({
       prepareRequest: async (url): Promise<PreparedRequestLike> => ({
@@ -279,6 +280,7 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
           createCredential: async () => cred,
           pay: async () => {
             payCalls++
+            if (rejected) return new Response(null, { status: 402 })
             throw new TypeError('fetch failed: connection reset')
           },
         },
@@ -322,6 +324,28 @@ const newRun = (budget = { totalUsd: 1.0, inferenceUsd: 0.5, toolsUsd: 1.0, perC
     'lost pull response: blocks subsequent call that would exceed run budget',
     second.status === 'blocked' && payCalls === 1,
     `status=${second.status}, payCalls=${payCalls}`,
+  )
+
+  // A merchant's response can't prove a dispatched pull credential won't settle.
+  rejected = true
+  const retryRun = newRun({ totalUsd: 1, inferenceUsd: 0.5, toolsUsd: 1, perCallUsd: 0.6 })
+  const refusal = await fetcher(
+    retryRun,
+    { step: 1, kind: 'http', reason: 'paid retry' },
+    'https://api.example/paid',
+  )
+  const retry = await fetcher(
+    retryRun,
+    { step: 2, kind: 'http', reason: 'repeat' },
+    'https://api.example/paid',
+  )
+  check(
+    'pull: a 402 after dispatch keeps the quote against the budget',
+    refusal.status === 'paid_failed' &&
+      retryRun.spent.totalUsd === 0.6 &&
+      retry.status === 'blocked' &&
+      payCalls === 2,
+    'paid response: ' + refusal.status + ', retry: ' + retry.status,
   )
 
   // A failure during createCredential() before signing must not charge the budget.

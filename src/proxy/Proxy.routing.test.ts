@@ -15,6 +15,7 @@ function createProxy(fetch: typeof globalThis.fetch): Proxy.Proxy {
       Service.from('news', {
         baseUrl: 'https://upstream.example',
         routes: {
+          'GET /articles/scoped/': paid,
           'GET /articles/search': paid,
           'GET /articles/:id/full': paid,
           'GET /articles/:id': true,
@@ -25,6 +26,19 @@ function createProxy(fetch: typeof globalThis.fetch): Proxy.Proxy {
 }
 
 describe('route matching', () => {
+  test('matches slash-terminated routes before a free fallback', async () => {
+    const fetch = vi.fn(async () => new Response('ok'))
+    const proxy = createProxy(fetch)
+    for (const path of ['scoped', 'scoped/'])
+      expect(
+        (await proxy.fetch(new Request('https://proxy.example/news/articles/' + path))).status,
+      ).toBe(402)
+    expect(
+      (await proxy.fetch(new Request('https://proxy.example/news/articles/%2573earch'))).status,
+    ).toBe(404)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   test('behavior: prices a percent-encoded path as the route it decodes to', async () => {
     const fetch = vi.fn(async () => new Response('ok'))
     const proxy = createProxy(fetch)

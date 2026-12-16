@@ -116,6 +116,21 @@ describe('relay boundary', () => {
     ).toThrow('`credentialGraceMs` is not supported with `relay`.')
   })
 
+  test.each([{ prepareBroadcast: async () => {} }, { simulateBeforeBroadcast: false }])(
+    'rejects local broadcast options a relay never runs (%o)',
+    (options) => {
+      expect(() =>
+        tempo.charge({
+          currency: '0x20c0000000000000000000000000000000000001',
+          recipient: '0x2222222222222222222222222222222222222222',
+          relay: { apiKey: 'tempo_api_key' },
+          testnet: true,
+          ...options,
+        }),
+      ).toThrow('are not supported with `relay`.')
+    },
+  )
+
   test('sends the complete credential to the configured validation endpoint', async () => {
     const fetch = mockRelay(() => Response.json({ success: true }))
     const [method, session] = methods(fetch)

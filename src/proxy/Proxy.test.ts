@@ -346,6 +346,41 @@ describe('create', () => {
     expect(body.paths['/api/v1/models'].get.requestBody).toBeUndefined()
   })
 
+  test('behavior: GET /openapi.json omits hidden routes and emits parameters and offers', async () => {
+    upstream = await createUpstream((req) => Response.json({ path: new URL(req.url).pathname }))
+    const parameters = [{ in: 'query', name: 'q', required: true, schema: { type: 'string' } }]
+    const proxy = ApiProxy.create({
+      services: [
+        Service.from('api', {
+          baseUrl: upstream.url,
+          routes: {
+            'GET /v1/internal': { free: true, hidden: true },
+            'GET /v1/search': { free: true, parameters, summary: 'Search' },
+            'POST /v1/generate': {
+              offers: [{ currency: asset, intent: 'charge', method: 'tempo' }],
+              pay: mppx_server.charge({ amount: '1' }),
+            },
+          },
+        }),
+      ],
+    })
+    proxyServer = await Http.createServer(proxy.listener)
+
+    const body = (await (await fetch(`${proxyServer.url}/openapi.json`)).json()) as Record<
+      string,
+      any
+    >
+    expect(body.paths['/api/v1/internal']).toBeUndefined()
+    expect(body.paths['/api/v1/search'].get.parameters).toEqual(parameters)
+    expect(body.paths['/api/v1/generate'].post['x-payment-info']).toEqual({
+      offers: [{ currency: asset, intent: 'charge', method: 'tempo' }],
+    })
+    // A hidden route still serves requests.
+    const res = await fetch(`${proxyServer.url}/api/v1/internal`)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ path: '/v1/internal' })
+  })
+
   test('behavior: endpoint object with free: true is a free passthrough', async () => {
     upstream = await createUpstream((req) => Response.json({ path: new URL(req.url).pathname }))
     const proxy = ApiProxy.create({

@@ -163,12 +163,26 @@ export function getBroadcastHash(
  * size limit, or a decoded one such as MCP `_meta["org.paymentauth/credential"]`.
  */
 export function isReadableCredential(value: unknown): boolean {
-  if (typeof value !== 'string') return parseDecodedCredential(value) !== undefined
+  return readCredential(value) !== undefined
+}
+
+/** Reads a Credential already attached to an HTTP or MCP request. */
+function readCredential(value: unknown): Credential.Credential | undefined {
+  if (typeof value !== 'string') return parseDecodedCredential(value)
   try {
-    Credential.deserialize(value)
-    return true
+    return Credential.deserializeReceived(value)
   } catch {
-    return false
+    return undefined
+  }
+}
+
+/** Identifies a caller's original charge independently of the next Challenge. */
+export function attachedCharge(value: unknown) {
+  const parsed = readCredential(value)
+  if (parsed?.challenge.intent !== Constants.Intents.charge) return undefined
+  return {
+    challenge: parsed.challenge,
+    credential: typeof value === 'string' ? value : formatAttachedCredential(parsed),
   }
 }
 
@@ -195,16 +209,13 @@ export function getAttachedBroadcastPayment(
   methods: readonly Method.AnyClient[],
   value: unknown,
 ): AttachedBroadcastPayment | undefined {
-  if (typeof value === 'string') {
-    let parsed: Credential.Credential
-    try {
-      parsed = Credential.deserialize(value)
-    } catch {
-      return undefined
-    }
-    return classifyAttachedBroadcastPayment(methods, parsed, value)
-  }
-  return getDecodedAttachedBroadcastPayment(methods, value)
+  const parsed = readCredential(value)
+  if (!parsed) return undefined
+  return classifyAttachedBroadcastPayment(
+    methods,
+    parsed,
+    typeof value === 'string' ? value : undefined,
+  )
 }
 
 function classifyAttachedBroadcastPayment(

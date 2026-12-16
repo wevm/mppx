@@ -40,7 +40,7 @@ function credentialChallenge(credential: string): Challenge.Challenge | undefine
   // strings never reach the deserializer's regex.
   if (!serializedCredential.test(credential)) return undefined
   try {
-    return Credential.deserialize(credential).challenge
+    return Credential.deserializeReceived(credential).challenge
   } catch {
     return undefined
   }

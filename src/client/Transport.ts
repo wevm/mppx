@@ -154,7 +154,7 @@ export function mcp() {
     },
 
     setCredential(request, credential) {
-      const parsed = Credential.deserialize(credential)
+      const parsed = Credential.deserializeReceived(credential)
       return {
         ...request,
         params: {

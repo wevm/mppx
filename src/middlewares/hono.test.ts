@@ -480,3 +480,76 @@ describe('session', () => {
     server.close()
   })
 })
+
+describe('settle: after-handler', () => {
+  function createApp() {
+    const settled: string[] = []
+    const mppx = Mppx.create({
+      methods: [
+        evm_server.charge({
+          currency: evm_server.assets.baseSepolia.USDC,
+          recipient: accounts[0].address,
+          x402: {
+            facilitator: {
+              async verify(paymentPayload: PaymentPayload) {
+                return { isValid: true, payer: payerOf(paymentPayload) }
+              },
+              async settle(paymentPayload: PaymentPayload) {
+                settled.push(paymentPayload.accepted.network)
+                return {
+                  network: paymentPayload.accepted.network,
+                  payer: payerOf(paymentPayload),
+                  success: true,
+                  transaction: `0x${'3'.repeat(64)}`,
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const app = new Hono()
+    app.get('/ok', mppx.charge({ amount: '0.01', settle: 'after-handler' }), (c) =>
+      c.json({ data: 'paid' }),
+    )
+    app.get('/boom', mppx.charge({ amount: '0.01', settle: 'after-handler' }), () => {
+      throw new Error('handler failed')
+    })
+    return { app, settled }
+  }
+
+  async function pay(server: Http.TestServer, path: string) {
+    const challenge = await globalThis.fetch(`${server.url}${path}`)
+    const x402Payment = Mppx_client.create({
+      methods: [evm_client.charge({ account: accounts[0] })],
+      polyfill: false,
+    })
+    const paymentSignature = await x402Payment.createCredential(pureX402Challenge(challenge))
+    return x402Payment.rawFetch(`${server.url}${path}`, {
+      headers: { [paymentSignatureHeader]: paymentSignature },
+    })
+  }
+
+  test('settles after a successful handler', async () => {
+    const { app, settled } = createApp()
+    const server = await createServer(app)
+    const response = await pay(server, '/ok')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ data: 'paid' })
+    expect(response.headers.get(paymentResponseHeader)).toBeTruthy()
+    expect(settled).toHaveLength(1)
+    server.close()
+  })
+
+  test('charges nothing when the handler throws', async () => {
+    const { app, settled } = createApp()
+    const server = await createServer(app)
+    const response = await pay(server, '/boom')
+    expect(response.status).toBe(500)
+    expect(response.headers.get(paymentResponseHeader)).toBeNull()
+    expect(response.headers.get('Payment-Receipt')).toBeNull()
+    expect(settled).toHaveLength(0)
+    server.close()
+  })
+})

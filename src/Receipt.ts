@@ -1,6 +1,8 @@
 import { Base64 } from 'ox'
 
+import { assertMethod } from './Challenge.js'
 import * as Constants from './Constants.js'
+import { warnOnce } from './internal/warnOnce.js'
 import * as z from './zod.js'
 
 const shape = {
@@ -68,6 +70,9 @@ export type Receipt = z.infer<typeof BaseSchema>
 /**
  * Deserializes a Payment-Receipt header value to a receipt.
  *
+ * Requires unpadded base64url and a lowercase ASCII method.
+ * Use `fromResponse` to read responses from legacy servers.
+ *
  * @param encoded - The base64url-encoded header value.
  * @returns The deserialized receipt.
  *
@@ -79,8 +84,10 @@ export type Receipt = z.infer<typeof BaseSchema>
  * ```
  */
 export function deserialize(encoded: string): Receipt {
-  const json = Base64.toString(encoded)
-  return from(JSON.parse(json))
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('Invalid receipt encoding.')
+  const receipt = from(JSON.parse(Base64.toString(encoded)))
+  assertMethod(receipt.method)
+  return receipt
 }
 
 /**
@@ -149,5 +156,11 @@ export function serialize(receipt: Receipt): string {
 export function fromResponse(response: Response): Receipt {
   const header = response.headers.get(Constants.Headers.paymentReceipt)
   if (!header) throw new Error(`Missing ${Constants.Headers.paymentReceipt} header.`)
-  return deserialize(header)
+  const receipt = from(JSON.parse(Base64.toString(header)))
+  if (!/^[A-Za-z0-9_-]+$/.test(header) || !/^[a-z]+$/.test(receipt.method))
+    warnOnce(
+      'legacy-payment-receipt',
+      'Received a nonstandard Payment Receipt. Use unpadded base64url and a lowercase method name.',
+    )
+  return receipt
 }

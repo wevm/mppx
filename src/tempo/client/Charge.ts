@@ -28,6 +28,7 @@ import * as Credential from '../../Credential.js'
 import * as Currency from '../../Currency.js'
 import * as Errors from '../../Errors.js'
 import * as Expires from '../../Expires.js'
+import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as ChallengeMeta from '../../internal/challengeMeta.js'
 import * as Method from '../../Method.js'
 import * as PaymentRequest from '../../PaymentRequest.js'
@@ -155,41 +156,52 @@ export function charge(parameters: charge.Parameters = {}) {
     )
   }
 
+  // Why client policy skips an offer, so an acceptable offer can be chosen and the error for an
+  // unpayable Response can say why. `undefined` when the client can pay the offer. Selection
+  // passes `describe: false`, so a policy error's reason is only built for a diagnostic.
+  const checkChallenge = (
+    { challenge, context }: Parameters<Method.RejectionReasonFn>[0],
+    describe: boolean,
+  ): string | undefined => {
+    try {
+      assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
+      // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
+      // only push can't be paid at all: leave it for another offer. A Zone withdrawal is a push
+      // payment that uses no fee payer, so a sponsored challenge the client pays from its Zone
+      // stays payable.
+      const { amount, methodDetails } = challenge.request as ChargeRequest
+      const modes = methodDetails?.supportedModes as readonly string[] | undefined
+      const challengeChainId = methodDetails?.chainId
+      const explicitMode =
+        (context !== undefined && typeof context === 'object' && context !== null
+          ? chargeContextSchema.safeParse(context).data?.mode
+          : undefined) ?? parameters.mode
+      const paysFromZone =
+        zoneId !== undefined &&
+        (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
+        (explicitMode === undefined || explicitMode === 'push') &&
+        Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
+        !methodDetails?.splits
+      if (
+        ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined ||
+          (methodDetails?.feePayer === true && !paysFromZone)) &&
+        modes &&
+        !modes.includes('pull') &&
+        BigInt(amount) > 0n
+      )
+        return 'a challenge with a memo or fee payer must support pull mode'
+      return undefined
+    } catch (error) {
+      if (!describe) return 'the challenge violates the client policy'
+      const { message, reason } = (error ?? {}) as { message?: string; reason?: string }
+      return reason ?? message ?? 'the challenge violates the client policy'
+    }
+  }
+  const rejectionReason: Method.RejectionReasonFn = (options) => checkChallenge(options, true)
+
   const method = Method.toClient(Methods.charge, {
-    // Skip offers that violate client policy so an acceptable offer can be chosen.
-    canHandleChallenge({ challenge, context }) {
-      try {
-        assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest)
-        // A challenge with a server memo or a fee payer can't be paid by push, so one that takes
-        // only push can't be paid at all: leave it for another offer. A Zone withdrawal is a push
-        // payment that uses no fee payer, so a sponsored challenge the client pays from its Zone
-        // stays payable.
-        const { amount, methodDetails } = challenge.request as ChargeRequest
-        const modes = methodDetails?.supportedModes as readonly string[] | undefined
-        const challengeChainId = methodDetails?.chainId
-        const explicitMode =
-          (context !== undefined && typeof context === 'object' && context !== null
-            ? chargeContextSchema.safeParse(context).data?.mode
-            : undefined) ?? parameters.mode
-        const paysFromZone =
-          zoneId !== undefined &&
-          (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
-          (explicitMode === undefined || explicitMode === 'push') &&
-          Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
-          !methodDetails?.splits
-        if (
-          ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined ||
-            (methodDetails?.feePayer === true && !paysFromZone)) &&
-          modes &&
-          !modes.includes('pull') &&
-          BigInt(amount) > 0n
-        )
-          return false
-        return true
-      } catch {
-        return false
-      }
-    },
+    canHandleChallenge: (options) => checkChallenge(options, false) === undefined,
+    rejectionReason,
     context: chargeContextSchema,
 
     async createCredential(credentialParameters) {
@@ -489,6 +501,7 @@ export function charge(parameters: charge.Parameters = {}) {
             candidateTokens: allowedFeeTokens,
             client,
             minBalance: defaultFeeBudget,
+            minBalanceIsEstimate: true,
             prioritizeCandidates: true,
           })
         }
@@ -811,7 +824,7 @@ function pushedHashFromPayload(payload: unknown): Hex.Hex | undefined {
 }
 
 function pushedHash(credential: string): Hex.Hex | undefined {
-  const { payload } = Credential.deserialize<{ hash?: Hex.Hex; type?: string }>(credential)
+  const { payload } = Credential.deserializeReceived<{ hash?: Hex.Hex; type?: string }>(credential)
   return pushedHashFromPayload(payload)
 }
 
@@ -825,7 +838,7 @@ function pushedHash(credential: string): Hex.Hex | undefined {
  */
 function transactionHash(credential: string): Hex.Hex | undefined {
   const parsed = Methods.charge.schema.credential.payload.safeParse(
-    Credential.deserialize(credential).payload,
+    Credential.deserializeReceived(credential).payload,
   )
   if (!parsed.success) return undefined
   const payload = parsed.data
@@ -858,7 +871,9 @@ function recordSettledZoneFee(settledFees: Map<string, bigint>, key: string, fee
 
 function isUnverifiedZoneCredential(credential: string): boolean {
   try {
-    const payload = Credential.deserialize(credential).payload as { type?: unknown } | undefined
+    const payload = Credential.deserializeReceived(credential).payload as
+      | { type?: unknown }
+      | undefined
     return payload?.type === 'zone'
   } catch {
     return false
@@ -947,7 +962,7 @@ const placeholderHash = `0x${'00'.repeat(32)}` as const
  */
 function assertCredentialFits(credential: Parameters<typeof Credential.serialize>[0]) {
   try {
-    Credential.deserialize(Credential.serialize(credential))
+    Credential.deserializeReceived(Credential.serialize(credential))
   } catch (error) {
     if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
     throw new Error(
@@ -1695,12 +1710,31 @@ type ChargeRequest = z.output<typeof Methods.charge.schema.request>
 /** Parses a serialized Tempo charge credential payload, or returns `undefined` if unrecognized. */
 function parseChargePayload(credential: string) {
   try {
-    const parsed = Credential.deserialize(credential)
+    const parsed = Credential.deserializeReceived(credential)
     const payload = Methods.charge.schema.credential.payload.safeParse(parsed.payload)
     return payload.success ? payload.data : undefined
   } catch {
     return undefined
   }
+}
+
+/** A currency for error messages: its address followed by its symbol when it is a known token. */
+function tokenLabel(currency: Currency.Currency | string): string {
+  if (typeof currency === 'string') {
+    const symbol = knownTokenSymbols[currency.toLowerCase()]
+    const address = AcceptPayment.printable(currency, 66)
+    return symbol ? `${address} (${symbol})` : address
+  }
+  if (Currency.isToken(currency))
+    return currency.symbol ?? Object.values(currency.addresses).join(' or ')
+  const { address, symbol } = currency as { address: string; symbol?: string | undefined }
+  return symbol ? `${address} (${symbol})` : address
+}
+
+const knownTokenSymbols: Record<string, string> = {
+  [defaults.tokens.ousd.toLowerCase()]: 'OUSD',
+  [defaults.tokens.pathUsd.toLowerCase()]: 'pathUSD',
+  [defaults.tokens.usdc.toLowerCase()]: 'USDC.e',
 }
 
 /**
@@ -1744,8 +1778,19 @@ function assertChallengePolicy(
         decimals: parameters.decimals,
       })
     : undefined
-  if (parameters.currencies && !currency)
-    throw new Error(`Tempo charge currency is not allowed: ${request.currency}.`)
+  if (parameters.currencies && !currency) {
+    const currencies = parameters.currencies
+    // Built only when read, since it lists every currency the client allows.
+    throw Object.defineProperty(
+      new Error(`Tempo charge currency is not allowed: ${request.currency}.`),
+      'reason',
+      {
+        enumerable: true,
+        get: () =>
+          `currency ${tokenLabel(request.currency)} is not one of the client's currencies: ${currencies.map(tokenLabel).join(', ')}`,
+      },
+    )
+  }
 
   if (parameters.expectedRecipients) {
     const allowed = new Set(parameters.expectedRecipients.map((a) => a.toLowerCase()))

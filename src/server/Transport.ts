@@ -9,6 +9,7 @@ import type { Distribute, MaybePromise, UnionToIntersection } from '../internal/
 import * as core_Mcp from '../Mcp.js'
 import type * as Method from '../Method.js'
 import * as Receipt from '../Receipt.js'
+import * as Problem from './internal/problem.js'
 
 export { type McpSdk, mcpSdk } from './internal/mcpSdk.js'
 
@@ -174,7 +175,7 @@ export function http(options: http.Options = {}): Http {
       if (!header) return null
       const payment = Credential.extractPaymentScheme(header)
       if (!payment) return null
-      return Credential.deserialize(payment)
+      return Credential.deserializeReceived(payment)
     },
 
     async respondChallenge(options) {
@@ -237,7 +238,7 @@ export function http(options: http.Options = {}): Http {
         }
         if (error) {
           headers['Content-Type'] = 'application/problem+json'
-          return JSON.stringify(error.toProblemDetails(challenge.id))
+          return JSON.stringify(Problem.details(error, challenge))
         }
         return null
       })()

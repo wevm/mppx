@@ -161,3 +161,22 @@ describe('fromResponse', () => {
     )
   })
 })
+
+describe('Receipt wire grammar', () => {
+  const receipt = Receipt.from({
+    method: 'tempo',
+    reference: '0x1234',
+    status: 'success',
+    timestamp: '2025-01-21T12:00:00.000Z',
+  })
+  test('rejects padding', () => {
+    const value = Receipt.serialize(receipt) + '='
+    expect(() => Receipt.deserialize(value)).toThrow()
+    const response = new Response(null, { headers: { 'Payment-Receipt': value } })
+    expect(Receipt.fromResponse(response)).toEqual(receipt)
+  })
+  test.each(['Tempo', 'tempo1', 'tempo:charge'])('rejects method %s', (method) => {
+    const value = Receipt.serialize({ ...receipt, method })
+    expect(() => Receipt.deserialize(value)).toThrow()
+  })
+})

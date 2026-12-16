@@ -5,11 +5,12 @@ import { Mppx as Mppx_client, session as sessionIntent, tempo as tempo_client } 
 import { Mppx, discovery, payment } from 'mppx/nextjs'
 import { tempo as tempo_server } from 'mppx/server'
 import { Addresses } from 'viem/tempo'
-import { beforeAll, describe, expect, test } from 'vp/test'
+import { beforeAll, describe, expect, test, vi } from 'vp/test'
 import * as TestHttp from '~test/Http.js'
 import { accounts, asset, chain, client, fundAccount } from '~test/tempo/viem.js'
 
 import * as Scope from '../server/internal/scope.js'
+import * as Mppx_core from '../server/Mppx.js'
 import { tokens } from '../tempo/internal/defaults.js'
 
 function createServer(handler: (request: Request) => Promise<Response> | Response) {
@@ -73,6 +74,28 @@ describe('payment', () => {
     expect(handlerRan).toBe(false)
 
     server.close()
+  })
+
+  test('frees an after-handler Credential when the handler throws', async () => {
+    const wrap = vi.fn(async (response?: Response) => {
+      if (!response)
+        throw Object.assign(new Error('withReceipt() requires a response argument'), {
+          name: 'MissingReceiptResponseError',
+        })
+      return response
+    })
+    const spy = vi.spyOn(Mppx_core, 'settlesAfterHandler').mockReturnValue(true)
+    const intent = () => async () => ({ status: 200 as const, withReceipt: wrap })
+    const handler = payment(intent as any, {} as any, () => {
+      throw new Error('boom')
+    })
+
+    try {
+      await expect(handler(new Request('https://example.com/'))).rejects.toThrow('boom')
+      expect(wrap.mock.calls.at(-1)![0]!.status).toBe(500)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   test('copies transport-specific success headers', async () => {

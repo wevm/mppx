@@ -324,3 +324,18 @@ export function toPaymentRequirements(request: ExactRequest): PaymentRequirement
   const { extensions: _extensions, resource: _resource, ...paymentRequirements } = request
   return PaymentRequirementsSchema.parse(paymentRequirements)
 }
+
+/**
+ * Picks what a client sees when a facilitator rejects a payment: the facilitator's short reason
+ * code (`invalidReason` or `errorReason`, such as `insufficient_funds`), or `fallback`.
+ *
+ * The facilitator's free-text `invalidMessage` or `errorMessage` is never used: facilitators fill
+ * it with raw upstream errors, such as a contract revert with every signature argument, which
+ * don't belong in a response to the client. A reason code that is long or spans lines is treated
+ * the same way.
+ */
+export function failureReason(reason: string | undefined, fallback: string): string {
+  if (!reason) return fallback
+  if (reason.length > 128 || /[\r\n]/.test(reason)) return fallback
+  return reason
+}

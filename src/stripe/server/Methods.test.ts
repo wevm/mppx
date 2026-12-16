@@ -1,4 +1,4 @@
-import { Challenge, Credential } from 'mppx'
+import { Challenge, Credential, Errors } from 'mppx'
 import { Mppx, stripe } from 'mppx/server'
 import { describe, expect, test, vi } from 'vp/test'
 
@@ -6,6 +6,7 @@ import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
 import type { AnyServer } from '../../Method.js'
 import * as Store from '../../Store.js'
+import * as TempoCharge from '../../tempo/server/Charge.js'
 import * as TempoSession from '../../tempo/session/server/Session.js'
 import * as z from '../../zod.js'
 import type { StripeClient } from '../internal/types.js'
@@ -46,16 +47,162 @@ function findMethod(methods: readonly AnyServer[], name: string, intent: string)
 
 const mockResolver = async () => '0xabc'
 
+describe('stripe base.charge() facilitator', () => {
+  const recipient = '0x0000000000000000000000000000000000000001' as stripe.DepositAddress<'base'>
+  const create = (livemode: boolean) =>
+    createStripe({ client: createMockStripeClient(), networkId: 'test-profile', livemode })
+
+  test('defaults to the testnet facilitator in test mode', () => {
+    expect(create(false).base.charge({ recipient })).toBeDefined()
+    const methods = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+      depositAddresses: { base: recipient },
+    })
+      .defaultMethods({ exclude: ['tempo', 'spt'] })
+      .additional({ base: {} })
+    expect(findMethod(methods, 'evm', 'charge')).toBeDefined()
+  })
+
+  test('requires a facilitator in live mode', () => {
+    expect(() => create(true).base.charge({ recipient })).toThrow(
+      /needs `x402\.facilitator` in live mode/,
+    )
+    expect(
+      create(true).base.charge({
+        recipient,
+        x402: { facilitator: 'https://facilitator.example' },
+      }),
+    ).toBeDefined()
+  })
+
+  test('does not default the facilitator when headers are set', () => {
+    expect(() =>
+      create(false).base.charge({ recipient, x402: { headers: { Authorization: 'key' } } }),
+    ).toThrow(/needs `x402\.facilitator`/)
+  })
+
+  test('a custom settle needs no facilitator', () => {
+    expect(
+      create(true).base.charge({
+        recipient,
+        settle: async () => ({ reference: '0x' }) as never,
+      }),
+    ).toBeDefined()
+  })
+})
+
 describe('stripe.create() defaultMethods', () => {
-  test('requires an explicit atomic replay store', () => {
+  test('rejects a store without atomic updates', () => {
     const parameters = {
       client: createMockStripeClient(),
       networkId: 'test-profile',
       livemode: false,
     }
 
-    expect(() => stripe(parameters as never)).toThrow(/shared atomic `store`/)
     expect(() => stripe({ ...parameters, store: {} } as never)).toThrow(/shared atomic `store`/)
+  })
+
+  describe('without a store', () => {
+    const tempoAddress = '0x0000000000000000000000000000000000000001'
+    const parameters = () => ({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+    })
+
+    test('SPT and Base rails need none, even in production', () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      try {
+        const mp = stripe(parameters())
+        const methods = mp.defaultMethods({ exclude: ['tempo'] })
+        expect(findMethod(methods, 'stripe', 'charge')).toBeDefined()
+        expect(
+          mp.base.charge({
+            recipient: tempoAddress as stripe.DepositAddress<'base'>,
+            x402: { facilitator: 'https://x402.org/facilitator' },
+          }),
+        ).toBeDefined()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    test('a Tempo method throws in production', () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      try {
+        const mp = stripe({ ...parameters(), depositAddresses: { tempo: tempoAddress } })
+        expect(() => mp.defaultMethods()).toThrow(/stripe\.create\(\) has no `store` configured/)
+        expect(() =>
+          mp.tempo.charge({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> }),
+        ).toThrow(/has no `store` configured/)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    test('a Tempo method throws in live mode, even outside production', () => {
+      vi.stubEnv('NODE_ENV', 'test')
+      try {
+        const mp = stripe({
+          ...parameters(),
+          livemode: true,
+          depositAddresses: { tempo: tempoAddress },
+        })
+        expect(() => mp.defaultMethods()).toThrow(/needs a shared atomic `store`.*in live mode/)
+        expect(() =>
+          mp.tempo.charge({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> }),
+        ).toThrow(/in live mode/)
+        expect(mp.defaultMethods({ exclude: ['tempo'] })).toHaveLength(1)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    test('a test-mode Tempo method on another chain throws', () => {
+      vi.stubEnv('NODE_ENV', 'test')
+      try {
+        const mp = stripe(parameters())
+        const recipient = tempoAddress as stripe.DepositAddress<'tempo'>
+        expect(() => mp.tempo.charge({ recipient, chainId: 4217 } as never)).toThrow(
+          /needs a shared atomic `store`.*on chain 4217/,
+        )
+        expect(() => mp.tempo.charge({ recipient, testnet: false } as never)).toThrow(
+          /needs a shared atomic `store`/,
+        )
+        expect(() => mp.tempo.session({ recipient, chainId: 4217 } as never)).toThrow(
+          /on chain 4217/,
+        )
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    test('Tempo methods share one in-memory store outside production', () => {
+      vi.stubEnv('NODE_ENV', 'test')
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const charge = vi.spyOn(TempoCharge, 'charge')
+      const session = vi
+        .spyOn(TempoSession, 'session')
+        .mockImplementation(() => ({ name: 'tempo', intent: 'session' }) as never)
+      try {
+        const mp = stripe({ ...parameters(), depositAddresses: { tempo: tempoAddress } })
+        const methods = mp.defaultMethods()
+        expect(findMethod(methods, 'tempo', 'charge')).toBeDefined()
+        mp.tempo.session({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> } as never)
+        mp.tempo.session({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> } as never)
+        const [first, second] = session.mock.calls.map((call) => call[0]!.store)
+        expect(first).toBeDefined()
+        expect(second).toBe(first)
+        expect(charge.mock.calls[0]![0]!.store).toBe(first)
+      } finally {
+        charge.mockRestore()
+        session.mockRestore()
+        warnSpy.mockRestore()
+        vi.unstubAllEnvs()
+      }
+    })
   })
 
   test('returns tempo and spt methods', async () => {
@@ -1109,4 +1256,120 @@ describe('Stripe session settlement recording', () => {
       session.mockRestore()
     }
   })
+})
+
+describe('stripe.create() minimum amount', () => {
+  // canOffer only runs in compose(), so a route with one method needs its own check.
+  const depositAddress = '0x1111111111111111111111111111111111111111'
+
+  function createBase() {
+    const mp = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+    })
+    return mp.base.charge({
+      recipient: depositAddress as stripe.DepositAddress<'base'>,
+      x402: {
+        facilitator: {
+          verify: async () => ({ isValid: true }),
+          settle: async () => ({}),
+        } as any,
+      },
+    })
+  }
+
+  function createRoute(amount: string) {
+    const mppx = Mppx.create({
+      methods: [createBase()],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    return { byIntent: mppx.charge({ amount }), byMethod: mppx.evm.charge({ amount }) }
+  }
+
+  test('refuses an amount under 1 cent on a route with one method', async () => {
+    const { byIntent, byMethod } = createRoute('0.001')
+    await expect(byIntent(new Request('https://example.com/paid'))).rejects.toThrow(
+      "Stripe can't record a crypto charge under 0.01",
+    )
+    await expect(byMethod(new Request('https://example.com/paid'))).rejects.toThrow(
+      Errors.OfferUnavailableError,
+    )
+  })
+
+  test('still offers 1 cent', async () => {
+    const { byIntent, byMethod } = createRoute('0.01')
+    expect((await byIntent(new Request('https://example.com/paid'))).status).toBe(402)
+    expect((await byMethod(new Request('https://example.com/paid'))).status).toBe(402)
+  })
+
+  test('still offers a zero-amount proof', async () => {
+    const { byMethod } = createRoute('0')
+    expect((await byMethod(new Request('https://example.com/paid'))).status).toBe(402)
+  })
+
+  test('a composed route drops only the sub-cent Stripe offer', async () => {
+    const base = createBase()
+    const rail = createOtherRail()
+    const mppx = Mppx.create({
+      methods: [base, rail],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const handle = mppx.compose([base, { amount: '0.001' }], [rail, { amount: '1' }])
+    const result = await handle(new Request('https://example.com/paid'))
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const challenges = Challenge.fromResponseList(result.challenge)
+    expect(challenges.map((challenge) => challenge.method)).toEqual(['solana'])
+  })
+
+  test('a composed route drops only a Stripe offer whose quote is under 1 cent', async () => {
+    const base = createBase()
+    // A request hook that quotes under 0.01 after canOffer approved the configured amount.
+    const quoted = {
+      ...base,
+      request: (context: any) =>
+        base.request!({ ...context, request: { ...context.request, amount: '0.005' } }),
+    } as typeof base
+    const rail = createOtherRail()
+    const mppx = Mppx.create({
+      methods: [quoted, rail],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const handle = mppx.compose([quoted, { amount: '1' }], [rail, { amount: '1' }])
+    const result = await handle(new Request('https://example.com/paid'))
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const challenges = Challenge.fromResponseList(result.challenge)
+    expect(challenges.map((challenge) => challenge.method)).toEqual(['solana'])
+
+    // With no other offer left, the route fails as a route with one method does.
+    const alone = mppx.compose([quoted, { amount: '1' }])
+    await expect(alone(new Request('https://example.com/paid'))).rejects.toThrow(
+      Errors.OfferUnavailableError,
+    )
+  })
+
+  function createOtherRail() {
+    return Method.toServer(
+      Method.from({
+        name: 'solana',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async verify() {
+          return {
+            method: 'solana',
+            reference: 'ref',
+            status: 'success',
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+  }
 })

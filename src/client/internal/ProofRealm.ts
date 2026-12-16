@@ -53,7 +53,7 @@ export function assertWithoutOrigin(
  * same `BigInt` conversion as the Tempo charge client, so every encoding it signs a proof for
  * (such as `"0x0"` or `" 0 "`) is checked.
  */
-function isProof(challenge: Challenge.Challenge): boolean {
+export function isProof(challenge: Challenge.Challenge): boolean {
   if (challenge.method !== 'tempo' || challenge.intent !== 'charge') return false
   try {
     return BigInt(challenge.request.amount as never) === 0n

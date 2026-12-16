@@ -1,3 +1,4 @@
+import type * as Discovery from '../discovery/Discovery.js'
 import * as Metadata from '../discovery/internal/Metadata.js'
 
 /** A proxied upstream service with route definitions and optional request/response hooks. */
@@ -72,8 +73,18 @@ export type EndpointConfig = EndpointMetadata &
 
 /** Per-endpoint config and discovery metadata shared by paid and free endpoint objects. */
 export type EndpointMetadata = {
+  /** Leaves the route out of `/openapi.json`. The route still serves requests. */
+  hidden?: boolean | undefined
+  /**
+   * Discovery offers emitted in `/openapi.json` instead of the ones derived from the payment
+   * handler, for a handler whose price depends on the request. Omit `amount` for a price computed
+   * per request. Discovery is advisory: the handler's 402 Challenge stays authoritative.
+   */
+  offers?: readonly Discovery.PaymentOffer[] | undefined
   /** Per-endpoint config overrides passed to request hooks via `ctx`. */
   options?: EndpointOptions | undefined
+  /** OpenAPI parameter objects emitted in `/openapi.json`. */
+  parameters?: readonly Record<string, unknown>[] | undefined
   /** OpenAPI request body object emitted in `/openapi.json`. */
   requestBody?: Record<string, unknown> | undefined
   /** Short summary emitted in `/openapi.json`. */
@@ -306,6 +317,8 @@ export function getHandler(endpoint: Endpoint): IntentHandler | undefined {
 /** Derives discovery payment metadata from an explicitly priced endpoint handler. */
 export function paymentOf(endpoint: Endpoint): Record<string, unknown> | null {
   const handler = getHandler(endpoint)
+  if (handler && typeof endpoint === 'object' && endpoint.offers?.length)
+    return { offers: [...endpoint.offers] }
   if (!handler || !('_internal' in handler)) return null
   const metadata = handler._internal as Metadata.Metadata | undefined
   if (!metadata) return null

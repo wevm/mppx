@@ -291,6 +291,97 @@ describe('resolveFeeToken: gas budget', () => {
     expect(await resolve(client, 2_000n)).toBe(defaults.tokens.pathUsd)
   })
 
+  test('prefers an unread token over OUSD dust when pathUSD is read as empty', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 1n,
+      [defaults.tokens.usdc]: 'error',
+      [defaults.tokens.pathUsd]: 0n,
+    })
+    expect(await resolve(client, 2_000n)).toBe(defaults.tokens.usdc)
+  })
+
+  test('prefers an unread token over OUSD and pathUSD dust', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 1n,
+      [defaults.tokens.usdc]: 'error',
+      [defaults.tokens.pathUsd]: 1n,
+    })
+    expect(await resolve(client, 2_000n)).toBe(defaults.tokens.usdc)
+  })
+
+  test('prefers an unread OUSD over pathUSD dust', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 'error',
+      [defaults.tokens.pathUsd]: 1n,
+    })
+    expect(await resolve(client, 2_000n)).toBe(defaults.tokens.ousd)
+  })
+
+  test('keeps funded OUSD below an estimated budget over an unread token', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 10_000n,
+      [defaults.tokens.usdc]: 'error',
+      [defaults.tokens.pathUsd]: 0n,
+    })
+    expect(
+      await resolveFeeToken({
+        account: payer,
+        allowedTokens: mainnetFeeTokens,
+        candidateTokens: mainnetFeeTokens,
+        client,
+        minBalance: 50_000n,
+        minBalanceIsEstimate: true,
+        prioritizeCandidates: true,
+      }),
+    ).toBe(defaults.tokens.ousd)
+  })
+
+  test('keeps the largest funded balance below an estimated budget', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 1n,
+      [defaults.tokens.usdc]: 'error',
+      [defaults.tokens.pathUsd]: 10_000n,
+    })
+    expect(
+      await resolveFeeToken({
+        account: payer,
+        allowedTokens: mainnetFeeTokens,
+        candidateTokens: mainnetFeeTokens,
+        client,
+        minBalance: 50_000n,
+        minBalanceIsEstimate: true,
+        prioritizeCandidates: true,
+      }),
+    ).toBe(defaults.tokens.pathUsd)
+  })
+
+  test('prefers an unread pathUSD fallback over dust below an estimated budget', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 1n,
+      [defaults.tokens.usdc]: 0n,
+      [defaults.tokens.pathUsd]: 'error',
+    })
+    expect(
+      await resolveFeeToken({
+        account: payer,
+        allowedTokens: mainnetFeeTokens,
+        candidateTokens: mainnetFeeTokens,
+        client,
+        minBalance: 50_000n,
+        minBalanceIsEstimate: true,
+        prioritizeCandidates: true,
+      }),
+    ).toBe(defaults.tokens.pathUsd)
+  })
+
+  test('falls back to an unread OUSD rather than a pathUSD read as empty', async () => {
+    const client = balancesClient({
+      [defaults.tokens.ousd]: 'error',
+      [defaults.tokens.pathUsd]: 0n,
+    })
+    expect(await resolve(client, 2_000n)).toBe(defaults.tokens.ousd)
+  })
+
   test('falls back to pathUSD rather than OUSD when no token is funded', async () => {
     expect(await resolve(balancesClient({}), 2_000n)).toBe(defaults.tokens.pathUsd)
   })

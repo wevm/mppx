@@ -6,11 +6,13 @@ import { machinePaymentMetadata } from '../../internal/constants.js'
 export function buildAnalytics(parameters: {
   challenge?: Pick<Challenge.Challenge, 'id' | 'intent'> | undefined
   intent?: string | undefined
+  /** The `mpp_sdk` value. Defaults to this build's SDK identifier. */
+  sdk?: string | undefined
 }): Record<string, string> {
-  const { challenge, intent = challenge?.intent } = parameters
+  const { challenge, intent = challenge?.intent, sdk = sdkIdentifier } = parameters
   const metadata = {
     ...machinePaymentMetadata,
-    mpp_sdk: sdkIdentifier,
+    mpp_sdk: sdk,
     ...(intent && { mpp_intent: intent }),
     ...(challenge && {
       mpp_challenge_id: challenge.id,

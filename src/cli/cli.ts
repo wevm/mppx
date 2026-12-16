@@ -5,12 +5,18 @@ import * as path from 'node:path'
 
 import { Cli, Errors, z } from 'incur'
 import { Base64 } from 'ox'
-import { type Address, createClient, http } from 'viem'
+import { type Address, createClient, http, isAddress } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { tempo as tempoMainnet } from 'viem/tempo/chains'
 
 import * as Challenge from '../Challenge.js'
-import { normalizeHeaders } from '../client/internal/Fetch.js'
+import {
+  bufferErrorBody,
+  hasPaymentCredential,
+  normalizeHeaders,
+  paymentExpiredType,
+  responseProblemType,
+} from '../client/internal/Fetch.js'
 import * as MethodResponse from '../client/internal/MethodResponse.js'
 import * as ProofRealm from '../client/internal/ProofRealm.js'
 import { mpp as mppProtocol } from '../client/internal/protocols/Mpp.js'
@@ -68,6 +74,7 @@ import {
   resolveRpcUrl,
 } from './utils.js'
 import validate from './validate/index.js'
+import inspect from './validate/inspect.js'
 
 declare const __MPPX_CLI_VERSION__: string
 
@@ -315,6 +322,27 @@ async function bufferResponse(
   return { complete, response: buffered }
 }
 
+/** Whether a 402's challenges, MPP or x402, include the one a sent credential answered. */
+async function reoffersChallenge(
+  response: Response,
+  key: string | undefined,
+  protocol: ProtocolOption,
+  options: { ignoreX402ResponseUrl?: boolean | undefined } = {},
+): Promise<boolean> {
+  if (key === undefined) return false
+  const copy = response.clone()
+  try {
+    const challenges = await collectChallenges(copy, protocol, options)
+    return challenges.some((challenge) => answeredChallengeKey(challenge) === key)
+  } catch {
+    return false
+  } finally {
+    // An unread copy holds the response's body open, so cancelling the response would wait on it.
+    // Not awaited: a branch's cancel settles only once the response's branch is done too.
+    void copy.body?.cancel().catch(() => {})
+  }
+}
+
 /**
  * Identifies the challenge a sent credential answers. A native MPP challenge is its ID, which binds every
  * field that can change what is paid, so display text such as `description` can't make an
@@ -376,7 +404,7 @@ function getBroadcastPayment(
   credential: string,
 ): { transactionHash: string | undefined } | undefined {
   try {
-    Credential.deserialize(credential)
+    Credential.deserializeReceived(credential)
   } catch {
     return { transactionHash: undefined }
   }
@@ -473,7 +501,15 @@ async function fetchChallengeRequest(
     const currentUrl = new URL(logicalUrl)
     const headers = normalizeHeaders(requestInit.headers)
     if (nextUrl.origin !== currentUrl.origin)
-      for (const name of ['authorization', 'cookie', 'host', 'proxy-authorization'])
+      for (const name of [
+        'authorization',
+        'cookie',
+        'host',
+        'proxy-authorization',
+        Constants.Headers.paymentAuthorization.toLowerCase(),
+        x402_Types.paymentSignatureHeader.toLowerCase(),
+        x402_Types.legacyPaymentSignatureHeader.toLowerCase(),
+      ])
         for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete headers[key]
 
     const method = (requestInit.method ?? (requestInit.body ? 'POST' : 'GET')).toUpperCase()
@@ -749,6 +785,7 @@ const cli = Cli.create('mppx', {
       }
 
       if (c.options.verbose >= 2) printRequestHeaders(url, init, info)
+      const supplied = new Headers(init.headers)
       const challengeRequest = await fetchChallengeRequest(
         targetFetch,
         url,
@@ -781,9 +818,29 @@ const cli = Cli.create('mppx', {
         return
       }
 
+      // A caller-supplied payment may already have settled before the first 402.
+      // A redirect may have stripped the credential after the first hop received it.
+      if (
+        hasPaymentCredential(supplied) ||
+        hasHeaderValue(supplied, x402_Types.paymentSignatureHeader) ||
+        hasHeaderValue(supplied, x402_Types.legacyPaymentSignatureHeader)
+      ) {
+        void challengeResponse.body?.cancel().catch(() => {})
+        if (c.options.fail)
+          return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+        return c.error({
+          code: 'PAYMENT_REJECTED',
+          message: 'Payment rejected after a supplied credential. Not paying again.',
+          exitCode: 75,
+        })
+      }
+
       // The credential last sent and the challenge it answers: that challenge offered again gets the
       // same credential, as the client's fetch does, so it is not paid twice.
       let lastSent: { credential: string; key: string } | undefined
+      // Set once payment-expired answers a sent credential: for the rest of the request only that
+      // credential may be sent again, for its challenge, since the answer doesn't say whether it settled.
+      let resendOnly: string | undefined
       for (let round = 0; ; round++) {
         const challengeResponseUrl = challengeResponse.url
           ? new URL(challengeResponse.url)
@@ -832,6 +889,17 @@ const cli = Cli.create('mppx', {
           ? challenges.findIndex((offer) => answeredChallengeKey(offer) === lastSent!.key)
           : -1
         if (previousIndex > 0) challenges.unshift(...challenges.splice(previousIndex, 1))
+        // After payment-expired only the answered challenge may be paid, so configured preferences
+        // can't select another offer the server makes with it.
+        if (resendOnly !== undefined) {
+          const answered = challenges.filter((offer) => answeredChallengeKey(offer) === resendOnly)
+          if (!answered.length) {
+            if (c.options.fail)
+              return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+            return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+          }
+          challenges.splice(0, challenges.length, ...answered)
+        }
 
         const selected = selectChallenge(challenges, loaded?.config, methodOpts)
         if (!selected) {
@@ -846,6 +914,31 @@ const cli = Cli.create('mppx', {
         }
 
         const { challenge, plugin, method: configMethod } = selected
+        // A paid HEAD has no problem body to distinguish a replay rejection
+        // from a new offer. Only resend an existing credential, never sign again.
+        if (
+          round > 0 &&
+          challengeRequest.init.method?.toUpperCase() === 'HEAD' &&
+          (lastSent?.key !== answeredChallengeKey(challenge) ||
+            (configMethod && isTempoSessionChallenge(challenge)))
+        ) {
+          if (c.options.fail)
+            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+        }
+        // After payment-expired the round only sends the same credential again: no plugin, session
+        // or method may start a new payment, and an offer that credential can't answer as it is ends
+        // the request.
+        const resending = resendOnly !== undefined
+        if (
+          resending &&
+          (lastSent?.key !== answeredChallengeKey(challenge) ||
+            (configMethod && isTempoSessionChallenge(challenge)))
+        ) {
+          if (c.options.fail)
+            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+        }
         const isX402Challenge = x402_ChallengeBrand.is(challenge)
         const credentialTarget = isX402Challenge
           ? resolveX402CredentialTarget(
@@ -872,7 +965,7 @@ const cli = Cli.create('mppx', {
         let tokenDecimals = (challenge.request.decimals as number | undefined) ?? 6
         let explorerUrl: string | undefined
         let pluginResult: Awaited<ReturnType<Plugin['setup']>> | undefined
-        if (plugin) {
+        if (plugin && !resending) {
           pluginResult = await plugin.setup({
             challenge,
             options: {
@@ -961,7 +1054,7 @@ const cli = Cli.create('mppx', {
               }
             }
           }
-          if (confirmEnabled) {
+          if (confirmEnabled && !resending) {
             info('\n')
             const ok = await confirm(`Proceed with ${challenge.intent}?`, true)
             if (!ok) {
@@ -977,6 +1070,7 @@ const cli = Cli.create('mppx', {
         // Configured methods and plugins own their signing policies and channel storage.
         // Rebuilding a persistent manager would discard those policies.
         if (
+          !resending &&
           isTempoSessionChallenge(challenge) &&
           persistentSessionAccount &&
           !configMethod &&
@@ -1026,7 +1120,7 @@ const cli = Cli.create('mppx', {
           })
 
         const credentialContext =
-          configMethod && isTempoSessionChallenge(challenge)
+          resending || (configMethod && isTempoSessionChallenge(challenge))
             ? undefined
             : await preparePayment(
                 challenge,
@@ -1132,6 +1226,33 @@ const cli = Cli.create('mppx', {
                 credential,
               )
             : undefined
+        // An invalid Challenge can mean a previously settled credential was replayed. An expired one
+        // doesn't say whether the credential settled, so only the same credential may be sent again,
+        // when the server offers its challenge again; paying another could pay twice.
+        let rejected = false
+        if (
+          credentialResponse.status === 402 &&
+          !broadcast &&
+          !ProofRealm.isProof(challenge) &&
+          credentialResponse.headers
+            .get('content-type')
+            ?.toLowerCase()
+            .includes('application/problem+json')
+        ) {
+          credentialResponse = await bufferErrorBody(credentialResponse)
+          const truncated = credentialResponse.headers.has('Mppx-Body-Truncated')
+          const problemType = truncated
+            ? undefined
+            : await responseProblemType(credentialResponse, undefined)
+          rejected =
+            truncated ||
+            problemType === 'https://paymentauth.org/problems/invalid-challenge' ||
+            (problemType === paymentExpiredType &&
+              !(await reoffersChallenge(credentialResponse, lastSent?.key, c.options.protocol, {
+                ignoreX402ResponseUrl,
+              })))
+          if (problemType === paymentExpiredType && lastSent) resendOnly ??= lastSent.key
+        }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered
         // gets the same credential again. For example, a zero-amount proof for a wallet without credit
@@ -1142,6 +1263,7 @@ const cli = Cli.create('mppx', {
         if (
           credentialResponse.status === 402 &&
           !broadcast &&
+          !rejected &&
           !(configMethod && isTempoSessionChallenge(challenge)) &&
           round + 1 < maxPaymentRounds &&
           isSameOrigin(credentialResponse.url, challengeRequest.response.url)
@@ -1510,38 +1632,77 @@ const account = Cli.create('account', {
     },
   })
   .command('fund', {
-    description: 'Fund account with testnet tokens',
+    description: 'Fund an account or address with testnet tokens',
     options: z.object({
       account: z.string().optional().describe('Account name (env: MPPX_ACCOUNT)'),
+      address: z
+        .string()
+        .optional()
+        .describe('Address to fund instead of a keychain account (0x…)'),
       network: z.enum(['testnet']).optional().describe('Tempo network'),
       rpcUrl: z.string().optional().describe('RPC endpoint (env: MPPX_RPC_URL)'),
     }),
-    output: z.object({ account: z.string(), chain: z.string(), transactions: z.array(z.string()) }),
+    output: z.object({
+      account: z.string().optional(),
+      address: z.string(),
+      chain: z.string(),
+      transactions: z.array(z.string()),
+    }),
     alias: { account: 'a', rpcUrl: 'r' },
+    examples: [
+      { description: 'Fund the default account' },
+      {
+        options: { address: '0x742d35Cc6634c0532925a3b844bC9e7595F8fE00' },
+        description: 'Fund any address',
+      },
+    ],
     async run(c) {
       const structured = shouldReturnStructured(c)
-      const accountName = resolveAccountName(c.options.account)
-      const keychain = createKeychain(accountName)
-      const key = await keychain.get()
-      if (!key) {
+      let accountName: string | undefined
+      let address: Address
+      if (c.options.address !== undefined) {
         if (c.options.account)
           return c.error({
-            code: 'ACCOUNT_NOT_FOUND',
-            message: `Account "${accountName}" not found.`,
-            exitCode: 69,
+            code: 'INVALID_ARGUMENTS',
+            message: 'Pass either --account or --address, not both.',
+            exitCode: 2,
           })
-        else
-          return c.error({ code: 'ACCOUNT_NOT_FOUND', message: 'No account found.', exitCode: 69 })
+        if (!isAddress(c.options.address, { strict: false }))
+          return c.error({
+            code: 'INVALID_ADDRESS',
+            message: `Invalid address "${c.options.address}".`,
+            exitCode: 2,
+          })
+        address = c.options.address
+      } else {
+        accountName = resolveAccountName(c.options.account)
+        const keychain = createKeychain(accountName)
+        const key = await keychain.get()
+        if (!key) {
+          if (c.options.account)
+            return c.error({
+              code: 'ACCOUNT_NOT_FOUND',
+              message: `Account "${accountName}" not found.`,
+              exitCode: 69,
+            })
+          else
+            return c.error({
+              code: 'ACCOUNT_NOT_FOUND',
+              message: 'No account found.',
+              exitCode: 69,
+            })
+        }
+        address = privateKeyToAccount(key as `0x${string}`).address
       }
-      const acct = privateKeyToAccount(key as `0x${string}`)
       const fundingNetwork = resolveFundingNetwork(c.options)
       const rpcUrl = resolveRpcUrl(c.options.rpcUrl, { network: fundingNetwork })
       const chain = await resolveChain({ network: fundingNetwork, rpcUrl })
       const client = createClient({ chain, transport: http(rpcUrl) })
-      if (!structured) console.log(`Funding "${accountName}" on ${chainName(chain)}`)
+      if (!structured)
+        console.log(`Funding ${accountName ? `"${accountName}"` : address} on ${chainName(chain)}`)
       try {
         const { Actions } = await import('viem/tempo')
-        const hashes = await Actions.faucet.fund(client, { account: acct })
+        const hashes = await Actions.faucet.fund(client, { account: address })
         const explorerUrl = chain.blockExplorers?.default?.url
         if (!structured) {
           for (const hash of hashes) {
@@ -1553,7 +1714,12 @@ const account = Cli.create('account', {
         await Promise.all(hashes.map((hash) => waitForTransactionReceipt(client, { hash })))
         return outputResult(
           c,
-          { account: accountName, chain: chainName(chain), transactions: [...hashes] },
+          {
+            ...(accountName !== undefined ? { account: accountName } : {}),
+            address,
+            chain: chainName(chain),
+            transactions: [...hashes],
+          },
           () => {
             console.log('Funded successfully')
           },
@@ -2409,6 +2575,7 @@ const stripe = Cli.create('stripe', {
 cli.command(account)
 cli.command(discover)
 cli.command(init)
+cli.command(inspect)
 cli.command(services)
 cli.command(sessions)
 cli.command(sign)
@@ -2420,3 +2587,8 @@ const serve = cli.serve.bind(cli)
 cli.serve = (argv = process.argv.slice(2), options) => serve(StripeCli.normalizeArgv(argv), options)
 
 export default cli
+
+/** Whether `headers` carries a nonempty value for `name`: an empty header sends no payment. */
+function hasHeaderValue(headers: Headers, name: string): boolean {
+  return (headers.get(name)?.trim() ?? '') !== ''
+}

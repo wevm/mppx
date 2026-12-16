@@ -45,6 +45,7 @@ export function withoutPayment(init: RequestInit = {}): RequestInit {
 }
 
 const defaultMaxPaymentRetries = 3
+const maxInspectionBytes = 1024 * 1024
 const maxErrorBodyBytes = 64 * 1024
 const errorBodyTimeoutMs = 2_000
 /** Response header set when a paid-retry error body was cut off by {@link bufferErrorBody}. */
@@ -130,7 +131,7 @@ const eventObserverChecks = new WeakMap<object, (name: keyof ClientEventMap) => 
  * only: one larger than 64 KiB, or still arriving after 2 seconds, is cancelled and
  * replaced with what arrived, marked with an `Mppx-Body-Truncated: true` header.
  */
-async function bufferErrorBody(response: Response): Promise<Response> {
+export async function bufferErrorBody(response: Response): Promise<Response> {
   if (!response.body) return response
   // Reading a clone pulls the shared source, buffering it in the original response.
   const reader = response.clone().body!.getReader()
@@ -224,7 +225,14 @@ export type ClientEventResult<
   methods extends readonly Method.AnyClient[],
   name extends ClientEventName<methods> = ClientEventName<methods>,
   _response = Response,
-> = name extends 'challenge.received' ? string | undefined : void
+> =
+  /**
+   * A `challenge.received` handler may return a Credential to send instead of paying with the
+   * method's default. Deprecated: returning a Credential from an event handler will be removed in a
+   * later release, and events become observe-only. Return the Credential from `onChallenge`
+   * instead.
+   */
+  name extends 'challenge.received' ? string | undefined | void : void
 
 export type ClientEventHandler<
   methods extends readonly Method.AnyClient[] = readonly Method.AnyClient[],
@@ -387,8 +395,54 @@ export function from<const methods extends readonly Method.AnyClient[]>(
   ): Promise<Response> => {
     // Sending FormData picks a new multipart boundary each time, so encode it once and send the
     // same bytes on the paid retry.
-    if (typeof FormData !== 'undefined' && init?.body instanceof FormData)
+    let encodedMultipart = false
+    if (typeof FormData !== 'undefined' && init?.body instanceof FormData) {
       init = await encodeFormData(input, init)
+      // A generated boundary cannot start a JSON-RPC object. Check the actual
+      // bytes, not a caller-supplied Content-Type or FormData prototype.
+      if (isArrayBuffer(init.body) && init.body.byteLength >= 2) {
+        const prefix = new Uint8Array(init.body, 0, 2)
+        encodedMultipart = prefix[0] === 45 && prefix[1] === 45
+      }
+    }
+    // Keep the bytes the caller supplied, even if it reuses a buffer while fetch is in flight.
+    const body = init?.body
+    if (
+      init &&
+      (ArrayBuffer.isView(body) || isArrayBuffer(body)) &&
+      body.byteLength <= maxInspectionBytes
+    ) {
+      // Fetch reads inherited and non-enumerable dictionary members too. Keep them on the
+      // initial send and materialize them for the paid retry, which spreads the options.
+      const snapshot = { ...init }
+      for (const key of [
+        'cache',
+        'credentials',
+        'duplex',
+        'headers',
+        'integrity',
+        'keepalive',
+        'method',
+        'mode',
+        'priority',
+        'redirect',
+        'referrer',
+        'referrerPolicy',
+        'signal',
+        'window',
+      ])
+        if (key in init && !Object.prototype.hasOwnProperty.call(snapshot, key))
+          Object.defineProperty(snapshot, key, {
+            enumerable: true,
+            value: Reflect.get(init, key),
+            writable: true,
+          })
+      snapshot.body = isArrayBuffer(body)
+        ? new Uint8Array(body).slice().buffer
+        : new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice()
+      init = snapshot
+    }
+    const singleUse = isSingleUseBody(body)
     const callerHeaders = getCallerHeaders(input, init?.headers)
     const hasExplicitAcceptPayment = callerHeaders.has(Constants.Headers.acceptPayment)
     const paymentPreferences = resolvePaymentPreferences(callerHeaders, resolvedAcceptPayment)
@@ -418,6 +472,18 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       const body = await capturedBody
       // A canceled request is never sent, even when its body was cut short to stop reading it.
       signal?.throwIfAborted()
+      if (
+        // `Mcp-Method` marks the request as MCP whatever its Content-Type says.
+        (initialHeaders.has('mcp-method') ||
+          (isMcpRequest(initialHeaders) && mayBeJsonBody(initialHeaders))) &&
+        input instanceof Request &&
+        init?.body == null &&
+        input.body &&
+        body === undefined
+      )
+        throw new TypeError(
+          'Cannot check this MCP request against fetch spending options. Use a readable UTF-8 body of at most 1 MiB.',
+        )
       if (adapterOwnsPayment(withCapturedBody(initialRequest.init, body)))
         throw new TypeError(
           'This fetch has spending options (maxPayment, authorize or funders), but McpClient.wrap pays MCP tool calls itself. Set them on McpClient.wrap and give its transport a fetch without them.',
@@ -451,10 +517,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // The first request as sent, with a body this fetch doesn't send as text (such as a Blob)
     // read as text, to find a credential the caller attached to it.
     // A body that isn't exact UTF-8 is read as a server decoding it leniently would.
-    const capturedRaw = await capturedBytes
+    // A JSON-RPC request can carry a credential without advertising MCP in its headers.
+    // Inspect the retained Request only on a 402; don't change the transport's body or headers.
+    const capturedRaw = await (capturedBytes ?? captureRequestBody(input, init, undefined, signal))
+    const initText = await readInitBody(init)
     const inspectedBody =
-      (await readInitBody(init, initialHeaders)) ??
-      (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
+      initText ?? (capturedRaw === undefined ? undefined : lenientText(capturedRaw))
     const initialBody = (inspectedBody === undefined
       ? transportRequest
       : withCapturedBody(transportRequest, inspectedBody)) as unknown as RequestInit | undefined
@@ -471,6 +539,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =
+      (!encodedMultipart && body != null && typeof body !== 'string' && initText === undefined) ||
+      (input instanceof Request &&
+        input.body !== null &&
+        init?.body == null &&
+        capturedRaw === undefined) ||
       hasUnreadableCredential(initialHeaders, initialBody) ||
       (isMcpRequest(initialHeaders) &&
         typeof initialBody?.body !== 'string' &&
@@ -481,6 +554,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     let preparedCredential: PreparedCredential | undefined
     // Set when the paid request throws after the credential was sent.
     let outcomeUnknown: PaymentOutcomeUnknownError | undefined
+    // The Credential this client sent last, and the Challenge it pays (`key`, unset when it pays
+    // another offer than the one selected).
+    let sentCredential:
+      | {
+          credential: string
+          key?: string | undefined
+          method: methods[number]
+          // The attempt that produced the Credential, settled when it is sent again.
+          prepared?: PreparedCredential | undefined
+        }
+      | undefined
+    // Set once payment-expired answers a sent Credential: from then on only it may be sent again.
+    let resendOnly = false
     // Set when a 402 answers a push payment the client or caller already broadcast.
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
       methods,
@@ -488,19 +574,72 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       initialBody,
     )
 
+    /**
+     * A Receipt can acknowledge a session update, but for a charge it contradicts
+     * the 402. Keep the original payment for reconciliation even when the Receipt
+     * cannot be decoded.
+     */
+    async function finishCharge(
+      paid: Challenge.Challenge,
+      credential: string,
+      selected?: methods[number],
+    ) {
+      if (!hasEventObservers(events, 'payment.failed')) return response
+      const method =
+        selected?.name === paid.method && selected.intent === paid.intent
+          ? selected
+          : methods.find((m) => m.name === paid.method && m.intent === paid.intent)
+      const error = new PaymentOutcomeUnknownError({
+        challenge: paid,
+        credential,
+        transactionHash: method && MethodResponse.getTransactionHash(method, credential),
+      })
+      await events.emit(
+        'payment.failed',
+        createPaymentFailedPayload({
+          challenge: paid,
+          method,
+          error,
+          // Observers need the receipt headers, not a second copy of the body.
+          response: new Response(null, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          }),
+        }),
+      )
+      return response
+    }
+
+    if (initialCredentialSent && !pushedPayment && receiptOn402(response)) {
+      const charge = initialCharge(initialHeaders, initialBody)
+      if (charge) return finishCharge(charge.challenge, charge.credential)
+    }
+
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
         challenges = await transport.getChallenges(response, transportRequest as never)
+        const answersCredential = retry > 0 || initialCredentialSent
+        // Read once: the checks below share it, and the body has no size limit.
+        const problemType =
+          answersCredential || sentCredential !== undefined
+            ? await responseProblemType(response, transportRequest as RequestInit | undefined)
+            : undefined
         // invalid-challenge answering a sent credential can mean it was already settled
         // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
         // holds for a credential the caller attached to the first request too.
-        if (
-          (retry > 0 || initialCredentialSent) &&
-          (await isInvalidChallengeResponse(response, transportRequest as RequestInit | undefined))
-        ) {
+        if (answersCredential && problemType === invalidChallengeType) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }
+        // payment-expired answering a Credential this client sent doesn't say whether it settled:
+        // a paid request sent again after its Challenge expired gets the same answer. Only that
+        // Credential may be sent again, for the same Challenge; paying another could pay twice.
+        // That holds for the rest of the request: a later answer without the problem doesn't say
+        // the Credential failed either.
+        const expired =
+          sentCredential !== undefined && (resendOnly || problemType === paymentExpiredType)
+        if (expired) resendOnly = true
 
         const candidates = AcceptPayment.selectChallengeCandidates(
           challenges,
@@ -525,7 +664,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           if (retry > 0) return response
           throw new Error(
             Challenge.withSkippedChallenges(
-              `No method found for challenges: ${challenges.map((c) => `${c.method}.${c.intent}`).join(', ')}. Available: ${methods.map((m) => `${m.name}.${m.intent}`).join(', ')}`,
+              AcceptPayment.noMethodFoundMessage(challenges, methods, context),
               skippedChallengeCount(response),
             ),
           )
@@ -538,6 +677,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
           outcomeUnknown = pushedPayment
           throw pushedPayment
+        }
+        const resend =
+          expired &&
+          sentCredential &&
+          sentCredential.method === selected.method &&
+          sentCredential.key === retryKey(selected.challenge)
+            ? sentCredential.credential
+            : undefined
+        if (expired && resend === undefined) {
+          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          return response
         }
         // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
         // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
@@ -555,12 +705,15 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
         // A single-use body (a stream) went with the first request and can't be sent again: a
         // payment for this Challenge would reach no request, so its 402 is final.
-        if (isSingleUseBody(fetchInit.body)) return response
+        if (singleUse || isSingleUseBody(fetchInit.body)) return response
 
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
         mi = selected.method
-        if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
+        // A Credential sent again goes as it is: whether its Challenge has since expired is the
+        // server's to answer, since it may already have settled.
+        if (challenge.expires && resend === undefined)
+          Expires.assert(challenge.expires, challenge.id)
         await identity?.challenge(
           response,
           { challenge: selectedChallenge },
@@ -588,8 +741,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         )
         const previousCredential = preparedCredential
         const key = retryKey(selectedChallenge)
+        // A Credential sent again keeps the attempt that produced it, even one created with an
+        // override context, so its outcome still settles that attempt.
         const sameAttempt =
-          previousCredential?.method === selected.method && previousCredential?.key === key
+          (previousCredential?.method === selected.method && previousCredential?.key === key) ||
+          (resend !== undefined &&
+            previousCredential !== undefined &&
+            previousCredential === sentCredential?.prepared)
         let canReusePrevious = false
         if (previousCredential) {
           const settled = await settleAttempt(previousCredential, {
@@ -611,7 +769,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           selected.method,
           methods,
         )
-        let checkedCredential: Promise<string> | undefined
+        // A Credential sent again is not checked against spending options a second time.
+        let checkedCredential: Promise<string> | undefined =
+          resend === undefined ? undefined : Promise.resolve(resend)
         const createCredential = memoizeCreateCredential(
           async (overrideContext?: AnyContextFor<methods>) => {
             if (overrideContext === undefined && canReusePrevious && previousCredential) {
@@ -701,18 +861,21 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // Whether the credential is the one mppx created for the selected offer.
         let ownCredential = false
         try {
-          const eventCredential = await events.emit(
-            'challenge.received',
-            createChallengeReceivedPayload({
-              challenge: selectedChallenge,
-              challenges,
-              createCredential,
-              init,
-              input,
-              method: selected.method,
-              response,
-            }),
-          )
+          // A Credential sent again goes as it is, without asking handlers or `onChallenge`.
+          const eventCredential =
+            resend ??
+            (await events.emit(
+              'challenge.received',
+              createChallengeReceivedPayload({
+                challenge: selectedChallenge,
+                challenges,
+                createCredential,
+                init,
+                input,
+                method: selected.method,
+                response,
+              }),
+            ))
           const onChallengeCredential =
             eventCredential ??
             (onChallenge
@@ -792,6 +955,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           outcomeUnknown = unknownOutcome(cause)
           throw cause
         }
+        sentCredential = {
+          credential,
+          key: paidChallenge.id === selectedChallenge.id ? key : undefined,
+          method: selected.method,
+          prepared: preparedCredential,
+        }
         const paymentRequired = await transport.isPaymentRequired(
           response,
           transportRequest as never,
@@ -807,6 +976,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             transactionHash: broadcast.transactionHash,
           })
+        if (
+          !broadcast &&
+          paidChallenge.intent === Constants.Intents.charge &&
+          receiptOn402(response)
+        ) {
+          await settleAttempt(prepared, { response, status: 'pending' })
+          return finishCharge(paidChallenge, credential, selected.method)
+        }
         if (!paymentRequired) {
           await settleAttempt(prepared, {
             response,
@@ -957,7 +1134,11 @@ export declare namespace from {
     fetch?: typeof globalThis.fetch
     /** Identity provers applied to every in-scope HTTP attempt. */
     identity?: IdentityClient.Client | undefined
-    /** Advanced shared event dispatcher. `challenge.received` handlers run before `onChallenge`; the first non-empty credential returned by a handler skips `onChallenge`. */
+    /**
+     * Advanced shared event dispatcher. `challenge.received` handlers run before `onChallenge`; the
+     * first non-empty credential returned by a handler skips `onChallenge`. Returning a credential
+     * from a handler is deprecated and will be removed in a later release: use `onChallenge`.
+     */
     eventDispatcher?: ClientEventDispatcher<methods, any> | undefined
     /** Maximum number of payment challenge retries after the initial response. @default 3 */
     maxPaymentRetries?: number | undefined
@@ -967,6 +1148,9 @@ export declare namespace from {
      * Called when a 402 challenge is received and no event handler supplies a credential, before
      * paying. Return a credential to send it, `undefined` to pay with the method's default
      * credential, or `false` to decline: nothing is paid and the 402 response is returned.
+     *
+     * This is the one place to decide whether and how to pay. Use events (`mppx.on(...)`) only to
+     * observe payments.
      */
     onChallenge?:
       | ((
@@ -1091,7 +1275,8 @@ export function normalizeHeaders(headers: unknown): Record<string, string> {
  * Creates a typed client payment event dispatcher.
  *
  * `challenge.received` handlers run before `onChallenge`; the first non-empty
- * credential returned by a handler wins. Observation handlers are isolated, so
+ * credential returned by a handler wins. Returning a credential from a handler is
+ * deprecated and will be removed in a later release: use `onChallenge`. Observation handlers are isolated, so
  * thrown listener errors do not stop sibling listeners or payment flow.
  */
 export function createEventDispatcher<
@@ -1170,7 +1355,8 @@ async function emitChallengeReceived<methods extends readonly Method.AnyClient[]
   payload: ChallengeReceivedPayload<methods, response>,
 ): Promise<string | undefined> {
   try {
-    return await handler(payload)
+    const credential = await handler(payload)
+    return typeof credential === 'string' ? credential : undefined
   } catch {
     return undefined
   }
@@ -1419,23 +1605,65 @@ function prepareInitialRequest<methods extends readonly Method.AnyClient[]>(
 function captureRequestBody<methods extends readonly Method.AnyClient[]>(
   input: RequestInfo | URL,
   init: from.RequestInit<methods> | undefined,
-  headers: Headers,
+  headers: Headers | undefined,
   signal?: AbortSignal | undefined,
 ): Promise<ArrayBuffer | undefined> | undefined {
   // `body: null` in `init` keeps the Request's body, as `fetch` does.
   if (!(input instanceof Request) || init?.body != null || !input.body || input.bodyUsed)
     return undefined
-  if (!isMcpRequest(headers)) return undefined
+  if (headers && !isMcpRequest(headers)) return undefined
   try {
-    const copy = input.clone()
-    // A stream its producer leaves open never ends: with `signal`, an abort cancels the read.
-    const body =
-      signal && copy.body
-        ? new Response(copy.body.pipeThrough(new TransformStream(), { signal }))
-        : copy
-    return body.arrayBuffer().catch(() => undefined)
+    return readBoundedBody(input.clone(), signal, !headers).catch(() => undefined)
   } catch {
     return undefined
+  }
+}
+
+/** Stop inspecting an upload once it exceeds the automatic payment budget. */
+async function readBoundedBody(
+  input: Request,
+  signal: AbortSignal | undefined,
+  deferred: boolean,
+): Promise<ArrayBuffer | undefined> {
+  const reader = input.body?.getReader()
+  if (!reader) return undefined
+  // Coalesce tiny stream chunks as they arrive instead of retaining a Blob
+  // part (and its backing allocation) for every byte.
+  let bytes = new Uint8Array(0)
+  let size = 0
+  let cancelled = false
+  const cancel = () => {
+    cancelled = true
+    void reader.cancel().catch(() => {})
+  }
+  // A server can answer before reading the upload. Bound inspection without
+  // requiring AbortSignal.any, and never treat a cancelled read as a complete body.
+  // Immediately resolved reads (including empty chunks) can starve the timer.
+  const deadline = deferred ? performance.now() + errorBodyTimeoutMs : undefined
+  const timeout = deferred ? setTimeout(cancel, errorBodyTimeoutMs) : undefined
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    if (signal?.aborted) return undefined
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (cancelled || (deadline !== undefined && performance.now() >= deadline)) return undefined
+      if (done) return bytes.slice(0, size).buffer
+      const next = size + value.byteLength
+      if (next > maxInspectionBytes) return undefined
+      if (next > bytes.length) {
+        const grown = new Uint8Array(
+          Math.min(maxInspectionBytes, Math.max(next, bytes.length * 2, 4096)),
+        )
+        grown.set(bytes)
+        bytes = grown
+      }
+      bytes.set(value, size)
+      size = next
+    }
+  } finally {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', cancel)
+    void reader.cancel().catch(() => {})
   }
 }
 
@@ -1446,27 +1674,56 @@ function isMcpRequest(headers: Headers): boolean {
   return accept.includes('application/json') && accept.includes('text/event-stream')
 }
 
+/**
+ * Whether the request body may be JSON, so it could carry an MCP tool call: no Content-Type, a
+ * JSON one or a text one (a string body defaults to `text/plain`). A request that only accepts
+ * MCP responses but declares another body type (such as `application/octet-stream`) is an
+ * ordinary upload.
+ */
+function mayBeJsonBody(headers: Headers): boolean {
+  const type = headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+  return (
+    type === '' || type === 'application/json' || type.endsWith('+json') || type.startsWith('text/')
+  )
+}
+
 /** Whether the request sends a body, from `init` or else the input Request. */
 function hasRequestBody(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
   if (init?.body != null) return true
   return input instanceof Request && input.body !== null
 }
 
+// The intrinsic getter checks the internal slot across realms without trusting toStringTag.
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  if (value === null || typeof value !== 'object') return false
+  try {
+    return (
+      typeof Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get?.call(
+        value,
+      ) === 'number'
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * Reads an MCP request's `init` body that isn't a string (a Blob, buffer or URLSearchParams) as
  * text, without changing what is sent. Returns `undefined` for any other body.
  */
-async function readInitBody(
-  init: RequestInit | undefined,
-  headers: Headers,
-): Promise<string | undefined> {
+async function readInitBody(init: RequestInit | undefined): Promise<string | undefined> {
   const body = init?.body
-  if (body == null || typeof body === 'string' || !isMcpRequest(headers)) return undefined
+  if (body == null || typeof body === 'string') return undefined
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
     return body.toString()
-  const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
-  if (!isBlob && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)) return undefined
   try {
+    // The native size getter checks the Blob brand even across realms or
+    // when an application installs a subclass after creating the upload.
+    const size =
+      isArrayBuffer(body) || ArrayBuffer.isView(body)
+        ? body.byteLength
+        : Reflect.get(Blob.prototype, 'size', body)
+    if (typeof size !== 'number' || size > maxInspectionBytes) return undefined
     return lenientText(await new Response(body as BodyInit).arrayBuffer())
   } catch {
     return undefined
@@ -1582,7 +1839,7 @@ function credentialChallenge(
   selected: Challenge.Challenge,
 ): Challenge.Challenge {
   try {
-    const { challenge } = Credential.deserialize(credential)
+    const { challenge } = Credential.deserializeReceived(credential)
     if (challenge.id === selected.id) return selected
     return { ...challenge, ...(selected.header !== undefined && { header: selected.header }) }
   } catch {
@@ -1805,23 +2062,65 @@ function requestMethod(input: RequestInfo | URL, init: RequestInit | undefined):
  * Whether a payment-required response carries an `invalid-challenge` problem, as an HTTP
  * problem document or in an MCP payment-required error, read without consuming it.
  */
-async function isInvalidChallengeResponse(
+export async function isInvalidChallengeResponse(
   response: unknown,
   request: RequestInit | undefined,
 ): Promise<boolean> {
-  if (!(response instanceof globalThis.Response)) return false
-  if (await Mcp_protocol.isInvalidChallenge(response, request)) return true
-  if (!response.headers.get('Content-Type')?.includes('application/problem+json')) return false
+  return (await responseProblemType(response, request)) === invalidChallengeType
+}
+
+/** Problem type of a Credential whose Challenge the server doesn't accept. */
+const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge'
+
+/**
+ * Problem type of a Credential whose Challenge expired before it was paid.
+ *
+ * @internal
+ */
+export const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+
+/**
+ * The problem type a payment-required response carries, as an HTTP problem document or in an MCP
+ * payment-required error, read without consuming it.
+ *
+ * @internal
+ */
+export async function responseProblemType(
+  response: unknown,
+  request: RequestInit | undefined,
+): Promise<string | undefined> {
+  if (!(response instanceof globalThis.Response)) return undefined
+  const mcpType = await Mcp_protocol.problemType(response, request)
+  if (mcpType !== undefined) return mcpType
+  if (!response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json'))
+    return undefined
   try {
     const problem = (await response.clone().json()) as { type?: unknown }
-    return problem.type === 'https://paymentauth.org/problems/invalid-challenge'
+    return typeof problem.type === 'string' ? problem.type : undefined
   } catch {
-    return false
+    return undefined
   }
 }
 
+function receiptOn402(response: Response) {
+  return response.status === 402 && response.headers.has(Constants.Headers.paymentReceipt)
+}
+
+/** Finds a charge sent by the caller, not a new offer in the response. */
+function initialCharge(headers: Headers, request: RequestInit | undefined) {
+  for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization]) {
+    const value = headers.get(field)
+    if (!value) continue
+    for (const candidate of Credential.paymentSchemes(value)) {
+      const charge = MethodResponse.attachedCharge(candidate)
+      if (charge) return charge
+    }
+  }
+  return MethodResponse.attachedCharge(Mcp_protocol.getCredential(request))
+}
+
 /** Whether request headers carry a Payment credential (`Authorization: Payment` or `Payment-Authorization`). */
-function hasPaymentCredential(headers: Headers): boolean {
+export function hasPaymentCredential(headers: Headers): boolean {
   if (headers.get(Constants.Headers.paymentAuthorization)) return true
   // Parse quoted strings so another scheme's quoted parameter that mentions `Payment` doesn't count.
   return Credential.paymentSchemes(headers.get(Constants.Headers.authorization) ?? '').length > 0

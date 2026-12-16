@@ -1,13 +1,33 @@
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import * as net from 'node:net'
 
-import { Mppx, NodeListener, Request } from 'mppx/server'
+import { Mppx, NodeListener, Request, Store, tempo } from 'mppx/server'
 import { afterEach, describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 
 let server: Awaited<ReturnType<typeof Http.createServer>> | undefined
 
 afterEach(() => server?.close())
+
+/** Sends a raw HTTP/1.1 GET and returns the response status line exactly as written. */
+async function readStatusLine(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+    })
+    let data = ''
+    socket.setEncoding('latin1')
+    socket.on('data', (chunk: string) => {
+      data += chunk
+      const end = data.indexOf('\r\n')
+      if (end === -1) return
+      socket.destroy()
+      resolve(data.slice(0, end))
+    })
+    socket.on('error', reject)
+  })
+}
 
 function createMockRequest(options: {
   method?: string
@@ -219,6 +239,25 @@ describe('sendResponse', () => {
     expect(response.headers.get('X-Custom')).toBe('hello')
   })
 
+  test('writes the standard reason phrase when statusText is empty', async () => {
+    server = await Http.createServer(async (_, res) => {
+      await NodeListener.sendResponse(res, new Response(null, { status: 402 }))
+    })
+
+    expect(await readStatusLine(server.port)).toBe('HTTP/1.1 402 Payment Required')
+  })
+
+  test('keeps a custom statusText', async () => {
+    server = await Http.createServer(async (_, res) => {
+      await NodeListener.sendResponse(
+        res,
+        new Response(null, { status: 402, statusText: 'Pay Up' }),
+      )
+    })
+
+    expect(await readStatusLine(server.port)).toBe('HTTP/1.1 402 Pay Up')
+  })
+
   test('streams text body', async () => {
     server = await Http.createServer(async (_, res) => {
       const response = new Response('hello world', {
@@ -310,6 +349,32 @@ describe('sendResponse', () => {
 })
 
 describe('toNodeListener', () => {
+  test('writes a 402 Challenge with the Payment Required reason phrase', async () => {
+    const payment = Mppx.create({
+      methods: [
+        tempo.charge({
+          chainId: 42431,
+          currency: '0x20c0000000000000000000000000000000000001',
+          recipient: '0x0000000000000000000000000000000000000002',
+          store: Store.memory(),
+        }),
+      ],
+      realm: 'api.example.com',
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    server = await Http.createServer(async (req, res) => {
+      const result = await Mppx.toNodeListener(payment.charge({ amount: '0.01' }))(req, res)
+      if (result.status === 402) return
+      res.end('OK')
+    })
+
+    expect(await readStatusLine(server.port)).toBe('HTTP/1.1 402 Payment Required')
+    const response = await fetch(server.url)
+    expect(response.status).toBe(402)
+    expect(response.statusText).toBe('Payment Required')
+    expect(response.headers.get('WWW-Authenticate')).toMatch(/^Payment /)
+  })
+
   test('converts fetch handler to node listener', async () => {
     const handler = Request.toNodeListener(async (request) => {
       const url = new URL(request.url)

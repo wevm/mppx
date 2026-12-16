@@ -78,7 +78,7 @@ describe('decode', () => {
   test('behavior: percent-decodes each path segment', () => {
     expect(Route.decode('/articles/%73earch')).toBe('/articles/search')
     expect(Route.decode('/articles/a%20b')).toBe('/articles/a b')
-    expect(Route.decode('/articles/%2573')).toBe('/articles/%73')
+    expect(Route.decode('/articles/%2573')).toBeNull()
     expect(Route.decode('/v1/models')).toBe('/v1/models')
   })
 
@@ -124,6 +124,18 @@ describe('decodePattern', () => {
 })
 
 describe('match', () => {
+  test('normalizes an escaped trailing slash without disrupting later routes', () => {
+    const routes = { 'GET /status\\/': 'status', 'GET /next': 'next', 'GET /': 'root' }
+    for (const [path, value] of [
+      ['/status', 'status'],
+      ['/next', 'next'],
+      ['/', 'root'],
+    ] as const) {
+      expect(Route.match(routes, 'GET', path)?.value).toBe(value)
+      expect(Route.matchPath(routes, path)?.value).toBe(value)
+    }
+  })
+
   test('behavior: matches a decoded path against a key written with escapes', () => {
     const routes = { 'GET /items/%40private': 'private', 'GET /items/%3Aid': 'literal' }
     expect(Route.match(routes, 'GET', '/items/@private')?.value).toBe('private')

@@ -203,7 +203,7 @@ export function create(config: create.Config): Proxy {
 
     let selected: Credential.Credential | undefined
     try {
-      selected = paymentCredential ? Credential.deserialize(paymentCredential) : undefined
+      selected = paymentCredential ? Credential.deserializeReceived(paymentCredential) : undefined
     } catch {}
     const manualGeneration = requiresManualGeneration(handler, selected?.challenge)
     const payload = selected?.payload
@@ -558,7 +558,8 @@ async function waitForRetry(delay = 0, signal: AbortSignal): Promise<void> {
 
 function buildDiscoveryRoutes(services: Service.Service[]) {
   return services.flatMap((service) =>
-    Object.entries(service.routes).map(([pattern, endpoint]) => {
+    Object.entries(service.routes).flatMap(([pattern, endpoint]) => {
+      if (typeof endpoint === 'object' && endpoint?.hidden) return []
       const tokens = pattern.trim().split(/\s+/)
       const hasMethod = tokens.length >= 2
       const path = hasMethod ? tokens.slice(1).join(' ') : tokens[0]
@@ -566,6 +567,9 @@ function buildDiscoveryRoutes(services: Service.Service[]) {
         method: hasMethod ? tokens[0]! : 'GET',
         path: `/${service.id}${path}`,
         payment: endpoint ? Service.paymentOf(endpoint) : null,
+        ...(typeof endpoint === 'object' && endpoint?.parameters
+          ? { parameters: endpoint.parameters }
+          : {}),
         ...(typeof endpoint === 'object' && endpoint?.requestBody
           ? { requestBody: endpoint.requestBody }
           : {}),
@@ -716,7 +720,7 @@ function getPaymentBinding(request: Request): PaymentBinding | null {
     const payment = Credential.extractPaymentScheme(value)
     if (!payment) continue
     try {
-      const credential = Credential.deserialize(payment)
+      const credential = Credential.deserializeReceived(payment)
       return {
         intent: credential.challenge.intent,
         method: credential.challenge.method,
@@ -729,9 +733,11 @@ function getPaymentBinding(request: Request): PaymentBinding | null {
 }
 
 function matchesPaymentBinding(endpoint: unknown, binding: PaymentBinding | null): boolean {
-  if (!Service.getHandler(endpoint as Service.Endpoint)) return false
+  const handler = Service.getHandler(endpoint as Service.Endpoint)
+  if (!handler) return false
   if (!binding) return true
-  const payment = Service.paymentOf(endpoint as Service.Endpoint)
+  // Match on the handler's own offers: an endpoint's discovery `offers` are advisory.
+  const payment = Service.paymentOf(handler)
   if (!payment) return true
   const offers = Array.isArray(payment.offers) ? payment.offers : [payment]
   return offers.some(

@@ -146,6 +146,10 @@ export async function payerFeeToken(parameters: {
  *
  * With `minBalance` (the transaction's gas budget) it picks the first token whose balance covers
  * it, then the first with any balance. Without it, the first token with any balance.
+ *
+ * `minBalanceIsEstimate` marks `minBalance` as a fixed estimate made before gas estimation, not the
+ * transaction's computed fee: a funded balance below it may still pay the fee, so the largest one is
+ * kept over a token whose balance could not be read, unless that token is the fallback.
  */
 export async function resolveFeeToken(parameters: {
   account: Address
@@ -153,10 +157,18 @@ export async function resolveFeeToken(parameters: {
   candidateTokens?: readonly Address[] | undefined
   client: Client
   minBalance?: bigint | undefined
+  minBalanceIsEstimate?: boolean | undefined
   prioritizeCandidates?: boolean | undefined
 }): Promise<Address | undefined> {
-  const { account, allowedTokens, candidateTokens, client, minBalance, prioritizeCandidates } =
-    parameters
+  const {
+    account,
+    allowedTokens,
+    candidateTokens,
+    client,
+    minBalance,
+    minBalanceIsEstimate,
+    prioritizeCandidates,
+  } = parameters
   const tokens: Address[] = []
 
   if (prioritizeCandidates)
@@ -172,20 +184,42 @@ export async function resolveFeeToken(parameters: {
     for (const token of candidateTokens ?? []) pushUnique(tokens, token, allowedTokens)
 
   let funded: Address | undefined
-  let unread = false
+  // The funded token with the largest balance below an estimated `minBalance`: the likeliest to
+  // cover the fee once it is computed.
+  let largest: Address | undefined
+  let largestBalance = 0n
+  const unread: Address[] = []
+  const empty: Address[] = []
   for (const token of tokens) {
     const balance = await getBalance(client, account, token)
-    if (balance === undefined) unread = true
+    if (balance === undefined) unread.push(token)
+    if (balance === 0n) empty.push(token)
     if (balance === undefined || balance === 0n) continue
     if (minBalance === undefined || balance >= minBalance) return token
     funded ??= token
+    if (balance > largestBalance) {
+      largest = token
+      largestBalance = balance
+    }
   }
 
+  const fallback = fallbackFeeToken(tokens)
+  const includes = (list: readonly Address[], token: Address | undefined) =>
+    !!token && list.some((item) => TempoAddress.isEqual(item, token))
+
   // A balance known to be below the gas budget fails the preflight, so when
-  // another balance could not be read, the pathUSD fallback beats it.
-  if (funded && unread) {
-    const fallback = fallbackFeeToken(tokens)
-    if (fallback && !TempoAddress.isEqual(fallback, funded)) return fallback
+  // another balance could not be read, an unread token beats it: the fallback
+  // when its own balance could not be read, else the first unread token. An
+  // estimated budget does not show the balance is short, so it keeps the largest
+  // funded balance over any unread token but the fallback.
+  if (funded) {
+    const best = minBalanceIsEstimate ? (largest ?? funded) : funded
+    if (unread.length === 0) return best
+    if (includes(unread, fallback)) return fallback
+    return minBalanceIsEstimate ? best : unread[0]
   }
-  return funded ?? fallbackFeeToken(tokens)
+  // A fallback whose balance was read as 0 would fail the preflight, so an
+  // unread token beats it.
+  if (includes(empty, fallback)) return unread[0] ?? fallback
+  return fallback ?? unread[0]
 }
