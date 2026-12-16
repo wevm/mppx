@@ -48,15 +48,23 @@ export function assertWithoutOrigin(
   )
 }
 
-/**
- * Whether `challenge` is a zero-amount `tempo/charge` Challenge, paid with a signed proof. Uses the
- * same `BigInt` conversion as the Tempo charge client, so every encoding it signs a proof for
- * (such as `"0x0"` or `" 0 "`) is checked.
- */
+/** Whether the Tempo charge client would sign a proof for this Challenge. */
 export function isProof(challenge: Challenge.Challenge): boolean {
-  if (challenge.method !== 'tempo' || challenge.intent !== 'charge') return false
+  return (
+    challenge.method === 'tempo' &&
+    challenge.intent === 'charge' &&
+    isProofAmount(challenge.request.amount)
+  )
+}
+
+/** Recognize BigInt's zero spellings without converting untrusted amounts before validation. */
+export function isProofAmount(amount: unknown): boolean {
+  if (amount === false || amount === 0 || amount === 0n) return true
+  if (typeof amount !== 'string' && !Array.isArray(amount)) return false
   try {
-    return BigInt(challenge.request.amount as never) === 0n
+    // BigInt also accepts empty strings and coerces arrays to strings.
+    const text = String(amount).trim()
+    return text === '' || /^(?:[+-]?|0[xob])0+$/i.test(text)
   } catch {
     return false
   }

@@ -4,6 +4,7 @@ import { parseUnits } from 'viem'
 import * as Constants from '../Constants.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
+import { getTransfers } from './internal/charge.js'
 import * as Zone from './internal/zone.js'
 import type { SessionSnapshot } from './session/client/Runtime.js'
 import type * as PrecompileChannel from './session/precompile/Channel.js'
@@ -12,6 +13,73 @@ import type { SubscriptionPeriodUnit } from './subscription/Types.js'
 export const chargeModes = ['push', 'pull'] as const
 export type ChargeMode = (typeof chargeModes)[number]
 export type SubscriptionPeriodCountInput = string | number | bigint
+
+// Shared by the decimal charge builder and the atomic wire request.
+const chargeOptions = {
+  machineTokenEnabled: z.optional(z.boolean()),
+  supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
+  // A list of accepted Zone IDs, or true for any Zone on the challenge's chain.
+  zones: z.optional(
+    z.union([
+      z.literal(true),
+      z.array(z.number().check(z.refine(Zone.isId, 'Invalid Zone ID'))).check(z.minLength(1)),
+    ]),
+  ),
+}
+
+function chargeSplits<schema extends z.ZodMiniType>(split: schema) {
+  return z.optional(z.array(split).check(z.minLength(1), z.maxLength(10)))
+}
+
+const transferAddress = z.pipe(
+  z.address(),
+  z.transform((value) => value as Address),
+)
+const atomicAmount = z.string().check(
+  z.refine((value) => {
+    // Bound conversion by significant digits; keep the original wire value.
+    const digits = value.replace(/^0+/, '')
+    if (!/^\d{1,78}$/.test(digits)) return false
+    const amount = BigInt(digits)
+    return amount > 0n && amount < 1n << 256n
+  }),
+)
+
+const chargeTransfer = z.looseObject({
+  amount: atomicAmount,
+  currency: transferAddress,
+  recipient: transferAddress,
+  methodDetails: z.optional(
+    z.looseObject({
+      chainId: z.optional(z.int().check(z.positive())),
+      feePayer: z.optional(z.boolean()),
+      ...chargeOptions,
+      memo: z.optional(z.hash()),
+      splits: chargeSplits(
+        z.looseObject({
+          amount: atomicAmount,
+          recipient: transferAddress,
+          memo: z.optional(z.hash()),
+        }),
+      ),
+    }),
+  ),
+})
+
+/**
+ * Validates a nonzero Tempo charge from a decoded Challenge, in atomic units.
+ * Unlike the server's charge builder, this does not scale amounts or normalize
+ * addresses. Check chain, currency, recipients and supported features against
+ * your policy, and echo the original Challenge in the Credential.
+ */
+export function parseChargeTransfer(request: unknown) {
+  const result = chargeTransfer.safeParse(request)
+  if (!result.success) throw new Error('Invalid Tempo charge transfer.')
+  const { data } = result
+  // Apply the same split-total rule as transaction construction.
+  if (data.methodDetails?.splits) getTransfers({ ...data, methodDetails: data.methodDetails })
+  return data
+}
 
 const split = z.object({
   amount: z.amount(),
@@ -132,7 +200,7 @@ export const charge = Method.from({
     request: z.pipe(
       z
         .object({
-          machineTokenEnabled: z.optional(z.boolean()),
+          ...chargeOptions,
           amount: z.amount(),
           chainId: z.optional(z.number()),
           currency: z.string(),
@@ -147,17 +215,7 @@ export const charge = Method.from({
           ),
           memo: z.optional(z.never()),
           recipient: z.optional(z.string()),
-          splits: z.optional(z.array(split).check(z.minLength(1), z.maxLength(10))),
-          supportedModes: z.optional(z.array(z.enum(chargeModes)).check(z.minLength(1))),
-          // Zone IDs the payee accepts withdrawals from, or true for any Zone on the challenge's chain.
-          zones: z.optional(
-            z.union([
-              z.literal(true),
-              z
-                .array(z.number().check(z.refine(Zone.isId, 'Invalid Zone ID')))
-                .check(z.minLength(1)),
-            ]),
-          ),
+          splits: chargeSplits(split),
         })
         .check(
           z.refine(({ amount, decimals, splits }) => {

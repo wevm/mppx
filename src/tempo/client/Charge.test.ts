@@ -18,6 +18,7 @@ import { defineToken } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
+import * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Errors from '../../Errors.js'
 import * as defaults from '../internal/defaults.js'
 import * as Methods from '../Methods.js'
@@ -2670,43 +2671,32 @@ describe('challenge selection policy', () => {
   })
 
   describe('an offer with an oversized amount', () => {
-    const amount = '9'.repeat(100_000)
-
+    const digits = '9'.repeat(100_000)
     test.each([
-      {
-        name: 'is skipped for its currency without parsing the amount',
-        options: { currencies: [otherCurrency], maxAtomicAmount: '1' },
-        accepted: false,
-        parsed: false,
-      },
-      {
-        name: 'is skipped for its recipient without parsing the amount',
-        options: { currencies: [currency], expectedRecipients: [currency], maxAtomicAmount: '1' },
-        accepted: false,
-        parsed: false,
-      },
-      {
-        name: 'is accepted without a cap and without parsing the amount',
-        options: { currencies: [currency] },
-        accepted: true,
-        parsed: false,
-      },
-      {
-        name: 'is skipped when it exceeds a cap',
-        options: { currencies: [currency], maxAtomicAmount: '1' },
-        accepted: false,
-        parsed: true,
-      },
-    ])('$name', ({ accepted, options, parsed }) => {
-      const method = charge({ account, ...(options as charge.Parameters) })
+      { name: 'decimal', amount: digits },
+      { name: 'signed', amount: '+' + digits },
+      { name: 'negative', amount: '-' + digits },
+      { name: 'whitespace', amount: ' ' + digits + ' ' },
+      { name: 'hex', amount: '0x' + digits },
+    ])('skips a $name amount without converting it to bigint', ({ amount }) => {
       const challenge = createChallenge()
       const offer = { ...challenge, request: { ...challenge.request, amount } }
-      const bigInt = vi.spyOn(globalThis, 'BigInt')
-      try {
-        expect(method.canHandleChallenge!({ challenge: offer } as never)).toBe(accepted)
-        expect(bigInt.mock.calls.some(([value]) => value === amount)).toBe(parsed)
-      } finally {
-        bigInt.mockRestore()
+      for (const options of [
+        { currencies: [otherCurrency], maxAtomicAmount: '1' },
+        { currencies: [currency], expectedRecipients: [currency], maxAtomicAmount: '1' },
+        { currencies: [currency] },
+        { currencies: [currency], maxAtomicAmount: '1' },
+      ]) {
+        const method = charge({ account, ...(options as charge.Parameters) })
+        const bigInt = vi.spyOn(globalThis, 'BigInt')
+        try {
+          expect(method.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
+          expect(
+            bigInt.mock.calls.some(([value]) => typeof value === 'string' && value.length > 78),
+          ).toBe(false)
+        } finally {
+          bigInt.mockRestore()
+        }
       }
     })
   })
@@ -2795,3 +2785,53 @@ describe('pre-signing simulation', () => {
     ).rejects.toBeInstanceOf(Errors.InsufficientBalanceError)
   })
 })
+
+test.each(['currency', 'recipient'])(
+  'rejects an invalid %s before resolving a client',
+  async (field) => {
+    const getClient = vi.fn(() => {
+      throw new Error('Unexpected client resolution')
+    })
+    const method = charge({ account, getClient })
+    const challenge = createChallenge({ amount: '1' })
+    const malformed = { ...challenge, request: { ...challenge.request, [field]: '0x12' } }
+    expect(() => SpendHooks.get(method)!.assert!(malformed)).toThrow(
+      'Invalid Tempo charge transfer',
+    )
+    await expect(method.createCredential({ challenge: malformed, context: {} })).rejects.toThrow(
+      'Invalid Tempo charge transfer',
+    )
+    expect(getClient).not.toHaveBeenCalled()
+  },
+)
+
+test('selection skips a malformed transfer and keeps a valid fallback', async () => {
+  const good = createChallenge({ amount: '1', chainId: 42431 })
+  const bad = { ...good, id: 'bad', request: { ...good.request, recipient: '0x12' } }
+  const mppx = Mppx.create({ methods: [charge({ account })], polyfill: false })
+  const payment = await mppx.preparePayment(
+    new Response(null, {
+      status: 402,
+      headers: {
+        'WWW-Authenticate': [bad, good].map(Challenge.serialize).join(', '),
+      },
+    }),
+  )
+  expect(payment.challenge.id).toBe(good.id)
+})
+
+test.each(['0', '000', '0x0', ' 0 '])(
+  'signs a proof for %j without requiring a transfer',
+  async (amount) => {
+    const client = createClient({
+      account,
+      chain: tempoLocalnet,
+      transport: http('http://127.0.0.1'),
+    })
+    const method = charge({ account, getClient: () => client })
+    const base = createChallenge()
+    const challenge = { ...base, request: { ...base.request, amount } }
+    const credential = await method.createCredential({ challenge, context: {} })
+    expect(Credential.deserialize(credential).payload).toMatchObject({ type: 'proof' })
+  },
+)
