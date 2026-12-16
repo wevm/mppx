@@ -155,13 +155,13 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               op: 'set',
               value: {
                 expires: current.expires,
-                ...(current.sdk && { sdk: current.sdk }),
+                ...(sdkOf(current) && { sdk: sdkOf(current) }),
                 ...(current.stripeAccount && { stripeAccount: current.stripeAccount }),
                 type: 'mppx:stripe:pending',
               },
               result: {
                 expires: current.expires,
-                sdk: current.sdk,
+                sdk: sdkOf(current),
                 stripeAccount: current.stripeAccount,
               },
             }
@@ -171,7 +171,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               result: {
                 expires: current.expires,
                 paymentIntent: current.paymentIntent,
-                sdk: current.sdk,
+                sdk: sdkOf(current),
                 stripeAccount: current.stripeAccount,
               },
             }
@@ -228,7 +228,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         const account = isLive(current) ? current.stripeAccount : stripeAccount
         // And the SDK identifier its create was sent with, which a retry must send unchanged, even
         // when the record was lost and is rebuilt here.
-        const sdk = (isLive(current) ? current.sdk : undefined) ?? sentSdk
+        const sdk = (isLive(current) ? sdkOf(current) : undefined) ?? sentSdk
         const paymentIntent =
           (isLive(current) && current.type === 'mppx:stripe:pending'
             ? current.paymentIntent
@@ -1046,6 +1046,14 @@ function recordExpiry(challengeExpires: string | undefined) {
 
 /** The longest delay `setTimeout` keeps: 2^31 - 1 milliseconds. */
 const maxTimerMs = 2_147_483_647
+
+/**
+ * The SDK identifier a charge record holds, when it is a string: a record written by another
+ * build may hold none or a malformed one, and the charge is then sent with this build's.
+ */
+function sdkOf(record: charge.ChargeRecord): string | undefined {
+  return 'sdk' in record && typeof record.sdk === 'string' ? record.sdk : undefined
+}
 
 /** Whether a value is a charge record that hasn't expired. */
 function isLive(value: unknown): value is charge.ChargeRecord {

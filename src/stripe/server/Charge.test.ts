@@ -1543,6 +1543,27 @@ describe('stripe.charge unknown outcomes', () => {
     expect(await store.get(key)).toMatchObject({ sdk: 'mppx/0.0.1', type: 'mppx:stripe:pending' })
   })
 
+  test('recovers a pending charge whose recorded SDK identifier is malformed', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, { ...record, sdk: 7 } as never)
+
+    expect((await send(route(second.client))).status).toBe(200)
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe(sdkIdentifier)
+  })
+
   test('rejects a replay as before when this server never answered it as unknown', async () => {
     const first = createMockStripeClient()
     first.create.mockRejectedValueOnce(connectionError())
