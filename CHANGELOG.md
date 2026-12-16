@@ -1,5 +1,14 @@
 # mppx
 
+## 0.23.5
+
+### Patch Changes
+
+- 1ced274: Fixed `Challenge.deserialize` and `Challenge.deserializeList` to accept only spaces and horizontal tabs as optional whitespace in `WWW-Authenticate` auth-params. Other whitespace, such as no-break spaces, line separators, vertical tabs and form feeds, is now refused as malformed.
+- b926fe9: Fixed the fetch client, the MCP client and the `mppx` CLI paying a fresh Challenge after a server answered a Credential they sent with payment-expired, which could pay twice. They now return that answer, and send the same Credential again only when the server offers its Challenge again.
+- e75f7be: Added recovery for Stripe charges with an unknown outcome: they are answered with a 500 and `Retry-After`, and sending the same Credential again pays for the request once Stripe's PaymentIntent succeeded. Pass `store` to `stripe.charge` to share this across server instances.
+- b560fbf: Kept a Stripe charge's original `mpp_sdk` metadata when recovering it, so a charge left pending by one version of mppx is recovered by another that shares its store.
+
 ## 0.23.4
 
 ### Patch Changes
