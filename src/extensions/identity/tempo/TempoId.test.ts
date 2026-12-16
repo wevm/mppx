@@ -89,7 +89,7 @@ async function createIssuer() {
         address: account,
         chain_id: chainId,
       })),
-      aud: options.aud ?? issuer,
+      aud: options.aud ?? 'https://api.example',
       client_id: options.clientId ?? clientId,
       compliance: options.compliance ?? {},
       ...(options.dpop && { cnf: { jkt: await thumbprint(options.dpop.jwk) } }),
@@ -159,6 +159,7 @@ async function thumbprint(jwk: JsonWebKey) {
 async function setup(config: Partial<TempoId.Server.create.Config> = {}) {
   const tempoIssuer = await createIssuer()
   const tempoId = TempoId.Server.create({
+    audience: 'https://api.example',
     chainId,
     clientId,
     fetch: tempoIssuer.fetch,
@@ -236,6 +237,7 @@ test('advertises Tempo ID in every 402 and challenges a request without a token'
 })
 
 test.each([
+  ['issuer audience', { aud: issuer }],
   ['another audience', { aud: 'https://other.example' }],
   ['an extra audience', { aud: [issuer, 'https://other.example'] }],
   ['another app', { clientId: 'app_other' }],

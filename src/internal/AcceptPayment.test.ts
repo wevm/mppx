@@ -344,4 +344,72 @@ describe('AcceptPayment', () => {
       }),
     ).toThrow('Expected a finite number')
   })
+  describe('noMethodFoundMessage', () => {
+    const challenge = (method: string, intent = 'charge') =>
+      ({ id: 'id', intent, method, realm: 'api.example.com', request: {} }) as never
+
+    test('names each challenge a configured method declined and why', () => {
+      const methods = [
+        {
+          canHandleChallenge: () => false,
+          intent: 'charge',
+          name: 'tempo',
+          rejectionReason: () => 'amount is too high.',
+        },
+        { canHandleChallenge: () => false, intent: 'charge', name: 'stripe' },
+      ]
+      expect(
+        AcceptPayment.noMethodFoundMessage(
+          [challenge('tempo'), challenge('stripe'), challenge('other')],
+          methods,
+        ),
+      ).toBe(
+        'No method found for challenges: tempo.charge, stripe.charge, other.charge. Available: tempo.charge, stripe.charge. Rejected: tempo.charge: amount is too high; stripe.charge: the configured method declined it',
+      )
+    })
+
+    test('lists no reasons when no configured method declines a challenge', () => {
+      expect(
+        AcceptPayment.noMethodFoundMessage(
+          [challenge('tempo'), challenge('other')],
+          [{ canHandleChallenge: () => true, intent: 'charge', name: 'tempo' }],
+        ),
+      ).toBe('No method found for challenges: tempo.charge, other.charge. Available: tempo.charge')
+    })
+
+    test('keeps a throwing rejectionReason from replacing the error', () => {
+      const methods = [
+        {
+          canHandleChallenge: () => false,
+          intent: 'charge',
+          name: 'tempo',
+          rejectionReason: () => {
+            throw new Error('boom')
+          },
+        },
+      ]
+      expect(AcceptPayment.noMethodFoundMessage([challenge('tempo')], methods)).toContain(
+        'Rejected: tempo.charge: the configured method declined it',
+      )
+    })
+
+    test('makes server-supplied strings printable and bounded', () => {
+      const methods = [
+        {
+          canHandleChallenge: () => false,
+          intent: 'charge',
+          name: 'tempo',
+          rejectionReason: () => `currency \u001b[31m${'x'.repeat(500)}`,
+        },
+      ]
+      const message = AcceptPayment.noMethodFoundMessage(
+        [challenge('evil\n'), challenge('tempo')],
+        methods,
+      )
+      expect(message).not.toMatch(/[^\x20-\x7e]/)
+      expect(message).toContain('No method found for challenges: evil?.charge, tempo.charge')
+      expect(message).toContain('Rejected: tempo.charge: currency ?[31mxxx')
+      expect(message.split('Rejected: ')[1]!.length).toBeLessThan(320)
+    })
+  })
 })

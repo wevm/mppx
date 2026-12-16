@@ -94,6 +94,16 @@ export function payment<const intent extends Mppx_internal.AnyMethodFn>(
     if (result.status === 402) return result.challenge
     const managementResponse = await getManagementResponse(result)
     if (managementResponse) return managementResponse
+    // Elysia's hooks don't reliably see the handler's final response (dynamic mode, generators,
+    // a beforeHandle registered alone), so it can't decide whether to settle.
+    if (Mppx_core.settlesAfterHandler(result)) {
+      // Settles nothing and frees the Credential.
+      await result.withReceipt(new Response(null, { status: 500 }))
+      return new Response(
+        "mppx/elysia doesn't support settle: 'after-handler'. Use Hono or Next.js, or call withReceipt() with the handler's response.",
+        { status: 500 },
+      )
+    }
     const supportsStreamingReceipts = Mppx_core.supportsStreamingReceipts(result)
     if (legacyRegistration) {
       if (supportsStreamingReceipts)

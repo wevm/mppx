@@ -5,7 +5,8 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
-import { PaymentSimulationError } from '../../Errors.js'
+import * as Errors from '../../Errors.js'
+import { MppxError, PaymentSimulationError } from '../../Errors.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
 import { escrowAbi } from '../session/precompile/escrow.abi.js'
 import * as defaults from './defaults.js'
@@ -21,6 +22,7 @@ import {
   prepareSponsoredTransaction,
   signFeePayerSimulation,
   simulationTransaction,
+  sponsoredPreflightGas,
   sponsoredSimulationGas,
   sponsoredSimulationGasBuffer,
   sponsoredSimulationTransaction,
@@ -540,15 +542,28 @@ describe('validateCalls', () => {
 })
 
 describe('fee token allowlist', () => {
-  test('includes pathUSD and the chain default currency', () => {
+  test('orders OUSD, the chain default currency, then pathUSD', () => {
     expect(defaultAllowedFeeTokens(defaults.chainId.mainnet)).toEqual([
-      defaults.tokens.pathUsd,
+      defaults.tokens.ousd,
       defaults.tokens.usdc,
+      defaults.tokens.pathUsd,
     ])
   })
 
   test('dedupes when pathUSD is the chain default currency', () => {
-    expect(defaultAllowedFeeTokens(defaults.chainId.testnet)).toEqual([defaults.tokens.pathUsd])
+    expect(defaultAllowedFeeTokens(defaults.chainId.testnet)).toEqual([
+      defaults.tokens.ousd,
+      defaults.tokens.pathUsd,
+    ])
+  })
+
+  test('accepts OUSD as a fee token', () => {
+    expect(() =>
+      assertAllowedFeeToken(
+        { feeToken: defaults.tokens.ousd },
+        defaultAllowedFeeTokens(defaults.chainId.mainnet),
+      ),
+    ).not.toThrow()
   })
 
   test('accepts allowlisted fee tokens', () => {
@@ -595,6 +610,27 @@ describe('fee token allowlist', () => {
         defaultAllowedFeeTokens(defaults.chainId.mainnet),
       ),
     ).toThrow('feeToken is not allowed')
+  })
+
+  test('error: names the rejected fee token in typed fields', () => {
+    let error: unknown
+    try {
+      assertAllowedFeeToken(
+        { feeToken: swapTokenIn },
+        defaultAllowedFeeTokens(defaults.chainId.mainnet),
+      )
+    } catch (e) {
+      error = e
+    }
+
+    expect(error).toBeInstanceOf(FeePayerValidationError)
+    expect(error).toBeInstanceOf(MppxError)
+    expect(error).toMatchObject({
+      code: 'tempo.fee_payer_rejected',
+      details: { feeToken: swapTokenIn },
+      reason: 'fee-sponsored transaction feeToken is not allowed',
+    })
+    expect(Errors.code(new Error('wrapped', { cause: error }))).toBe('tempo.fee_payer_rejected')
   })
 
   test('error: rejects MACH as a fee token', () => {
@@ -1226,6 +1262,92 @@ describe('preflightSponsorship', () => {
     },
   )
 
+  test('prepares the completed envelope beside the final simulation', async () => {
+    const events: string[] = []
+    let finishSimulation = () => {}
+
+    const result = preflightSponsorship({
+      transaction: transaction as any,
+      async simulate() {
+        events.push('simulate')
+        if (events.length > 1) await new Promise<void>((resolve) => (finishSimulation = resolve))
+      },
+      async complete() {
+        return {
+          feePayer: swapTokenOut,
+          serializedTransaction: '0x01' as const,
+          transaction: transaction as any,
+        }
+      },
+      async prepare(serialized) {
+        events.push(`prepare ${serialized}`)
+      },
+    })
+    await vi.waitFor(() => expect(events).toEqual(['simulate', 'prepare 0x01', 'simulate']))
+    finishSimulation()
+    await result
+  })
+
+  test.each([
+    { failing: 'prepare', error: 'prepare failed' },
+    { failing: 'simulate', error: 'Payment simulation failed' },
+  ])('rejects when the $failing beside the final simulation fails', async ({ failing, error }) => {
+    let simulations = 0
+    await expect(
+      preflightSponsorship({
+        transaction: transaction as any,
+        async simulate() {
+          simulations += 1
+          if (failing === 'simulate' && simulations === 2) throw new Error('reverted')
+        },
+        async complete() {
+          return {
+            feePayer: swapTokenOut,
+            serializedTransaction: '0x01' as const,
+            transaction: transaction as any,
+          }
+        },
+        async prepare() {
+          if (failing === 'prepare') throw new Error('prepare failed')
+        },
+      }),
+    ).rejects.toThrow(error)
+  })
+
+  test('waits for preparation to settle before rejecting a failed final simulation', async () => {
+    const events: string[] = []
+    let finishPreparation = () => {}
+    let simulations = 0
+    const result = preflightSponsorship({
+      transaction: transaction as any,
+      async simulate() {
+        simulations += 1
+        if (simulations === 2) throw new Error('reverted')
+      },
+      async complete() {
+        return {
+          feePayer: swapTokenOut,
+          serializedTransaction: '0x01' as const,
+          transaction: transaction as any,
+        }
+      },
+      async prepare() {
+        await new Promise<void>((resolve) => (finishPreparation = resolve))
+        events.push('prepared')
+      },
+    }).catch((error: Error) => {
+      events.push('rejected')
+      throw error
+    })
+    result.catch(() => {})
+    await vi.waitFor(() => expect(simulations).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(events).toEqual([])
+    finishPreparation()
+    await expect(result).rejects.toThrow('Payment simulation failed')
+    expect(events).toEqual(['prepared', 'rejected'])
+  })
+
   test('simulates the completed envelope with the hosted sponsor signature', async () => {
     const simulations: Record<string, unknown>[] = []
     const signature = { r: 9n, s: 10n, yParity: 0 }
@@ -1600,6 +1722,19 @@ describe('preflightSponsorship gas bounds', () => {
     )
   })
 
+  test('budgets fee-token selection for the clamped preflight gas', () => {
+    const tx = { chainId: 4217, gas: 50_000n, maxFeePerGas: 1_000n }
+    // Selection uses the same clamped gas as the preflight, not the full buffer.
+    expect(sponsoredPreflightGas(tx, { maxTotalFee: 52_000_000n })).toBe(52_000n)
+    expect(sponsoredPreflightGas(tx, { maxGas: 50_000n })).toBe(50_000n)
+    expect(sponsoredPreflightGas(tx)).toBe(50_000n + sponsoredSimulationGasBuffer)
+    // Over-cap and gasless transactions are left for the preflight to reject.
+    expect(sponsoredPreflightGas(tx, { maxGas: 40_000n })).toBe(
+      50_000n + sponsoredSimulationGasBuffer,
+    )
+    expect(sponsoredPreflightGas({ ...tx, gas: undefined })).toBeUndefined()
+  })
+
   test('never signs a copy for a transaction already over the policy caps', () => {
     expect(() => sponsoredSimulationGas(signed(60_000n) as any, { maxGas: 55_000n })).toThrow(
       'gas exceeds sponsor policy',
@@ -1884,7 +2019,7 @@ describe('prepareSponsoredTransaction', () => {
     ).toThrow('maxPriorityFeePerGas exceeds sponsor policy')
   })
 
-  test('preserves keyAuthorization', () => {
+  test('allows more gas for inline key authorization unless the sponsor sets a cap', () => {
     const keyAuthorization = {
       address: bogus,
       chainId: 42431,
@@ -1894,15 +2029,25 @@ describe('prepareSponsoredTransaction', () => {
       yParity: 0,
     }
 
-    const sponsored = prepareSponsoredTransaction({
-      account: sponsor,
-      chainId: 42431,
-      details,
-      allowedFeeTokens: [bogus],
-      transaction: { ...baseTransaction, keyAuthorization } as any,
-    }) as { keyAuthorization?: unknown }
+    const transaction = { ...baseTransaction, keyAuthorization, gas: 4_922_387n } as any
+    const prepare = (gas: bigint, maxGas?: bigint) =>
+      prepareSponsoredTransaction({
+        account: sponsor,
+        chainId: 42431,
+        details,
+        allowedFeeTokens: [bogus],
+        policy: maxGas === undefined ? {} : { maxGas },
+        transaction: { ...transaction, gas },
+      })
 
-    expect(sponsored.keyAuthorization).toEqual(keyAuthorization)
+    expect(prepare(transaction.gas)).toMatchObject({ keyAuthorization })
+    expect(sponsoredSimulationGas(transaction)).toBe(4_932_387n)
+    expect(sponsoredPreflightGas({ ...transaction, gas: 8_000_000n })).toBe(8_000_000n)
+    expect(() => prepare(8_000_001n)).toThrow('gas exceeds sponsor policy')
+    expect(() => prepare(transaction.gas, 2_000_000n)).toThrow('gas exceeds sponsor policy')
+    expect(() => sponsoredSimulationGas({ ...transaction, keyAuthorization: undefined })).toThrow(
+      'gas exceeds sponsor policy',
+    )
   })
 
   test('error: rejects unknown top-level fields from the sponsored transaction', () => {
@@ -2160,3 +2305,25 @@ function hostedFeePayerSignPayload(rpc: Record<string, any>, feeToken: `0x${stri
     { sender: rpc.from },
   )
 }
+
+describe('FeePayerValidationError', () => {
+  test('is exported from mppx/tempo', async () => {
+    const Tempo = await import('mppx/tempo')
+
+    expect(Tempo.FeePayerValidationError).toBe(FeePayerValidationError)
+  })
+
+  test('keeps the message format', () => {
+    const error = new FeePayerValidationError(
+      'fee-sponsored transaction gas exceeds sponsor policy',
+      {
+        gas: '2000000',
+      },
+    )
+
+    expect(error.message).toBe(
+      'Invalid transaction: fee-sponsored transaction gas exceeds sponsor policy\n  - gas: 2000000',
+    )
+    expect(error.details).toEqual({ gas: '2000000' })
+  })
+})

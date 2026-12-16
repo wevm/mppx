@@ -9,11 +9,11 @@ import * as defaults from './defaults.js'
 /** Basis-point denominator (100% = 10 000 bps). */
 const bps = 10_000n
 
-/** Default fallback currencies for auto-swap, in priority order. */
+/** Default fallback currencies for auto-swap, in priority order: OUSD, USDC.e, then pathUSD. */
 export const defaultCurrencies: readonly Address[] = [
-  defaults.tokens.pathUsd as Address,
-  defaults.tokens.usdc as Address,
   defaults.tokens.ousd as Address,
+  defaults.tokens.usdc as Address,
+  defaults.tokens.pathUsd as Address,
 ]
 
 /**

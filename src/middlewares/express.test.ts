@@ -1,8 +1,14 @@
 import express from 'express'
 import { Receipt } from 'mppx'
-import { Mppx as Mppx_client, session as sessionIntent, tempo as tempo_client } from 'mppx/client'
+import {
+  evm as evm_client,
+  Mppx as Mppx_client,
+  session as sessionIntent,
+  tempo as tempo_client,
+} from 'mppx/client'
 import { Mppx, discovery, payment } from 'mppx/express'
-import { Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
+import { evm as evm_server, Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
+import { paymentRequiredHeader, paymentSignatureHeader, type PaymentPayload } from 'mppx/x402'
 import { Addresses } from 'viem/tempo'
 import { beforeAll, describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
@@ -376,6 +382,68 @@ describe('payment', () => {
     expect(response.status).toBe(200)
     expect(Receipt.fromResponse(response).status).toBe('success')
 
+    server.close()
+  })
+})
+
+function payerOf(paymentPayload: PaymentPayload): string {
+  if ('authorization' in paymentPayload.payload) return paymentPayload.payload.authorization.from
+  return paymentPayload.payload.permit2Authorization.from
+}
+
+describe('settle: after-handler', () => {
+  test('is refused without running the handler or settling', async () => {
+    const settled: string[] = []
+    const mppx = Mppx.create({
+      methods: [
+        evm_server.charge({
+          currency: evm_server.assets.baseSepolia.USDC,
+          recipient: accounts[0].address,
+          x402: {
+            facilitator: {
+              async verify(paymentPayload: PaymentPayload) {
+                return { isValid: true, payer: payerOf(paymentPayload) }
+              },
+              async settle(paymentPayload: PaymentPayload) {
+                settled.push(paymentPayload.accepted.network)
+                return {
+                  network: paymentPayload.accepted.network,
+                  payer: payerOf(paymentPayload),
+                  success: true,
+                  transaction: `0x${'3'.repeat(64)}`,
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const app = express()
+    let ran = false
+    app.get('/', mppx.charge({ amount: '0.01', settle: 'after-handler' }), (_req, res) => {
+      ran = true
+      res.json({ fortune: 'You will be rich' })
+    })
+
+    const server = await createServer(app)
+    const challenge = await globalThis.fetch(server.url)
+    const paymentRequired = challenge.headers.get(paymentRequiredHeader)!
+    const payer = Mppx_client.create({
+      methods: [evm_client.charge({ account: accounts[0] })],
+      polyfill: false,
+    })
+    const paymentSignature = await payer.createCredential(
+      new Response(null, { headers: { [paymentRequiredHeader]: paymentRequired }, status: 402 }),
+    )
+    const response = await globalThis.fetch(server.url, {
+      headers: { [paymentSignatureHeader]: paymentSignature },
+    })
+    expect(settled).toEqual([])
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain("mppx/express doesn't support settle: 'after-handler'")
+    expect(response.headers.get('Payment-Receipt')).toBeNull()
+    expect(ran).toBe(false)
     server.close()
   })
 })

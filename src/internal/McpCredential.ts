@@ -9,7 +9,7 @@ export function parse(value: unknown): Parsed | undefined {
   if (!('challenge' in value) || !('payload' in value)) return undefined
   try {
     const header = Credential.serialize(value as Credential.Credential)
-    return { header, value: Credential.deserialize(header) }
+    return { header, value: Credential.deserializeReceived(header) }
   } catch {
     return undefined
   }

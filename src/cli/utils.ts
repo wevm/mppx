@@ -211,10 +211,12 @@ export function chainName(chain: { id: number; name: string }) {
   return chainNames[chain.id] ?? chain.name
 }
 
+export const ousd = '0x20c0000000000000000000006a37DA5C996874BE' as Address
 export const pathUsd = '0x20c0000000000000000000000000000000000000' as Address
 export const usdc = '0x20C000000000000000000000b9537d11c60E8b50' as Address
-export const mainnetTokens = [pathUsd, usdc] as const
+export const mainnetTokens = [ousd, usdc, pathUsd] as const
 export const testnetTokens = [
+  ousd,
   '0x20c0000000000000000000000000000000000000',
   '0x20c0000000000000000000000000000000000001',
   '0x20c0000000000000000000000000000000000002',
@@ -262,6 +264,7 @@ export async function fetchTokenInfo(
     }),
   ])
   const knownSymbols: Record<string, string> = {
+    [ousd]: 'OUSD',
     [pathUsd]: 'PathUSD',
     [usdc]: 'USDC',
   }

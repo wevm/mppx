@@ -721,3 +721,30 @@ test('retry Challenge rebuild that stays pending falls back to the original afte
     vi.useRealTimers()
   }
 })
+
+test('a payment error subclass with its own code field answers with that code', async () => {
+  class QuotaError extends Errors.VerificationFailedError {
+    // Declared by a subclass written before PaymentError had a code.
+    readonly code = 'quota_exceeded'
+  }
+  const { handler, mppx } = setup(async () => {
+    throw new QuotaError({ reason: 'quota exceeded' })
+  })
+  const failed: string[] = []
+  mppx.on('payment.failed', ({ error }) => {
+    failed.push(error.code)
+  })
+  const challenge = await mppx.challenge.mock.charge(options)
+
+  const result = await handler(
+    new Request(url, { headers: { Authorization: authorization(challenge) } }),
+  )
+
+  if (result.status !== 402) throw new Error('expected a rejection')
+  expect(result.challenge.status).toBe(402)
+  expect(await result.challenge.json()).toMatchObject({
+    code: 'quota_exceeded',
+    detail: 'Payment verification failed: quota exceeded.',
+  })
+  expect(failed).toEqual(['quota_exceeded'])
+})

@@ -46,6 +46,7 @@ export function decode(path: string): string | null {
       return null
     }
     if (/[/\\?#\x00-\x1f\x7f]/.test(segment)) return null
+    if (/%[0-9a-f]{2}/i.test(segment)) return null
     const dots = segment.replace(/%2e/gi, '.')
     if (dots === '.' || dots === '..') return null
     segments[i] = segment
@@ -89,6 +90,16 @@ export function decodePattern(pattern: string): string {
   return decoded
 }
 
+/** Normalize the last slash without leaving its URLPattern escape behind. */
+function routePattern(pattern: string): string {
+  if (!pattern.endsWith('/')) return decodePattern(pattern)
+  let end = pattern.length - 1
+  let i = end
+  while (i > 0 && pattern[i - 1] === '\\') i--
+  if ((end - i) % 2 === 1) end--
+  return decodePattern(pattern.slice(0, end) || '/')
+}
+
 /** Finds the first route matching both the HTTP method and path (via `URLPattern`). */
 export function match(
   routes: Record<string, unknown>,
@@ -98,7 +109,7 @@ export function match(
   for (const [key, value] of Object.entries(routes)) {
     const { method: routeMethod, pattern } = parseRouteKey(key)
     if (routeMethod && routeMethod !== method.toUpperCase()) continue
-    const urlPattern = new URLPattern({ pathname: decodePattern(pattern) })
+    const urlPattern = new URLPattern({ pathname: routePattern(pattern) })
     if (urlPattern.test({ pathname: path })) return { key, value }
   }
   return null
@@ -114,7 +125,7 @@ export function matchPath(
   for (const [key, value] of Object.entries(routes)) {
     if (filter && !filter(value)) continue
     const { pattern } = parseRouteKey(key)
-    const urlPattern = new URLPattern({ pathname: decodePattern(pattern) })
+    const urlPattern = new URLPattern({ pathname: routePattern(pattern) })
     if (!urlPattern.test({ pathname: path })) continue
     if (match) return null
     match = { key, value }

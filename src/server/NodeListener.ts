@@ -26,7 +26,13 @@ export async function sendResponse(
     }
   }
 
-  if ('req' in res && (res as http.ServerResponse).req?.httpVersionMajor === 1)
+  // A Fetch `Response` built without `statusText` has an empty one. Leave it out so Node
+  // writes the standard reason phrase (`402 Payment Required`) instead of an empty one.
+  if (
+    'req' in res &&
+    (res as http.ServerResponse).req?.httpVersionMajor === 1 &&
+    response.statusText
+  )
     (res as http.ServerResponse).writeHead(response.status, response.statusText, headers)
   else (res as http2.Http2ServerResponse).writeHead(response.status, headers)
 

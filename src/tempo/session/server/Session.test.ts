@@ -3586,7 +3586,7 @@ describe('precompile server session unit guardrails', () => {
       let deposit = maxDeposit
       let settled = 0n
       const unitType = options.unitType ?? 'token'
-      const route = Mppx_server.create({
+      const mppx = Mppx_server.create({
         methods: [
           tempo_server.session({
             amount,
@@ -3639,7 +3639,13 @@ describe('precompile server session unit guardrails', () => {
         ],
         realm: 'api.example.com',
         secretKey: 'test-secret-key-test-secret-key-32',
-      }).session({ amount, decimals: 0, suggestedDeposit: maxDeposit.toString(), unitType })
+      })
+      const route = mppx.session({
+        amount,
+        decimals: 0,
+        suggestedDeposit: maxDeposit.toString(),
+        unitType,
+      })
 
       const handle = async (request: Request) => {
         currentPayload = undefined
@@ -3701,12 +3707,105 @@ describe('precompile server session unit guardrails', () => {
         chainState: (): ChainState => ({ settled, deposit, closeRequestedAt: 0 }),
         fetch,
         handle,
+        mppx,
         rawStore,
         get voucherPosts() {
           return voucherPosts
         },
       }
     }
+
+    test('emits settlement.success for scheduled and close settlements', async () => {
+      const callbacks: Array<{ delta: bigint; trigger: string }> = []
+      const harness = createManagedSseFetch({
+        maxDeposit: 3n,
+        settlementSchedule: { units: 2 },
+        onSessionSettlement(context) {
+          callbacks.push({ delta: context.delta, trigger: context.trigger })
+          // A throwing deprecated callback must not stop the event.
+          throw new Error('observer failed')
+        },
+      })
+      const events: unknown[] = []
+      const wildcard: string[] = []
+      harness.mppx.on('settlement.success', (context) => {
+        events.push({
+          channelId: context.channelId,
+          delta: context.delta,
+          method: context.method,
+          trigger: context.trigger,
+          txHash: typeof context.txHash,
+        })
+      })
+      harness.mppx.on('*', ({ name }) => {
+        wildcard.push(name)
+      })
+      const manager = precompileSessionManager({
+        account: payer,
+        client: createSigningClient(),
+        decimals: 0,
+        fetch: harness.fetch,
+        maxDeposit: '3',
+      })
+
+      for await (const _ of await manager.sse('https://api.example.com/stream'));
+      await manager.close()
+
+      const method = { intent: 'session', name: 'tempo' }
+      expect(callbacks).toEqual([
+        { delta: 2n, trigger: 'scheduled' },
+        { delta: 1n, trigger: 'close' },
+      ])
+      expect(events).toEqual([
+        { channelId: manager.channelId, delta: 2n, method, trigger: 'scheduled', txHash: 'string' },
+        { channelId: manager.channelId, delta: 1n, method, trigger: 'close', txHash: 'string' },
+      ])
+      expect(wildcard.filter((name) => name.startsWith('settlement.'))).toEqual([
+        'settlement.success',
+        'settlement.success',
+      ])
+    })
+
+    test('emits settlement.failed when a scheduled settlement fails', async () => {
+      const harness = createManagedSseFetch({
+        maxDeposit: 3n,
+        settlementError: new HttpRequestError({
+          details: 'settlement unavailable',
+          status: 502,
+          url: 'https://rpc.example.com',
+        }),
+        settlementSchedule: { units: 2 },
+      })
+      const failures: unknown[] = []
+      harness.mppx.on('settlement.failed', ({ chainId: failedChainId, error, method, trigger }) => {
+        failures.push({
+          chainId: failedChainId,
+          message: (error as Error).message,
+          method,
+          trigger,
+        })
+      })
+      const manager = precompileSessionManager({
+        account: payer,
+        client: createSigningClient(),
+        decimals: 0,
+        fetch: harness.fetch,
+        maxDeposit: '3',
+      })
+
+      const chunks: string[] = []
+      for await (const chunk of await manager.sse('https://api.example.com/stream')) {
+        chunks.push(chunk)
+      }
+
+      expect(chunks).toEqual(['chunk-1', 'chunk-2', 'chunk-3'])
+      expect(failures).toContainEqual({
+        chainId,
+        message: expect.stringContaining('settlement unavailable'),
+        method: { intent: 'session', name: 'tempo' },
+        trigger: 'scheduled',
+      })
+    })
 
     test('open -> stream -> need-voucher -> resume -> close', async () => {
       const harness = createManagedSseFetch({ maxDeposit: 3n })

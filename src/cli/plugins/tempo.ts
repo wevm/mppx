@@ -348,7 +348,7 @@ export function tempo() {
       const { silent, confirmEnabled, tokenSymbol, tokenDecimals, explorerUrl, shownKeys } = ctx
       const info = silent ? (_msg: string) => {} : (msg: string) => process.stderr.write(msg)
 
-      const parsed = Credential.deserialize<SessionCredentialPayload>(credential)
+      const parsed = Credential.deserializeReceived<SessionCredentialPayload>(credential)
       const challengeRequest = challenge.request as Record<string, unknown>
       const sessionMd = challengeRequest.methodDetails as
         | { escrow?: string; escrowContract?: string; chainId?: number }

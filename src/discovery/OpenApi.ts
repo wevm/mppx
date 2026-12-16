@@ -38,6 +38,7 @@ export type GenerateProxyConfig = {
   info?: { title?: string; version?: string } | undefined
   routes: Array<{
     method: string
+    parameters?: readonly Record<string, unknown>[]
     path: string
     payment: Record<string, unknown> | null
     requestBody?: Record<string, unknown>
@@ -48,6 +49,7 @@ export type GenerateProxyConfig = {
 
 type ResolvedRoute = {
   method: string
+  parameters?: readonly Record<string, unknown>[]
   path: string
   payment: Record<string, unknown> | null
   requestBody?: Record<string, unknown>
@@ -77,7 +79,8 @@ export function generate(
   const routes = config.routes.map((route) => resolveRoute(route, methodsByKey))
   return createDocument({
     info: {
-      title: config.info?.title ?? mppx.realm,
+      // `realm` is unset when it comes from the request, and OpenAPI requires a title.
+      title: config.info?.title ?? mppx.realm ?? 'API',
       version: config.info?.version ?? '1.0.0',
     },
     routes,
@@ -122,6 +125,7 @@ function createDocument(config: {
 
     if (route.payment) operation['x-payment-info'] = PaymentInfo.parse(route.payment)
     if (route.summary) operation.summary = route.summary
+    if (route.parameters?.length) operation.parameters = route.parameters
     if (route.requestBody) operation.requestBody = route.requestBody
 
     if (!paths[route.path]) paths[route.path] = {}

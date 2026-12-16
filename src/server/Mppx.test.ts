@@ -59,6 +59,9 @@ describe('create', () => {
     expect(result.challenge.headers.get(Constants.Headers.wwwAuthenticate)).toContain(
       `header="${Constants.Headers.paymentAuthorization}"`,
     )
+    expect(await result.challenge.json()).toMatchObject({
+      hint: expect.stringContaining('Payment-Authorization: Payment <credential>'),
+    })
   })
 
   test('behavior: with mcp transport', () => {
@@ -289,8 +292,9 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "payment_required",
         "detail": "Payment is required.",
-        "hint": "Use a supported wallet to pay for this resource using one of the supported payment methods returned in the WWW-Authenticate header. See https://mpp.dev/tools/wallet.md",
+        "hint": "tempo/charge: 1000000000 base units of 0x20c0000000000000000000000000000000000001. Use your wallet to review one WWW-Authenticate Challenge and create a Credential. Retry the same request with Authorization: Payment <credential>. See https://mpp.dev/tools/wallet.md",
         "instance": "[instance]",
         "status": 402,
         "title": "Payment Required",
@@ -322,8 +326,9 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
-        "detail": "Credential is malformed: Invalid base64url or JSON..",
-        "hint": "Use a supported wallet to construct valid credentials for one of the supported payment methods returned in the WWW-Authenticate header. See https://mpp.dev/tools/wallet.md",
+        "code": "malformed_credential",
+        "detail": "Credential is malformed: Invalid base64url or JSON.",
+        "hint": "If you already paid, check the payment status first. Otherwise, use your wallet to rebuild the Credential from WWW-Authenticate and retry with Authorization: Payment <credential>.",
         "instance": "[instance]",
         "status": 402,
         "title": "Malformed Credential",
@@ -398,7 +403,9 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "invalid_challenge",
         "detail": "Challenge "wrong-id" is invalid: challenge was not issued by this server.",
+        "hint": "Do not reuse this Credential. Check whether the payment settled before using a fresh Challenge from WWW-Authenticate.",
         "instance": "[instance]",
         "status": 402,
         "title": "Invalid Challenge",
@@ -783,7 +790,9 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "payment_expired",
         "detail": "[detail]",
+        "hint": "Do not reuse this Credential. Check whether the payment settled before using a fresh Challenge from WWW-Authenticate.",
         "instance": "[instance]",
         "status": 402,
         "title": "Payment Expired",
@@ -915,7 +924,9 @@ describe('request handler', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "invalid_payload",
         "detail": "[detail]",
+        "hint": "Match the Credential payload to the method and intent in WWW-Authenticate. Check whether the payment settled before retrying.",
         "instance": "[instance]",
         "status": 402,
         "title": "Invalid Payload",
@@ -1013,8 +1024,9 @@ describe('request handler (node)', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "payment_required",
         "detail": "Payment is required.",
-        "hint": "Use a supported wallet to pay for this resource using one of the supported payment methods returned in the WWW-Authenticate header. See https://mpp.dev/tools/wallet.md",
+        "hint": "tempo/charge: 1000000000 base units of 0x20c0000000000000000000000000000000000001. Use your wallet to review one WWW-Authenticate Challenge and create a Credential. Retry the same request with Authorization: Payment <credential>. See https://mpp.dev/tools/wallet.md",
         "instance": "[instance]",
         "status": 402,
         "title": "Payment Required",
@@ -1067,7 +1079,9 @@ describe('request handler (node)', () => {
     }).toMatchInlineSnapshot(`
       {
         "challengeId": "[challengeId]",
+        "code": "verification_failed",
         "detail": "[detail]",
+        "hint": "Check the payment status, amount and recipient with your wallet before paying again.",
         "instance": "[instance]",
         "status": 402,
         "title": "Verification Failed",
@@ -2568,6 +2582,17 @@ describe('compose', () => {
     expect(wwwAuth).toContain('method="beta"')
   })
 
+  test('explains mixed credential headers without directing both offers to one field', async () => {
+    const a = Mppx.create({ methods: [alphaMethod], realm, secretKey })
+    const b = Mppx.create({ methods: [betaMethod], realm, requiresAuth: true, secretKey })
+    const handler = Mppx.compose(a.charge(challengeOpts), b.charge(challengeOpts))
+    const result = await handler(new Request('https://example.com/resource'))
+    if (result.status !== 402) throw new Error()
+    const { hint } = await result.challenge.json()
+    expect(hint).toContain('header selected by that Challenge')
+    expect(hint).not.toContain('Authorization: Payment')
+  })
+
   test('selectOffers filters by method, configured request, and incoming request', async () => {
     const challenged: string[] = []
     const input = new Request('https://example.com/resource?cards=disabled', {
@@ -3425,7 +3450,7 @@ describe('compose', () => {
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
   })
 
-  test('rejects x402 offers with different digest settings advertised in one header', async () => {
+  test('keeps native challenges when x402 offers with different digest settings cannot share a header', async () => {
     const mppx = Mppx.create({ methods: [x402Method], realm, secretKey })
     const handler = mppx.compose(
       ['evm/charge', { amount: '0.01', digest: true }],
@@ -3441,11 +3466,20 @@ describe('compose', () => {
     )
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000', '20000'])
 
-    await expect(
-      handler(new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' })),
-    ).rejects.toThrow(
-      'x402 offers advertised together in a composed route must use the same `digest` setting.',
+    // With a body, only the first offer's binding fits the header; every Payment challenge stays.
+    const bodied = await handler(
+      new Request('https://example.com/resource', { body: '{"a":1}', method: 'POST' }),
     )
+    expect(bodied.status).toBe(402)
+    if (bodied.status !== 402) throw new Error()
+    expect(bodied.challenge.status).toBe(402)
+    const challenges = bodied.challenge.headers.get('WWW-Authenticate')!
+    expect(challenges.match(/Payment /g)).toHaveLength(2)
+    const bodiedRequired = x402_Header.decodePaymentRequired(
+      bodied.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(bodiedRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000'])
+    expect(bodiedRequired.error).toContain('different digest settings')
   })
 
   test('serves same-terms x402 offers with different digest settings', async () => {
@@ -3751,6 +3785,9 @@ describe('compose', () => {
     const challenges = Challenge.fromResponseList(result.challenge)
     expect(challenges).toHaveLength(1)
     expect(challenges[0]?.method).toBe('beta')
+    const { hint } = await result.challenge.json()
+    expect(hint).toContain('beta/charge')
+    expect(hint).not.toContain('alpha/charge')
   })
 
   test('applies selectOffers before Accept-Payment negotiation', async () => {
@@ -3840,6 +3877,12 @@ describe('compose', () => {
 
     const challenges = Challenge.fromResponseList(result.challenge)
     expect(challenges.map((challenge) => challenge.method)).toEqual(['beta', 'alpha'])
+    expect(await result.challenge.json()).toMatchObject({
+      challengeId: challenges[0]!.id,
+      hint: expect.stringMatching(
+        /beta\/charge: 1000 base units .* or alpha\/charge: 1000 base units/,
+      ),
+    })
   })
 
   test('applies a specific Accept-Payment opt-out before broader wildcards', async () => {
@@ -7632,5 +7675,40 @@ describe('verifyCredential', () => {
     const receipt = await mppx.verifyCredential(serialized)
 
     expect(receipt.status).toBe('success')
+  })
+})
+
+describe('route option errors', () => {
+  test('keep a hostile record key and message on one line', () => {
+    const method = Method.toServer(
+      Method.from({
+        name: 'foo',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ sig: z.string() }) },
+          request: z.object({
+            amount: z.string(),
+            metadata: z.record(z.string(), z.string()),
+          }),
+        },
+      }),
+      {
+        verify: async () => ({
+          method: 'foo',
+          status: 'success' as const,
+          reference: '0x1',
+          timestamp: new Date().toISOString(),
+        }),
+      },
+    )
+    const mppx = Mppx.create({ methods: [method], secretKey, realm })
+    let message = ''
+    try {
+      ;(mppx as any).charge({ amount: '1', metadata: { 'a\nforged line': 1 } })
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toMatch(/^Invalid foo\/charge route options\. metadata\."a\\nforged line": /)
+    expect(message).not.toContain('\n')
   })
 })

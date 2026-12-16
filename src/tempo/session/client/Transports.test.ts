@@ -24,17 +24,20 @@ import {
   consumeSseSessionResponse,
   createActiveSocketSession,
   driveSseResponse,
+  inCurrency,
   isExpectedSocketReceipt,
   managementInput,
   openSseSession,
   openWebSocketSession,
   postTopUp,
   prepareWebSocketSession,
+  probeWebSocketSession,
   readNeedVoucherEventAmounts,
   resolveManualTopUp,
   resolveNeedVoucherContext,
   resolveRetryHttpPaymentContext,
   retryHttpPaymentRequired,
+  selectSessionChallenge,
   validateSocketCloseReadyReceipt,
   validateSocketPaymentReceipt,
   webSocketProbeUrl,
@@ -256,6 +259,125 @@ describe('HttpManagement', () => {
           response: response402(challenge(snapshot())),
         }),
       ).toBeUndefined()
+    })
+
+    describe('with one session challenge per currency', () => {
+      const ousd = '0x20c0000000000000000000000000000000000002' as Address
+      /** The same challenge in another currency, as a server offering several currencies sends. */
+      function inOusd(challenge_: TempoSessionChallenge, id = 'challenge-ousd') {
+        return {
+          ...challenge_,
+          id,
+          request: { ...challenge_.request, currency: ousd },
+        } as TempoSessionChallenge
+      }
+      function response402s(...challenges: TempoSessionChallenge[]) {
+        const headers = new Headers()
+        for (const challenge_ of challenges)
+          headers.append(Constants.Headers.wwwAuthenticate, Challenge.serialize(challenge_))
+        return new Response(null, { status: 402, headers })
+      }
+
+      test('selectSessionChallenge takes the first accepted session challenge', () => {
+        const challenges = [inOusd(challenge()), challenge()]
+        expect(selectSessionChallenge(challenges)?.id).toBe('challenge-ousd')
+        expect(selectSessionChallenge(challenges, inCurrency(token))?.id).toBe('challenge-1')
+        expect(selectSessionChallenge(challenges, inCurrency(token.toUpperCase()))?.id).toBe(
+          'challenge-1',
+        )
+        expect(selectSessionChallenge(challenges, () => false)).toBeUndefined()
+        expect(
+          selectSessionChallenge([
+            { ...challenge(), intent: Constants.Intents.charge } as never,
+            challenge(),
+          ])?.id,
+        ).toBe('challenge-1')
+      })
+
+      test('resolves retry context from the challenge that snapshots the channel', () => {
+        const entry = channel()
+        expect(
+          resolveRetryHttpPaymentContext({
+            channel: entry,
+            response: response402s(inOusd(challenge()), challenge(snapshot())),
+          }),
+        ).toMatchObject({ challenge: { id: 'challenge-1' }, snapshot: { channelId } })
+      })
+
+      test('postTopUp retries with the challenge in the channel currency', async () => {
+        const createSessionCredential = vi.fn(async (challenge_) => `top-up-${challenge_.id}`)
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(
+            response402s(inOusd(challenge()), { ...challenge(), id: 'challenge-usd' } as never),
+          )
+          .mockResolvedValueOnce(
+            new Response(null, {
+              status: 204,
+              headers: {
+                [Constants.Headers.paymentReceipt]: receiptHeader(8n, 5n, 'challenge-usd'),
+              },
+            }),
+          )
+
+        await postTopUp({
+          additionalDeposit: 3n,
+          challenge: challenge(),
+          channel: channel(),
+          channelId,
+          createSessionCredential,
+          fetch,
+          input: 'https://example.test/resource',
+        })
+
+        expect(createSessionCredential.mock.calls[1]?.[0]).toMatchObject({ id: 'challenge-usd' })
+      })
+
+      test('closeHttpSession retries with the challenge in the channel currency', async () => {
+        const createSessionCredential = vi.fn(async (challenge_) => `close-${challenge_.id}`)
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(
+            response402s(inOusd(challenge()), { ...challenge(), id: 'challenge-2' } as never),
+          )
+          .mockResolvedValueOnce(
+            new Response(null, {
+              status: 200,
+              headers: { [Constants.Headers.paymentReceipt]: receiptHeader(5n, 5n, 'challenge-2') },
+            }),
+          )
+
+        await closeHttpSession({
+          createSessionCredential,
+          fetch,
+          lastUrl: 'https://example.test/resource',
+          signedCloseAmount: '5',
+          target: { challenge: challenge(), channel: channel(), channelId },
+        })
+
+        expect(createSessionCredential.mock.calls[1]?.[0]).toMatchObject({ id: 'challenge-2' })
+      })
+
+      test('probeWebSocketSession selects the challenge the client accepts', async () => {
+        const fetch = async () => response402s(challenge(), inOusd(challenge()))
+
+        const first = await probeWebSocketSession({ fetch, input: 'wss://example.test/socket' })
+        const accepted = await probeWebSocketSession({
+          acceptChallenge: inCurrency(ousd),
+          fetch,
+          input: 'wss://example.test/socket',
+        })
+
+        expect(first.challenge.id).toBe('challenge-1')
+        expect(accepted.challenge.id).toBe('challenge-ousd')
+        await expect(
+          probeWebSocketSession({
+            acceptChallenge: () => false,
+            fetch,
+            input: 'wss://example.test/socket',
+          }),
+        ).rejects.toThrow('No session challenge from this WebSocket URL is acceptable')
+      })
     })
 
     test.each([undefined, false, { fallback: false, maxAmountIn: 5n }] as const)(

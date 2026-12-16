@@ -79,6 +79,7 @@ import {
   type TopUpRequirement,
 } from './Transports.js'
 import {
+  inCurrency,
   openWebSocketSession,
   prepareWebSocketSession,
   probeWebSocketSession,
@@ -198,6 +199,13 @@ export function mergeSessionCredentialContext(
 
 function resolveSessionManagerConfig(parameters: sessionManager.Parameters): SessionManagerConfig {
   const decimals = parameters.decimals ?? 6
+  // The manager parses `maxDeposit` and `topUpAmount` with `decimals`, and the session method
+  // with each token's own decimals, so they must agree for every token currency.
+  for (const currency of parameters.currencies ?? [])
+    if (typeof currency !== 'string' && currency.decimals !== decimals)
+      throw new Error(
+        `sessionManager currencies must use \`decimals\` (${decimals}); a token has ${currency.decimals}. Set \`decimals\` to match.`,
+      )
   const WebSocket =
     parameters.webSocket ??
     (globalThis as typeof globalThis & { WebSocket?: WebSocketConstructor }).WebSocket
@@ -435,6 +443,7 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
     account: parameters.account,
     allowCustomEscrow,
     autoSwap: parameters.autoSwap,
+    currencies: parameters.currencies,
     getClient: parameters.client ? () => parameters.client! : parameters.getClient,
     resolveAccount: parameters.resolveAccount,
     escrow: parameters.escrow,
@@ -1123,6 +1132,8 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
       const liveHint = runtime.channel?.opened ? runtime.channel.channelId : undefined
 
       const prepared = await prepareWebSocketSession({
+        // The first session challenge this client can pay, such as one in an allowed currency.
+        acceptChallenge: (challenge) => method.canHandleChallenge?.({ challenge }) ?? true,
         async createSessionCredential(challenge, context) {
           runtime.lastChallenge = challenge
           await MethodChallenge.handle(method, {
@@ -1159,6 +1170,10 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
         },
         async refreshChallenge() {
           const refreshed = await probeWebSocketSession({
+            // The open socket's channel keeps its currency.
+            acceptChallenge: runtime.channel?.descriptor
+              ? inCurrency(runtime.channel.descriptor.token)
+              : (challenge) => method.canHandleChallenge?.({ challenge }) ?? true,
             fetch: config.fetch,
             input: httpUrl,
             probeInit: requestInitWithSessionHint(
@@ -1264,6 +1279,14 @@ export namespace sessionManager {
       allowCustomEscrow?: boolean | undefined
       /** Automatically acquire the session currency from fallback stablecoins before open/top-up. */
       autoSwap?: sessionPlugin.Parameters['autoSwap']
+      /**
+       * Allowlist of currencies this client opens sessions in: TIP-20 addresses, compared
+       * case-insensitively, or `viem/tokens` tokens. Offers in other currencies are skipped, over
+       * HTTP and when opening a WebSocket, so the client opens its channel in the server's first
+       * offer in an allowed currency rather than its first offer. Tokens must have `decimals`
+       * decimals, which `maxDeposit` and `topUpAmount` are parsed with. @default every currency
+       */
+      currencies?: sessionPlugin.Parameters['currencies']
       /** Enables same-route HEAD bootstrap from a server session snapshot before opening a new channel. */
       bootstrap?: boolean | undefined
       /**

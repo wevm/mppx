@@ -151,7 +151,12 @@ export type Mppx<
     name: name,
     handler: Fetch.ClientEventHandler<FlattenMethods<methods>, name, EventResponseOf<transport>>,
   ): Fetch.Unsubscribe
-  /** Register a handler for received payment challenges. */
+  /**
+   * Register a handler for received payment challenges.
+   *
+   * @deprecated Use `mppx.on('challenge.received', handler)`. Returning a credential from the
+   * handler is also deprecated: decide how to pay in `onChallenge`.
+   */
   onChallengeReceived(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -159,7 +164,11 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for created credentials. */
+  /**
+   * Register a handler for created credentials.
+   *
+   * @deprecated Use `mppx.on('credential.created', handler)`. Will be removed in a later release.
+   */
   onCredentialCreated(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -167,7 +176,11 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for failed automatic payment handling. */
+  /**
+   * Register a handler for failed automatic payment handling.
+   *
+   * @deprecated Use `mppx.on('payment.failed', handler)`. Will be removed in a later release.
+   */
   onPaymentFailed(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -175,7 +188,11 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for payment retry responses. */
+  /**
+   * Register a handler for payment retry responses.
+   *
+   * @deprecated Use `mppx.on('payment.response', handler)`. Will be removed in a later release.
+   */
   onPaymentResponse(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -364,7 +381,11 @@ export function create<
       if (!selected)
         throw new Error(
           Challenge.withSkippedChallenges(
-            `No method found for challenges: ${challenges.map((challenge) => `${challenge.method}.${challenge.intent}`).join(', ')}. Available: ${methods.map((m) => `${m.name}.${m.intent}`).join(', ')}`,
+            AcceptPayment.noMethodFoundMessage(
+              challenges,
+              methods,
+              selectionContext ?? AcceptPayment.deferredContext,
+            ),
             Fetch.skippedChallengeCount(response),
           ),
         )
@@ -509,6 +530,7 @@ export function create<
       input,
       maxRedirects,
       identity: identityClient,
+      requireHttps,
     })
     const requestInit = requestToInit(preparedHttp.replayRequest, preparedHttp.body)
     if (
@@ -705,6 +727,9 @@ export declare namespace create {
      * Called when a 402 challenge is received and no event handler supplies a credential, before
      * paying. Return a credential to send it, `undefined` to pay with the method's default
      * credential, or `false` to decline: nothing is paid and the 402 response is returned.
+     *
+     * This is the one place to decide whether and how to pay. Use events (`mppx.on(...)`) only to
+     * observe payments.
      */
     onChallenge?:
       | ((
@@ -726,10 +751,11 @@ export declare namespace create {
     polyfill?: boolean | undefined
     /**
      * Throws instead of paying when the Credential would go to a plain `http:` URL, in `fetch`
-     * and `prepareRequest`, or when `prepareRequest` reached the Challenge through a redirect
-     * from one. `preparePayment` and `createCredential` throw when the Response's URL, or the
-     * `request` option's, is plain `http:`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`)
-     * stay allowed.
+     * and `prepareRequest`. `prepareRequest` also refuses a plain `http:` URL, or a redirect to
+     * one, before sending it, so the unpaid request never goes out in the clear.
+     * `preparePayment` and `createCredential` throw when the Response's URL, or the `request`
+     * option's, is plain `http:`. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) stay
+     * allowed.
      * @default true when the `MPP_REQUIRE_HTTPS` environment variable is `1` or `true`, else false
      */
     requireHttps?: boolean | undefined
@@ -774,6 +800,8 @@ async function prepareHttpRequest(parameters: {
   input: RequestInfo | URL
   maxRedirects: number
   identity: IdentityClient.Client | undefined
+  /** Refuses each plain `http:` hop before sending it, not only once a Challenge arrives. */
+  requireHttps: boolean
 }): Promise<{
   body: BodyInit | undefined
   /** Retry headers the final attempt carried, which the paid attempt carries too. */
@@ -783,8 +811,16 @@ async function prepareHttpRequest(parameters: {
   response: Response
   redirects: readonly PreparedRequest.Redirect[]
 }> {
-  const { acceptPayment, acceptPaymentPolicy, fetch, identity, init, input, maxRedirects } =
-    parameters
+  const {
+    acceptPayment,
+    acceptPaymentPolicy,
+    fetch,
+    identity,
+    init,
+    input,
+    maxRedirects,
+    requireHttps,
+  } = parameters
   if (!Number.isInteger(maxRedirects) || maxRedirects < 0)
     throw new TypeError('maxRedirects must be a non-negative integer.')
 
@@ -799,6 +835,8 @@ async function prepareHttpRequest(parameters: {
   const redirects: PreparedRequest.Redirect[] = []
 
   for (;;) {
+    // A plain-HTTP hop would carry the caller's headers and body in the clear, paid or not.
+    if (requireHttps) Https.assertSecureUrl(request.url, 'a payment request')
     request = withAcceptPayment(request, acceptPayment, explicitAcceptPayment, acceptPaymentPolicy)
     const {
       request: sentRequest,
@@ -839,6 +877,13 @@ async function prepareHttpRequest(parameters: {
 
     const from = new URL(request.url)
     const to = new URL(location, from)
+    if (requireHttps)
+      try {
+        Https.assertSecureUrl(to, 'a payment request')
+      } catch (error) {
+        await response.body?.cancel()
+        throw error
+      }
     if (from.protocol === 'https:' && to.protocol !== 'https:') {
       await response.body?.cancel()
       throw new Error(`Payment request refused HTTPS downgrade redirect to ${to.href}`)

@@ -503,3 +503,27 @@ describe('authorization size limits', () => {
     expect(Credential.deserialize(header).challenge).toEqual(challenge)
   })
 })
+
+describe('Credential wire grammar', () => {
+  const header = Credential.serialize({ challenge, payload: {} })
+  const standard = Credential.serialize({ challenge, payload: { text: '~~~???' } })
+    .replaceAll('-', '+')
+    .replaceAll('_', '/')
+  test('accepts multiple spaces and a case-insensitive scheme', () => {
+    expect(Credential.deserialize(header.replace('Payment ', 'pAyMeNt   ')).challenge.method).toBe(
+      'tempo',
+    )
+  })
+  test.each([header.replace(' ', '\t'), header + '=', standard])(
+    'rejects legacy encoding outside the server',
+    (value) => {
+      expect(() => Credential.deserialize(value)).toThrow()
+      const request = new Request('https://example.com', { headers: { Authorization: value } })
+      expect(Credential.fromRequest(request).challenge.method).toBe('tempo')
+    },
+  )
+  test.each(['Tempo', 'tempo1', 'tempo:charge'])('rejects method %s', (method) => {
+    const value = Credential.serialize({ challenge: { ...challenge, method }, payload: {} })
+    expect(() => Credential.deserialize(value)).toThrow()
+  })
+})

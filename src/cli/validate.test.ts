@@ -109,6 +109,7 @@ async function serve(argv: string[]) {
     const { Cli } = await import('incur')
     const cli = Cli.create('mppx', {})
     cli.command(validate)
+    if (argv[0] === 'inspect') cli.command((await import('./validate/inspect.js')).default)
     await cli.serve(argv, {
       stdout(s: string) {
         output += s
@@ -421,13 +422,14 @@ describe('validate: faucet balance polling', () => {
     try {
       await vi.waitFor(() => expect(getBalanceMock).toHaveBeenCalled())
       await vi.advanceTimersByTimeAsync((attempts - 1) * 500)
-      expect(getBalanceMock).toHaveBeenCalledTimes(attempts)
     } finally {
       vi.useRealTimers()
       await result
     }
     const { exitCode } = await result
     expect(exitCode ?? 0).toBe(0)
+    // After the funded balance appears, the payment step reads it once more.
+    expect(getBalanceMock).toHaveBeenCalledTimes(attempts + 1)
   })
 })
 
@@ -771,6 +773,64 @@ describe('validate: error handling', () => {
 })
 
 describe('validate: --endpoint flag', () => {
+  test('validates a route URL directly without discovery', { timeout: 15_000 }, async () => {
+    const challenge = makeChallenge()
+    const paths: string[] = []
+    const server = await testServer((req, res) => {
+      const url = new URL(req.url!, 'http://localhost')
+      paths.push(`${req.method} ${url.pathname}`)
+      if (url.pathname !== '/paid') {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      res.writeHead(402, { [Constants.Headers.wwwAuthenticate]: Challenge.serialize(challenge) })
+      res.end()
+    })
+    const { output } = await serve(['validate', `${server.url}/paid`, '--outputJson'])
+    const result = JSON.parse(output.slice(output.indexOf('{'), output.lastIndexOf('}') + 1))
+    expect(result.discovery.direct).toBe(true)
+    expect(result.discovery.checks).toContainEqual(
+      expect.objectContaining({ label: 'Document found', severity: 'warn' }),
+    )
+    expect(result.endpoints[0]).toMatchObject({ method: 'GET', path: '/paid' })
+    expect(result.endpoints[0].challenge).toContainEqual(
+      expect.objectContaining({ label: 'Challenge parseable', severity: 'pass' }),
+    )
+    expect(result.suggestions).not.toContain(missingDiscoverySuggestion)
+    expect(paths).toContain('GET /paid')
+  })
+
+  test('keeps the route URL query when validating directly', { timeout: 15_000 }, async () => {
+    const challenge = makeChallenge()
+    const urls: string[] = []
+    const server = await testServer((req, res) => {
+      urls.push(req.url!)
+      if (!req.url!.startsWith('/paid')) {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      res.writeHead(402, { [Constants.Headers.wwwAuthenticate]: Challenge.serialize(challenge) })
+      res.end()
+    })
+    await serve(['validate', `${server.url}/paid?sku=123`, '--outputJson'])
+    expect(urls).toContain('/paid?sku=123')
+  })
+
+  test(
+    'fails a directly validated route with no Payment challenge',
+    { timeout: 15_000 },
+    async () => {
+      const server = await testServer((_req, res) => {
+        res.writeHead(_req.url === '/health' ? 200 : 404)
+        res.end()
+      })
+      const { exitCode } = await serve(['validate', `${server.url}/health`, '--outputJson'])
+      expect(exitCode).toBe(1)
+    },
+  )
+
   test('checks discovery even with --endpoint', { timeout: 15_000 }, async () => {
     const challenge = makeChallenge()
     const server = await testServer((_req, res) => {
@@ -1686,5 +1746,51 @@ describe('validateStream: custom payment validator', () => {
     const { paymentSuccessLabel } = await import('../validation/index.js')
     const event = await paymentEvent(async () => [{ severity: 'pass', label: paymentSuccessLabel }])
     expect(event.succeeded).toBe(true)
+  })
+})
+
+test('inspect: prepares one Moderato Credential and replays the exact bytes only after a valid Receipt', async () => {
+  const { Actions } = await import('viem/tempo')
+  const fund = vi.mocked(Actions.faucet.fund)
+  fund.mockClear()
+  const offer = makeChallenge({ header: 'Payment-Authorization' })
+  const credentials: string[] = []
+  const server = await testServer((req, res) => {
+    const value = req.headers['payment-authorization']
+    if (typeof value === 'string') credentials.push(value)
+    if (credentials.length === 1) {
+      res.writeHead(200, {
+        'Payment-Receipt': Receipt.serialize({
+          method: 'tempo',
+          status: 'success',
+          reference: '0x' + '12'.repeat(32),
+          timestamp: new Date().toISOString(),
+        }),
+      })
+    } else {
+      res.writeHead(402, {
+        'WWW-Authenticate': Challenge.serialize({
+          ...offer,
+          id: credentials.length ? 'next' : offer.id,
+        }),
+      })
+    }
+    res.end()
+  })
+  const { output } = await serve(['inspect', server.url, '--pay-testnet', '--replay', '-j'])
+  expect(fund).toHaveBeenCalledOnce()
+  expect(credentials).toHaveLength(2)
+  expect(credentials[0]).toBe(credentials[1])
+  expect(output).not.toContain(credentials[0]!)
+  expect(output).not.toContain('12'.repeat(32))
+  expect(JSON.parse(output)).toMatchObject({
+    outcome: 'replay rejected',
+    payment: 'testnet Receipt parsed',
+    timeline: [
+      { status: 402 },
+      { probe: 'prepare testnet payment' },
+      { status: 200, receipt: true },
+      { status: 402 },
+    ],
   })
 })

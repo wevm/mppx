@@ -610,7 +610,7 @@ export function sessionManager(parameters: sessionManager.Parameters): SessionMa
       wsDeliveredChunks = 0n
       wsTickCost = BigInt(challenge.request.amount as string)
       const openCredential =
-        PaymentCredential.deserialize<LegacySessionCredentialPayload>(credential)
+        PaymentCredential.deserializeReceived<LegacySessionCredentialPayload>(credential)
       activeSocketChannelId = openCredential.payload.channelId
       const rawSocket = new WebSocketImpl(wsUrl, protocols)
       activeSocket = rawSocket

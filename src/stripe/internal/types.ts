@@ -17,6 +17,8 @@ export type StripeClient = {
       status: string
       lastResponse?: { headers?: Record<string, string> }
     }>
+    /** Reads a PaymentIntent's current status, to recover a charge whose outcome was unknown. */
+    retrieve?(...args: any[]): Promise<{ id: string; status: string }>
   }
   rawRequest?(method: string, path: string, params?: any, options?: any): Promise<any>
 }

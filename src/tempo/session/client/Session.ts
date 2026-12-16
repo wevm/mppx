@@ -1,4 +1,4 @@
-import { type Address, parseUnits } from 'viem'
+import { type Address, type Hex, parseUnits } from 'viem'
 import { tempo as tempo_chain } from 'viem/chains'
 
 import * as MethodChallenge from '../../../client/internal/MethodChallenge.js'
@@ -7,6 +7,7 @@ import * as Constants from '../../../Constants.js'
 import * as Credential from '../../../Credential.js'
 import * as Currency from '../../../Currency.js'
 import * as AcceptPayment from '../../../internal/AcceptPayment.js'
+import type { MaybePromise } from '../../../internal/types.js'
 import * as Method from '../../../Method.js'
 import * as Account from '../../../viem/Account.js'
 import * as Client from '../../../viem/Client.js'
@@ -27,6 +28,7 @@ import {
 import { serializeCredential, type ChannelEntry } from './ChannelOps.js'
 import {
   createChannelStore,
+  deleteChannel,
   entryKey,
   persistChannel,
   withFundingLock,
@@ -244,6 +246,7 @@ export function session(parameters: session.Parameters = {}) {
     getClient: getClientParameter,
     maxDeposit: maxDepositParameter,
     topUpAmount: topUpAmountParameter,
+    onChannelOpening,
     onChannelUpdate,
     resolveAccount,
   } = parameters
@@ -387,10 +390,11 @@ export function session(parameters: session.Parameters = {}) {
           }
         }
         let pendingOpen: ChannelEntry | undefined
-        // Defer opens only when low-level Fetch owns the response lifecycle.
-        // SessionManager unregisters this hook and keeps its existing transaction boundary.
+        // Defer opens when low-level Fetch owns the response lifecycle, or until
+        // `onChannelOpening` accepts them, so an aborted open is never stored or reported.
+        // SessionManager unregisters the Fetch hook and keeps its existing transaction boundary.
         const credentialSink =
-          attempt && plan.type === 'open'
+          (attempt || onChannelOpening) && plan.type === 'open'
             ? {
                 store: {
                   get: (key: string) => store.get(key),
@@ -413,6 +417,32 @@ export function session(parameters: session.Parameters = {}) {
           resolved.chainId,
           plan.account,
         )
+        if (
+          onChannelOpening &&
+          payload.action === 'open' &&
+          pendingOpen?.channelId.toLowerCase() === payload.channelId.toLowerCase()
+        ) {
+          const opening = pendingOpen
+          const prior = await store.get(resolved.key)
+          try {
+            // Throwing aborts the credential before the open is stored or reported.
+            await onChannelOpening({ entry: opening, transaction: payload.transaction })
+          } catch (error) {
+            // The open is never sent: undo an entry the hook stored for it in the channel store.
+            const current = await store.get(resolved.key)
+            if (current?.channelId.toLowerCase() === opening.channelId.toLowerCase()) {
+              if (prior && prior.channelId.toLowerCase() !== opening.channelId.toLowerCase())
+                await persistChannel(store, prior)
+              else await deleteChannel(store, resolved.key)
+            }
+            throw error
+          }
+        }
+        if (!attempt && pendingOpen) {
+          // Without a Fetch attempt, the accepted open is stored as soon as it is returned.
+          await persistChannel(store, pendingOpen)
+          sink.notifyUpdate(pendingOpen)
+        }
         if (attempt && pendingOpen) {
           const opened = pendingOpen
           attempt.settle = async (outcome) => {
@@ -589,7 +619,7 @@ export function session(parameters: session.Parameters = {}) {
       if (!isTip1034SessionChallenge(challenge)) return response
       if (!isEventStream(response)) {
         const credentialContext = requireSessionCredentialContext(
-          Credential.deserialize(credential).payload,
+          Credential.deserializeReceived(credential).payload,
         )
         if (
           credentialContext.action === 'open' &&
@@ -648,6 +678,13 @@ export function session(parameters: session.Parameters = {}) {
 
 /** Type helpers for the low-level TIP-1034 session client method. */
 export declare namespace session {
+  /** A channel open whose credential is signed but not yet sent. */
+  type ChannelOpening = {
+    /** The channel entry the open commits: channel ID, descriptor, deposit, escrow and chain. */
+    entry: ChannelEntry
+    /** The signed open transaction carried by the credential. */
+    transaction: Hex
+  }
   type ResolveAccount = ResolveAccount_
   type ResolveAccountInfo = ResolveAccountInfo_
 
@@ -716,6 +753,15 @@ export declare namespace session {
        * a bounded server `suggestedDeposit` is preferred, then the exact shortfall.
        */
       topUpAmount?: string | undefined
+      /**
+       * Called with a new channel's entry and signed open transaction after the open credential
+       * is signed and before it is returned to be sent. Persist the entry here, in a recovery
+       * record of your own rather than `channelStore` (whose entries the session treats as
+       * opened), to recover the channel if the response is lost: the open may still land on chain
+       * until its `validBefore`. Throwing aborts the credential, so it is never sent, and undoes
+       * an entry the hook stored for it in `channelStore`.
+       */
+      onChannelOpening?: ((opening: ChannelOpening) => MaybePromise<void>) | undefined
       /** Called whenever channel state changes. */
       onChannelUpdate?: ((entry: ChannelEntry) => void) | undefined
       /** Selects the account that signs this session credential after the challenge is known. */

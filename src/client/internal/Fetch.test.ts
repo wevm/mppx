@@ -2718,6 +2718,243 @@ describe('Fetch.from: 402 retry path', () => {
     expect(createCredential).toHaveBeenCalledTimes(payments)
   })
 
+  describe('payment-expired answering a sent Credential', () => {
+    /** A 402 payment-expired problem that offers the given Challenges. */
+    function makeExpired402(ids: readonly string[]) {
+      const headers = new Headers({ 'Content-Type': 'application/problem+json' })
+      for (const id of ids)
+        headers.append('WWW-Authenticate', make402({ id }).headers.get('WWW-Authenticate')!)
+      return new Response(
+        JSON.stringify({
+          status: 402,
+          title: 'Payment Expired',
+          type: 'https://paymentauth.org/problems/payment-expired',
+        }),
+        { headers, status: 402 },
+      )
+    }
+
+    // A paid request sent again after its Challenge expired gets the same answer, so it doesn't
+    // say whether the Credential settled: paying the fresh Challenge could pay twice.
+    test.each([
+      { name: 'a fresh Challenge', offers: ['fresh'] },
+      { name: 'a fresh Challenge before the same one', offers: ['fresh', 'first'] },
+    ])('does not pay $name and returns the 402', async ({ offers }) => {
+      const createCredential = vi.fn(
+        async ({ challenge }: { challenge: Challenge.Challenge }) => `credential-${challenge.id}`,
+      )
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return make402({ id: 'first' })
+        if (requests.length === 2) return makeExpired402(offers)
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(402)
+      expect(((await response.json()) as { type: string }).type).toBe(
+        'https://paymentauth.org/problems/payment-expired',
+      )
+      expect(createCredential.mock.calls.map((call) => call[0].challenge.id)).toEqual(['first'])
+      expect(requests).toHaveLength(2)
+    })
+
+    test('sends the same Credential again when its Challenge is offered again', async () => {
+      const createCredential = vi.fn(
+        async ({ challenge }: { challenge: Challenge.Challenge }) => `credential-${challenge.id}`,
+      )
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return make402({ id: 'first' })
+        if (requests.length === 2) return makeExpired402(['first', 'fresh'])
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(requests.map((headers) => headers.get('Authorization'))).toEqual([
+        null,
+        'credential-first',
+        'credential-first',
+      ])
+    })
+
+    test('sends the same Credential again after its Challenge has expired', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const expires = new Date(Date.now() + 60_000).toISOString()
+        const createCredential = vi.fn(
+          async ({ challenge }: { challenge: Challenge.Challenge }) => `credential-${challenge.id}`,
+        )
+        const requests: Headers[] = []
+        const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+          requests.push(new Headers(init?.headers))
+          if (requests.length === 1) return make402({ expires, id: 'first' })
+          if (requests.length === 2) {
+            vi.setSystemTime(Date.now() + 120_000)
+            const expired = makeExpired402([])
+            expired.headers.append(
+              'WWW-Authenticate',
+              make402({ expires, id: 'first' }).headers.get('WWW-Authenticate')!,
+            )
+            return expired
+          }
+          return new Response('OK')
+        }
+
+        const fetch = Fetch.from({
+          fetch: mockFetch,
+          methods: [{ ...noopMethod, createCredential }],
+        })
+        const response = await fetch('https://example.com/api')
+
+        expect(response.status).toBe(200)
+        expect(createCredential).toHaveBeenCalledOnce()
+        expect(requests.map((headers) => headers.get('Authorization'))).toEqual([
+          null,
+          'credential-first',
+          'credential-first',
+        ])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    test('does not pay a fresh Challenge a later 402 offers after the Credential is sent again', async () => {
+      const createCredential = vi.fn(
+        async ({ challenge }: { challenge: Challenge.Challenge }) => 'credential-' + challenge.id,
+      )
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return make402({ id: 'first' })
+        if (requests.length === 2) return makeExpired402(['first'])
+        if (requests.length === 3) return make402({ id: 'fresh' })
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(402)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(requests.map((headers) => headers.get('Authorization'))).toEqual([
+        null,
+        'credential-first',
+        'credential-first',
+      ])
+    })
+
+    test.each([
+      { name: 'createCredential()', override: false },
+      { name: 'createCredential(context)', override: true },
+    ])('settles the attempt of a Credential from $name sent again', async ({ override }) => {
+      const settlements: string[] = []
+      let opens = 0
+      const method = {
+        ...noopMethod,
+        async createCredential(parameters: object) {
+          const attempt = MethodResponse.getAttempt(parameters)
+          const channel = ++opens
+          if (attempt)
+            attempt.settle = (outcome) => {
+              settlements.push(`${channel}:${outcome.status}`)
+              return outcome.status !== 'pending'
+            }
+          return `open-${channel}`
+        },
+      }
+      MethodChallenge.register(method, () => undefined)
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return make402({ id: 'first' })
+        if (requests.length === 2) return makeExpired402(['first'])
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [MethodResponse.register(method, ({ response }) => response)],
+        ...(override
+          ? {
+              onChallenge: async (_challenge, { createCredential }) =>
+                createCredential({ account: 'override' } as never),
+            }
+          : {}),
+      })
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(200)
+      expect(requests.map((headers) => headers.get('Authorization'))).toEqual([
+        null,
+        'open-1',
+        'open-1',
+      ])
+      expect(settlements).toEqual(['1:pending', '1:accepted'])
+    })
+
+    test('leaves a Credential the caller attached to the caller', async () => {
+      const createCredential = vi.fn(
+        async ({ challenge }: { challenge: Challenge.Challenge }) => `credential-${challenge.id}`,
+      )
+      const attached = Credential.serialize({
+        challenge: Challenge.fromResponse(make402({ id: 'attached' })),
+        payload: { signature: '0x1234', type: 'transaction' },
+      })
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return makeExpired402(['fresh'])
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { Authorization: attached },
+      })
+
+      expect(response.status).toBe(200)
+      expect(createCredential.mock.calls.map((call) => call[0].challenge.id)).toEqual(['fresh'])
+      expect(requests).toHaveLength(2)
+    })
+
+    test('reads the problem body once', async () => {
+      const json = vi.spyOn(Response.prototype, 'json')
+      try {
+        let n = 0
+        const fetch = Fetch.from({
+          fetch: async () => (++n === 1 ? make402({ id: 'first' }) : makeExpired402(['fresh'])),
+          methods: [{ ...noopMethod, createCredential: async () => 'credential-first' }],
+        })
+        const response = await fetch('https://example.com/api')
+        expect(response.status).toBe(402)
+        expect(json).toHaveBeenCalledTimes(1)
+      } finally {
+        json.mockRestore()
+      }
+    })
+  })
+
   test('does not pay a new Challenge after a bodiless 402 to a paid HEAD retry', async () => {
     const createCredential = vi.fn(async () => 'credential')
     let requests = 0
@@ -3111,38 +3348,53 @@ describe('Fetch.from: 402 retry path', () => {
     },
   )
 
-  test('throws PaymentOutcomeUnknownError for a caller-attached Tempo broadcast credential even when the server offers another method', async () => {
-    const createCredential = vi.fn(async () => 'second-credential')
-    const priorChallenge = Challenge.from({
-      id: 'prior-tempo-push',
-      intent: 'charge',
-      method: 'tempo',
-      realm: 'example.com',
-      request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
-    })
-    const attachedCredential = Credential.serialize({
-      challenge: priorChallenge,
-      payload: { hash: '0xtempo-broadcast', type: 'hash' },
-    })
-    const mockFetch = vi.fn(async () => make402({ id: 'fresh-other' }))
-    const fetch = Fetch.from({
-      fetch: mockFetch as typeof globalThis.fetch,
-      methods: [{ ...noopMethod, createCredential }],
-    })
+  test.each([false, true])(
+    'throws PaymentOutcomeUnknownError for a caller-attached Tempo broadcast credential even when the server offers another method (failed body: %s)',
+    async (failedBody) => {
+      const createCredential = vi.fn(async () => 'second-credential')
+      const priorChallenge = Challenge.from({
+        id: 'prior-tempo-push',
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'example.com',
+        request: { amount: '100', currency: '0x0000000000000000000000000000000000000001' },
+      })
+      const attachedCredential = Credential.serialize({
+        challenge: priorChallenge,
+        payload: { hash: '0xtempo-broadcast', type: 'hash' },
+      })
+      const mockFetch = vi.fn(async () => make402({ id: 'fresh-other' }))
+      const fetch = Fetch.from({
+        fetch: mockFetch as typeof globalThis.fetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
 
-    const error = await fetch('https://example.com/api', {
-      headers: { Authorization: attachedCredential },
-    }).catch((e) => e)
+      const input = new Request('https://example.com/api', {
+        headers: { Authorization: attachedCredential },
+        ...(failedBody
+          ? {
+              method: 'POST',
+              duplex: 'half',
+              body: new ReadableStream({
+                start(controller) {
+                  controller.error(new Error('upload failed'))
+                },
+              }),
+            }
+          : {}),
+      })
+      const error = await fetch(input).catch((e) => e)
 
-    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
-    expect(error).toMatchObject({
-      challenge: { id: 'prior-tempo-push' },
-      credential: attachedCredential,
-      transactionHash: '0xtempo-broadcast',
-    })
-    expect(createCredential).not.toHaveBeenCalled()
-    expect(mockFetch).toHaveBeenCalledTimes(1)
-  })
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'prior-tempo-push' },
+        credential: attachedCredential,
+        transactionHash: '0xtempo-broadcast',
+      })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    },
+  )
 
   test.each([
     {
@@ -3385,6 +3637,26 @@ describe('Fetch.from: 402 retry path', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1)
     },
   )
+
+  test('keeps inherited redirect and signal options when copying a binary upload', async () => {
+    const { signal } = new AbortController()
+    const init = Object.create({ method: 'POST', redirect: 'error', signal })
+    Object.defineProperty(init, 'credentials', { value: 'omit' })
+    init.body = new Uint8Array([1, 2])
+    const mockFetch = vi.fn(async (_input: unknown, options?: RequestInit) => {
+      expect(options).toMatchObject({
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        credentials: 'omit',
+      })
+      expect(options?.body).not.toBe(init.body)
+      return new Response()
+    })
+    const fetch = Fetch.from({ fetch: mockFetch as typeof globalThis.fetch, methods: [noopMethod] })
+    await fetch('https://example.com/upload', init)
+    expect(mockFetch).toHaveBeenCalledOnce()
+  })
 
   test.each([
     { label: 'Blob', toBody: (text: string) => new Blob([text]) },

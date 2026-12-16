@@ -46,7 +46,7 @@ async function accessToken(dpop: TempoId.DpopKey, account: string) {
     { typ: 'at+jwt' },
     {
       access_keys: [{ account, address: account, chain_id: client.chain.id }],
-      aud: issuer,
+      aud: 'https://api.example',
       client_id: clientId,
       cnf: { jkt: Base64.fromBytes(new Uint8Array(digest), { pad: false, url: true }) },
       compliance: { [account]: 'clear' },
@@ -91,6 +91,7 @@ beforeAll(async () => {
     kid: 'k1',
   } as JsonWebKey
   const tempoId = TempoId.Server.create({
+    audience: 'https://api.example',
     chainId: client.chain.id,
     clientId,
     fetch: (async () => Response.json({ keys: [jwk] })) as typeof globalThis.fetch,

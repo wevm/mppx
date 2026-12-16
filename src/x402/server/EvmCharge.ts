@@ -73,7 +73,9 @@ export type Options = {
    *   without it is bound the way x402 itself binds, by comparing the echoed
    *   `resource` and `accepted`. Any spec-compliant client can pay a scoped route.
    * - `'required'` — every credential must carry `extensions.mppx` and the
-   *   route-bound nonce. Only clients that implement mppx's binding can pay.
+   *   route-bound nonce. Only clients that implement mppx's binding can pay:
+   *   stock x402 clients such as `@x402/fetch` and purl get a 402 on scoped
+   *   routes.
    *
    * `'resource'` is weaker for clients that don't bind: `resource` sits outside
    * the EIP-3009 signature, so a holder of a valid payload could re-present it at
@@ -81,7 +83,11 @@ export type Options = {
    * and client bugs, not an active attacker. A Challenge with a body digest
    * needs `extensions.mppx` either way: x402 itself binds no request body.
    *
-   * @default 'required'
+   * The default is `'resource'` so stock x402 clients work. This weaker binding is a
+   * design limitation of x402, not something mppx can close for those clients: use
+   * MPP (or set `'required'`) for stronger security guarantees.
+   *
+   * @default 'resource'
    */
   routeBinding?: RouteBindingMode | undefined
   /**
@@ -134,25 +140,78 @@ export function resolveOptions(parameters: {
         }
       : {}),
     ...(parameters.options?.facilitator
-      ? {
-          facilitator: x402_Facilitator.resolve(
-            parameters.options.facilitator,
-            'EVM authorization x402 requires `facilitator`.',
-            {
-              headers: parameters.options.headers,
-              fetch: parameters.options.fetch,
-            },
-          ),
-        }
+      ? { facilitator: resolveFacilitator(parameters.options) }
       : {}),
     maxTimeoutSeconds: parameters.options?.maxTimeoutSeconds ?? 300,
-    routeBinding: parameters.options?.routeBinding ?? 'required',
+    // x402 binds a payment to its route only through the unsigned `resource` echo, a design
+    // limitation of x402. Defaulting to it keeps stock x402 clients working; MPP, or
+    // `routeBinding: 'required'`, gives stronger guarantees.
+    routeBinding: parameters.options?.routeBinding ?? 'resource',
     ...(parameters.options?.siwx ? { siwx: parameters.options.siwx } : {}),
   }
 }
 
+/**
+ * Facilitators resolved from each x402 options object. `evm({ currencies })` passes one options
+ * object to every currency's offer, so they share one facilitator and its `GET /supported` check.
+ */
+const resolvedFacilitators = new WeakMap<
+  Options,
+  {
+    facilitator: Options['facilitator']
+    headers: Options['headers']
+    fetch: Options['fetch']
+    resolved: x402_Types.Facilitator
+  }
+>()
+
+function resolveFacilitator(options: Options): x402_Types.Facilitator {
+  const cached = resolvedFacilitators.get(options)
+  // Reuse only while the options still name the same facilitator, so editing them takes effect.
+  if (
+    cached &&
+    cached.facilitator === options.facilitator &&
+    cached.headers === options.headers &&
+    cached.fetch === options.fetch
+  )
+    return cached.resolved
+  const resolved = x402_Facilitator.resolve(
+    options.facilitator!,
+    'EVM authorization x402 requires `facilitator`.',
+    { headers: options.headers, fetch: options.fetch },
+  )
+  resolvedFacilitators.set(options, {
+    facilitator: options.facilitator,
+    headers: options.headers,
+    fetch: options.fetch,
+    resolved,
+  })
+  return resolved
+}
+
+/** The `GET /supported` check for each facilitator, shared by every offer that uses it. */
+const supportChecks = new WeakMap<x402_Types.Facilitator, (network: string) => Promise<boolean>>()
+
+function sharedSupportCheck(config: ResolvedOptions): (network: string) => Promise<boolean> {
+  const facilitator = config.facilitator
+  if (!facilitator) return async () => true
+  let check = supportChecks.get(facilitator)
+  if (!check) {
+    check = facilitatorSupportCheck(config)
+    supportChecks.set(facilitator, check)
+  }
+  return check
+}
+
 /** Creates the x402 wire path for an EVM charge method. */
-export function createPath(config: ResolvedOptions): Path {
+export function createPath(
+  config: ResolvedOptions,
+  options: {
+    /** Whether the facilitator settles payments, so its `GET /supported` is worth checking. */
+    facilitatorSettles?: boolean | undefined
+  } = {},
+): Path {
+  const supportsNetwork = options.facilitatorSettles ? sharedSupportCheck(config) : async () => true
   return {
     credentialHeaders: [x402_Types.paymentSignatureHeader],
     getCredential(request) {
@@ -208,10 +267,12 @@ export function createPath(config: ResolvedOptions): Path {
       // and everything behind `Proxy`, which scopes what it serves — unpayable by
       // third-party wallets. Under 'resource' such a credential falls through to
       // the binding x402 itself defines instead of being rejected outright.
-      if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required')
+      if (routeRequiresBinding && !isRouteBound && config.routeBinding === 'required') {
         throw new VerificationFailedError({
-          reason: 'x402 payment payload does not bind required route metadata',
+          reason:
+            'this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client',
         })
+      }
       // Only `extensions.mppx` carries the body digest, so no other credential binds the body.
       if (challenge.digest !== undefined && !isRouteBound)
         throw new VerificationFailedError({
@@ -298,12 +359,16 @@ export function createPath(config: ResolvedOptions): Path {
       )
     },
 
-    respondChallenge(options, response) {
+    async respondChallenge(options, response) {
       if (!response) throw new Error('x402 path requires a base challenge response.')
       // A rejection without a Challenge (403, or 400 for more than one credential) gets no offer.
       if (!response.headers.has('WWW-Authenticate')) return response
       const headers = new Headers(response.headers)
       const request = options.challenge.request as Types.ChargeRequest
+      // Withhold only the x402 offer: the MPP offer and any composed offers still go out. A route
+      // with SIWX keeps it, since this header is the only place its sign-in challenge goes.
+      if (!config.siwx && !(await supportsNetwork(toPaymentRequirements(request, config).network)))
+        return response
       headers.set(
         x402_Types.paymentRequiredHeader,
         x402_Header.encodePaymentRequired({
@@ -359,6 +424,76 @@ export function createPath(config: ResolvedOptions): Path {
   }
 }
 
+/**
+ * How long a `GET /supported` answer that omits a network, or a check that failed, is remembered
+ * before asking again.
+ */
+const supportCheckTtlMs = 60_000
+/** How long to wait for `GET /supported` before offering without the check. */
+const supportedTimeoutMs = 5_000
+
+/**
+ * Checks, before offering x402 on a network, that the facilitator lists `exact` x402 v2 payments
+ * on it in `GET /supported`. Otherwise a misconfigured server, such as a mainnet charge on a
+ * testnet facilitator, would offer payments that fail only after the buyer has signed. An
+ * unsupported network withholds the x402 offer and logs why. A facilitator without
+ * `supported()`, or a `GET /supported` that fails, times out or returns something unreadable,
+ * never blocks the offer. Both outcomes are remembered for a minute, so a facilitator outage
+ * costs at most one wait a minute rather than one on every 402.
+ */
+function facilitatorSupportCheck(config: ResolvedOptions): (network: string) => Promise<boolean> {
+  const supportedNetworks = new Set<string>()
+  const unsupportedUntil = new Map<string, number>()
+  const uncheckedUntil = new Map<string, number>()
+  const pending = new Map<string, Promise<boolean>>()
+
+  async function ask(network: string): Promise<boolean> {
+    const facilitator = config.facilitator!
+    let timer: Parameters<typeof clearTimeout>[0]
+    try {
+      const response = await Promise.race([
+        facilitator.supported!(),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(resolve, supportedTimeoutMs)
+        }),
+      ])
+      if (!response || !Array.isArray(response.kinds)) {
+        uncheckedUntil.set(network, Date.now() + supportCheckTtlMs)
+        return true
+      }
+      const networks = response.kinds
+        .filter((kind) => kind?.scheme === 'exact' && kind.x402Version === 2)
+        .map((kind) => kind.network)
+      if (networks.includes(network)) {
+        supportedNetworks.add(network)
+        return true
+      }
+      unsupportedUntil.set(network, Date.now() + supportCheckTtlMs)
+      console.error(
+        `mppx: the x402 facilitator does not support exact payments on ${network}, so routes on it offer no x402 payment. It supports: ${networks.join(', ') || 'none'}.`,
+      )
+      return false
+    } catch {
+      uncheckedUntil.set(network, Date.now() + supportCheckTtlMs)
+      return true
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return async (network) => {
+    if (!config.facilitator?.supported || supportedNetworks.has(network)) return true
+    if ((unsupportedUntil.get(network) ?? 0) > Date.now()) return false
+    if ((uncheckedUntil.get(network) ?? 0) > Date.now()) return true
+    let answer = pending.get(network)
+    if (!answer) {
+      answer = ask(network).finally(() => pending.delete(network))
+      pending.set(network, answer)
+    }
+    return answer
+  }
+}
+
 /** Settles a verified EVM authorization through an x402 facilitator. */
 export function settleWithFacilitator(parameters: ResolvedOptions): SettleWithFacilitator {
   const { facilitator } = parameters
@@ -369,7 +504,7 @@ export function settleWithFacilitator(parameters: ResolvedOptions): SettleWithFa
     const settled = await facilitator.settle(paymentPayload, paymentRequirements)
     if (!settled.success)
       throw new VerificationFailedError({
-        reason: settled.errorMessage ?? settled.errorReason ?? 'EVM facilitator settlement failed',
+        reason: x402_Types.failureReason(settled.errorReason, 'EVM facilitator settlement failed'),
       })
 
     return {
@@ -390,7 +525,7 @@ export async function verifyWithFacilitator(
   const verified = await facilitator.verify(paymentPayload, paymentRequirements)
   if (!verified.isValid)
     throw new VerificationFailedError({
-      reason: verified.invalidMessage ?? verified.invalidReason ?? 'EVM facilitator verify failed',
+      reason: x402_Types.failureReason(verified.invalidReason, 'EVM facilitator verify failed'),
     })
 }
 

@@ -27,7 +27,7 @@ import { escrowAbi } from '../precompile/escrow.abi.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
 import * as Types from '../precompile/Protocol.js'
 import * as Voucher from '../precompile/Voucher.js'
-import { channelKey, createChannelStore, persistChannel } from './ChannelStore.js'
+import { channelKey, createChannelStore, entryKey, persistChannel } from './ChannelStore.js'
 import { session } from './Session.js'
 
 const account = privateKeyToAccount(
@@ -1233,6 +1233,102 @@ describe('precompile client session', () => {
     expect(second.channelId).toBe(first.channelId)
     expect(second.cumulativeAmount).toBe('200')
     expect(updates).toEqual([100n, 200n])
+  })
+
+  test('calls onChannelOpening with the signed open before returning it', async () => {
+    const openings: session.ChannelOpening[] = []
+    const method = session({
+      account,
+      decimals: 0,
+      maxDeposit: '1000',
+      getClient: () => client,
+      onChannelOpening: (opening) => {
+        openings.push(opening)
+      },
+    })
+    const validBefore = Math.floor(Date.now() / 1_000) + 60
+    const first = deserialize(
+      await method.createCredential({ challenge: makeChallenge(), context: { validBefore } }),
+    )
+    await method.createCredential({ challenge: makeChallenge(), context: {} })
+
+    if (first.action !== 'open') throw new Error('expected open payload')
+    expect(openings).toHaveLength(1)
+    expect(openings[0]!.transaction).toBe(first.transaction)
+    expect(openings[0]!.entry.channelId).toBe(first.channelId)
+    const signed = Transaction.deserialize(
+      first.transaction as Transaction.TransactionSerializedTempo,
+    ) as { validBefore?: number | undefined }
+    expect(signed.validBefore).toBe(validBefore)
+  })
+
+  test('does not return, keep or report an open when onChannelOpening throws', async () => {
+    const opened: Hex[] = []
+    const updates: Hex[] = []
+    const method = session({
+      account,
+      decimals: 0,
+      maxDeposit: '1000',
+      getClient: () => client,
+      onChannelUpdate: (entry) => {
+        updates.push(entry.channelId)
+      },
+      onChannelOpening: ({ entry }) => {
+        opened.push(entry.channelId)
+        throw new Error('could not persist channel')
+      },
+    })
+
+    await expect(
+      method.createCredential({ challenge: makeChallenge(), context: {} }),
+    ).rejects.toThrow('could not persist channel')
+    // The next attempt opens a new channel instead of reusing one that was never sent.
+    await expect(
+      method.createCredential({ challenge: makeChallenge(), context: {} }),
+    ).rejects.toThrow('could not persist channel')
+    expect(opened).toHaveLength(2)
+    expect(updates).toEqual([])
+  })
+
+  test('undoes an open the onChannelOpening hook stored before throwing', async () => {
+    const channelStore = createChannelStore()
+    let key: string | undefined
+    const method = session({
+      account,
+      channelStore,
+      decimals: 0,
+      maxDeposit: '1000',
+      getClient: () => client,
+      onChannelOpening: async ({ entry }) => {
+        await persistChannel(channelStore, entry)
+        key = entryKey(entry)
+        throw new Error('could not persist channel')
+      },
+    })
+
+    await expect(
+      method.createCredential({ challenge: makeChallenge(), context: {} }),
+    ).rejects.toThrow('could not persist channel')
+    expect(key).toBeDefined()
+    expect(await channelStore.get(key!)).toBeUndefined()
+  })
+
+  test('reports an open only after onChannelOpening accepts it', async () => {
+    const events: string[] = []
+    const method = session({
+      account,
+      decimals: 0,
+      maxDeposit: '1000',
+      getClient: () => client,
+      onChannelUpdate: () => {
+        events.push('update')
+      },
+      onChannelOpening: () => {
+        events.push('opening')
+      },
+    })
+    await method.createCredential({ challenge: makeChallenge(), context: {} })
+    expect(events).toEqual(['opening', 'update'])
   })
 
   test('passes existing channel authority to resolveAccount before reusing session channel', async () => {

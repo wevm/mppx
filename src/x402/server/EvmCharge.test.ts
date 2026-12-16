@@ -1,10 +1,12 @@
-import { type Receipt, Store } from 'mppx'
+import { Challenge, Method, type Receipt, Store, z } from 'mppx'
 import { Types as evm_Types } from 'mppx/evm'
 import { Proxy } from 'mppx/proxy'
 import { evm, Mppx } from 'mppx/server'
 import { Header as x402_Header, Types as x402_Types, type PaymentPayload } from 'mppx/x402'
 import { privateKeyToAccount } from 'viem/accounts'
-import { describe, expect, test } from 'vp/test'
+import { defineToken } from 'viem/tokens'
+import { describe, expect, expectTypeOf, test, vi } from 'vp/test'
+import * as Http from '~test/Http.js'
 
 import * as RouteBinding from '../internal/RouteBinding.js'
 import * as TempoSettlement from '../internal/TempoSettlement.js'
@@ -157,8 +159,29 @@ describe('x402 evm charge route binding', () => {
   const url = 'https://example.com/paid-scoped'
   const scope = 'GET /paid-scoped'
 
-  test('a scoped charge requires a route-bound nonce by default', async () => {
+  test('a scoped charge takes a stock x402 client by default', async () => {
     const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', scope })
+
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+
+    expect(result.status).toBe(200)
+    expect(reached).toEqual(['verify', 'settle'])
+  })
+
+  test("`routeBinding: 'required'` asks a stock client for a route-bound nonce", async () => {
+    const { mppx, reached } = createMppx({ routeBinding: 'required' })
     const route = mppx.evm.charge({ amount: '0.25', scope })
 
     const challenged = await route(request(url))
@@ -186,7 +209,7 @@ describe('x402 evm charge route binding', () => {
     expect(result.status).toBe(402)
     if (result.status !== 402) throw new Error()
     expect(readError(result.challenge)).toBe(
-      'Payment verification failed: x402 payment payload does not bind required route metadata.',
+      'Payment verification failed: this route accepts only route-bound x402 payments (extensions.mppx), which this client did not send; pay with an mppx client.',
     )
     expect(reached).toEqual([])
   })
@@ -731,7 +754,8 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     expect(result.status).toBe(200)
     expect(settled[0]!.payTo).toBe(depositAddress)
     expect(settled[0]!.extra?.tempoSettlement).toBe(tempoPayout)
-    expect(supportedCalls()).toBe(1)
+    // Once for payTo at startup, once to check the network before the first offer.
+    expect(supportedCalls()).toBe(2)
   })
 
   test('facilitator settle extensions reach the Receipt and PAYMENT-RESPONSE', async () => {
@@ -1172,5 +1196,743 @@ describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () =>
     expect(result.status).toBe(200)
     if (!('authorization' in payloads.settle[0]!.payload)) throw new Error()
     expect(payloads.settle[0]!.payload.tempoSettlementSalt).toBe(routeNonce)
+  })
+})
+
+describe('x402 evm charge facilitator rejections', () => {
+  const url = 'https://example.com/paid'
+  const upstream =
+    'The contract function "transferWithAuthorization" reverted with the following reason:\nERC20: transfer amount exceeds balance\n\nContract Call:\n  args: (0xabc, 0xdef, 10000)'
+
+  async function pay(facilitator: {
+    verify: () => Promise<x402_Types.VerifyResponse>
+    settle: () => Promise<x402_Types.SettleResponse>
+  }) {
+    const mppx = Mppx.create({
+      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      ),
+    )
+    if (result.status !== 402) throw new Error()
+    return { body: await result.challenge.text(), error: readError(result.challenge) }
+  }
+
+  test('a verify rejection shows the reason code, not the facilitator message', async () => {
+    const { body, error } = await pay({
+      async verify() {
+        return { invalidMessage: upstream, invalidReason: 'insufficient_funds', isValid: false }
+      },
+      async settle() {
+        throw new Error('unreachable')
+      },
+    })
+
+    expect(error).toBe('Payment verification failed: insufficient_funds.')
+    expect(body).not.toContain('transferWithAuthorization')
+  })
+
+  test('a verify rejection without a usable reason code shows a generic reason', async () => {
+    const { body, error } = await pay({
+      async verify() {
+        return { invalidMessage: upstream, invalidReason: upstream, isValid: false }
+      },
+      async settle() {
+        throw new Error('unreachable')
+      },
+    })
+
+    expect(error).toBe('Payment verification failed: EVM facilitator verify failed.')
+    expect(body).not.toContain('transferWithAuthorization')
+  })
+
+  test('a settle rejection shows the reason code, not the facilitator message', async () => {
+    const { body, error } = await pay({
+      async verify() {
+        return { isValid: true }
+      },
+      async settle() {
+        return {
+          errorMessage: upstream,
+          errorReason: 'transaction_failed',
+          network: 'eip155:84532',
+          success: false,
+          transaction: '',
+        }
+      },
+    })
+
+    expect(error).toBe('Payment verification failed: transaction_failed.')
+    expect(body).not.toContain('transferWithAuthorization')
+  })
+})
+
+describe('x402 evm charge route options', () => {
+  test('a "$" price fails when the route is defined, with a readable error', () => {
+    const { mppx } = createMppx()
+    expect(() => mppx.evm.charge({ amount: '$0.01' })).toThrow(
+      'Invalid evm/charge route options. amount: Invalid amount "$0.01": use a decimal string like "0.01". Drop the "$": amounts are in units of the payment currency.',
+    )
+  })
+})
+
+describe('x402 evm charge facilitator network check', () => {
+  const url = 'https://example.com/paid'
+
+  function createRoute(
+    supported: () => Promise<x402_Types.SupportedResponse>,
+    options: { settle?: boolean; siwx?: boolean } = {},
+  ) {
+    const calls = { supported: 0 }
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          ...(options.settle && {
+            settle: async () => ({ reference: `0x${'1'.repeat(64)}` }),
+          }),
+          x402: {
+            facilitator: {
+              ...createFacilitator().facilitator,
+              async supported() {
+                calls.supported++
+                return supported()
+              },
+            },
+            ...(options.siwx && {
+              siwx: { grant: () => false, origin: 'https://example.com', store: Store.memory() },
+            }),
+          },
+        }),
+      ],
+      secretKey,
+    })
+    return { calls, route: mppx.evm.charge({ amount: '0.25' }) }
+  }
+
+  async function offers(route: ReturnType<typeof createRoute>['route']) {
+    const result = await route(request(url))
+    if (result.status !== 402) throw new Error()
+    return {
+      mpp: result.challenge.headers.has('WWW-Authenticate'),
+      x402: result.challenge.headers.has(x402_Types.paymentRequiredHeader),
+    }
+  }
+
+  test('withholds the x402 offer on a network the facilitator does not support, and says why', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { route } = createRoute(async () => ({
+        kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }],
+      }))
+      expect(await offers(route)).toEqual({ mpp: true, x402: false })
+      expect(error).toHaveBeenCalledWith(
+        'mppx: the x402 facilitator does not support exact payments on eip155:84532, so routes on it offer no x402 payment. It supports: eip155:8453.',
+      )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  test('asks once for a route offering several currencies on one facilitator', async () => {
+    let calls = 0
+    let release!: () => void
+    const answered = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const second = defineToken({
+      addresses: { 84532: `0x${'2'.repeat(40)}` },
+      currency: 'USD',
+      decimals: 6,
+    })
+    const mppx = Mppx.create({
+      methods: evm({
+        authorization: { name: 'USDC', version: '2' },
+        chainId: 84532,
+        currencies: [evm.assets.baseSepolia.USDC, second],
+        recipient,
+        x402: {
+          facilitator: {
+            ...createFacilitator().facilitator,
+            async supported() {
+              calls++
+              await answered
+              return { kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }] }
+            },
+          },
+        },
+      }),
+      secretKey,
+    })
+    const pending = mppx.charge({ amount: '0.25' })(request(url))
+    release()
+    const result = await pending
+    if (result.status !== 402) throw new Error()
+    expect(readChallenge(result.challenge).accepts).toHaveLength(2)
+    expect(calls).toBe(1)
+  })
+
+  test('uses a facilitator swapped into reused options', async () => {
+    const asked: string[] = []
+    const facilitatorNamed = (name: string) => ({
+      ...createFacilitator().facilitator,
+      async supported() {
+        asked.push(name)
+        return { kinds: [{ network: 'eip155:84532', scheme: 'exact' as const, x402Version: 2 }] }
+      },
+    })
+    const x402: evm.Parameters['x402'] = { facilitator: facilitatorNamed('old') }
+    const build = () =>
+      Mppx.create({
+        methods: [
+          evm({
+            authorization: { name: 'USDC', version: '2' },
+            chainId: 84532,
+            currency: evm.assets.baseSepolia.USDC,
+            recipient,
+            x402,
+          }),
+        ],
+        secretKey,
+      })
+    await build().charge({ amount: '0.25' })(request(url))
+    x402!.facilitator = facilitatorNamed('new')
+    await build().charge({ amount: '0.25' })(request(url))
+    expect(asked).toEqual(['old', 'new'])
+  })
+
+  test('counts only x402 v2 exact kinds', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { route } = createRoute(async () => ({
+        kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 1 }],
+      }))
+      expect(await offers(route)).toEqual({ mpp: true, x402: false })
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  test('asks again a minute after an unsupported answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      let network = 'eip155:8453'
+      const { calls, route } = createRoute(async () => ({
+        kinds: [{ network, scheme: 'exact', x402Version: 2 }],
+      }))
+      expect((await offers(route)).x402).toBe(false)
+      network = 'eip155:84532'
+      expect((await offers(route)).x402).toBe(false)
+      expect(calls.supported).toBe(1)
+      vi.advanceTimersByTime(60_001)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(2)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  test('offers a supported network and asks the facilitator once', async () => {
+    const { calls, route } = createRoute(async () => ({
+      kinds: [{ network: 'eip155:84532', scheme: 'exact', x402Version: 2 }],
+    }))
+
+    expect(await offers(route)).toEqual({ mpp: true, x402: true })
+    expect(await offers(route)).toEqual({ mpp: true, x402: true })
+    expect(calls.supported).toBe(1)
+  })
+
+  test('still offers when GET /supported fails or is unreadable, and asks again a minute later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      let fail = true
+      const { calls, route } = createRoute(async () => {
+        if (fail) throw new Error('facilitator unavailable')
+        return {} as x402_Types.SupportedResponse
+      })
+
+      expect((await offers(route)).x402).toBe(true)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(1)
+      fail = false
+      vi.advanceTimersByTime(60_001)
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('still offers when GET /supported hangs, and waits for it once a minute at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { calls, route } = createRoute(() => new Promise(() => {}))
+      const result = offers(route)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await result).x402).toBe(true)
+      // The next 402 goes out without waiting on the facilitator again.
+      expect((await offers(route)).x402).toBe(true)
+      expect(calls.supported).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('keeps the x402 offer on a SIWX route, which carries the sign-in challenge', async () => {
+    const { calls, route } = createRoute(
+      async () => ({ kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }] }),
+      { siwx: true },
+    )
+    const result = await route(request(url))
+    if (result.status !== 402) throw new Error()
+    const required = x402_Header.decodePaymentRequired(
+      result.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    expect(Object.keys(required.extensions ?? {})).toContain('sign-in-with-x')
+    expect(calls.supported).toBe(0)
+  })
+
+  test('skips the check when the route settles without the facilitator', async () => {
+    const { calls, route } = createRoute(
+      async () => ({ kinds: [{ network: 'eip155:8453', scheme: 'exact', x402Version: 2 }] }),
+      { settle: true },
+    )
+    expect((await offers(route)).x402).toBe(true)
+    expect(calls.supported).toBe(0)
+  })
+})
+
+describe('x402 evm charge with settle: after-handler', () => {
+  const url = 'https://example.com/paid'
+
+  async function paidRequest(route: (input: Request) => Promise<any>) {
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    return request(
+      url,
+      await thirdPartyCredential({
+        accepted: challenge.accepts[0]!,
+        nonce: randomNonce(),
+        resource: challenge.resource,
+      }),
+    )
+  }
+
+  // Claims are shared by every route in the process, so each test signs its own authorization.
+  function randomNonce() {
+    return `0x${Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('')}` as const
+  }
+
+  test('settles only when the handler succeeds', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    expect(result.status).toBe(200)
+    if (result.status !== 200) throw new Error()
+    expect(reached).toEqual(['verify'])
+
+    const response = await result.withReceipt(Response.json({ ok: true }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('payment-receipt')).toBeTruthy()
+    expect(reached).toEqual(['verify', 'verify', 'settle'])
+  })
+
+  test('charges nothing when the handler fails', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    const response = await result.withReceipt(new Response('boom', { status: 500 }))
+
+    expect(response.status).toBe(500)
+    expect(response.headers.get('payment-receipt')).toBeNull()
+    expect(response.headers.get('cache-control')).toBe('private')
+    expect(await response.text()).toBe('boom')
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('answers a 402 when settlement fails after the handler', async () => {
+    const reached: string[] = []
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            facilitator: {
+              async verify() {
+                reached.push('verify')
+                return { isValid: true }
+              },
+              async settle(_payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) {
+                reached.push('settle')
+                return {
+                  errorReason: 'transaction_failed',
+                  network: requirements.network,
+                  success: false,
+                  transaction: '',
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    const response = await result.withReceipt(Response.json({ ok: true }))
+
+    expect(response.status).toBe(402)
+    expect(reached).toEqual(['verify', 'verify', 'settle'])
+  })
+
+  test('settles once when withReceipt is called twice', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    await result.withReceipt(Response.json({ ok: true }))
+    await result.withReceipt(Response.json({ ok: true }))
+
+    expect(reached.filter((step) => step === 'settle')).toEqual(['settle'])
+  })
+
+  test('withReceipt() without a response does not settle', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    expect(() => (result.withReceipt as () => unknown)()).toThrow(
+      'withReceipt() requires a response argument',
+    )
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('one Credential runs the handler once', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    // A concurrent copy can't run the handler while the first is in flight.
+    expect((await route(paid.clone())).status).toBe(402)
+    expect((await first.withReceipt(Response.json({ ok: true }))).status).toBe(200)
+    // Nor can a copy sent after it settled.
+    expect((await route(paid.clone())).status).toBe(402)
+    expect(reached.filter((step) => step === 'settle')).toEqual(['settle'])
+  })
+
+  test('one Credential runs the handler once when middleware defines the route per request', async () => {
+    const { mppx } = createMppx()
+    // Hono, Express, Next.js and Elysia configure the route again on every request.
+    const define = () => mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(define())
+
+    const first = await define()(paid.clone())
+    if (first.status !== 200) throw new Error()
+    expect((await define()(paid.clone())).status).toBe(402)
+  })
+
+  test('a copy with its hex in another case runs the handler once', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    const header = paid.headers.get(x402_Types.paymentSignatureHeader)!
+    const payload = JSON.parse(Buffer.from(header, 'base64').toString())
+    payload.payload.signature = `0x${payload.payload.signature.slice(2).toUpperCase()}`
+    const copy = request(url, Buffer.from(JSON.stringify(payload)).toString('base64'))
+    expect((await route(copy)).status).toBe(402)
+    // Refused before it was checked, so the handler never ran for it.
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('a copy with a re-encoded validAfter runs the handler once', async () => {
+    const { mppx, reached } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    const header = paid.headers.get(x402_Types.paymentSignatureHeader)!
+    const payload = JSON.parse(Buffer.from(header, 'base64').toString())
+    payload.payload.authorization.validAfter = `00${payload.payload.authorization.validAfter}`
+    const copy = request(url, Buffer.from(JSON.stringify(payload)).toString('base64'))
+    expect((await route(copy)).status).toBe(402)
+    expect(reached).toEqual(['verify'])
+  })
+
+  test('refuses an authorization that expires before it could settle', async () => {
+    const { facilitator, reached } = createFacilitator()
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: { facilitator, maxTimeoutSeconds: 30 },
+        }),
+      ],
+      secretKey,
+    })
+    expect(() => mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })).toThrow(
+      'needs x402 maxTimeoutSeconds of at least 120, but the evm charge has 30',
+    )
+    // A Credential signed for less than the route requires is refused before verification.
+    const { mppx: other, reached: otherReached } = createMppx()
+    const route = other.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const challenged = await route(request(url))
+    if (challenged.status !== 402) throw new Error()
+    const challenge = readChallenge(challenged.challenge)
+    const result = await route(
+      request(
+        url,
+        await thirdPartyCredential({
+          accepted: { ...challenge.accepts[0]!, maxTimeoutSeconds: 30 },
+          nonce: randomNonce(),
+          resource: challenge.resource,
+        }),
+      ),
+    )
+    expect(result.status).toBe(402)
+    expect(reached).toEqual([])
+    expect(otherReached).toEqual([])
+  })
+
+  test('refuses a custom settle function and an unknown settle value', () => {
+    const custom = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          async settle() {
+            return { reference: `0x${'00'.repeat(32)}` }
+          },
+        } as never),
+      ],
+      secretKey,
+    })
+    expect(() => custom.evm.charge({ amount: '0.25', settle: 'after-handler' })).toThrow(
+      "evm/charge can't settle after the handler",
+    )
+    const { mppx } = createMppx()
+    expect(() => mppx.evm.charge({ amount: '0.25', settle: 'after_handler' } as never)).toThrow(
+      'Invalid settle option "after_handler"',
+    )
+  })
+
+  test('a failed handler frees the Credential for a retry', async () => {
+    const { mppx } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const paid = await paidRequest(route)
+
+    const first = await route(paid.clone())
+    if (first.status !== 200) throw new Error()
+    await first.withReceipt(new Response('boom', { status: 500 }))
+    const retry = await route(paid.clone())
+    expect(retry.status).toBe(200)
+  })
+
+  test('cancels the handler body when settlement fails', async () => {
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: {
+            facilitator: {
+              ...createFacilitator().facilitator,
+              async settle(_payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) {
+                return {
+                  errorReason: 'transaction_failed',
+                  network: requirements.network,
+                  success: false,
+                  transaction: '',
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    let cancelled = false
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true
+      },
+    })
+    expect((await result.withReceipt(new Response(body))).status).toBe(402)
+    expect(cancelled).toBe(true)
+  })
+
+  test('compose() and Mppx.toNodeListener refuse it', async () => {
+    const { mppx } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    expect(() =>
+      mppx.compose(['evm/charge', { amount: '0.25', settle: 'after-handler' }] as never),
+    ).toThrow("compose() doesn't support routes with settle: 'after-handler' yet.")
+
+    const listener = Mppx.toNodeListener(route as never)
+    let error: unknown
+    const server = await Http.createServer(async (req, res) => {
+      try {
+        await listener(req, res)
+      } catch (e) {
+        error = e
+      }
+      if (!res.headersSent) res.end()
+    })
+    try {
+      const challenge = readChallenge(await fetch(server.url))
+      const paid = request(
+        server.url,
+        await thirdPartyCredential({
+          accepted: challenge.accepts[0]!,
+          resource: challenge.resource,
+        }),
+      )
+      await fetch(server.url, { headers: paid.headers })
+      expect(String(error)).toContain("Mppx.toNodeListener doesn't support settle: 'after-handler'")
+    } finally {
+      server.close()
+    }
+  })
+
+  test("leaves a Method's own settle input in its request", async () => {
+    const custom = Method.toServer(
+      Method.from({
+        name: 'custom',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string(), settle: z.string() }),
+        },
+      }),
+      {
+        async verify() {
+          return {
+            method: 'custom',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+    const mppx = Mppx.create({ methods: [custom], secretKey })
+    const result = await mppx.custom.charge({ amount: '1', settle: 'after-handler' })(request(url))
+    if (result.status !== 402) throw new Error()
+    expect(Challenge.fromResponse(result.challenge).request.settle).toBe('after-handler')
+  })
+
+  test('refuses sessions and intent handlers with several methods', () => {
+    const other = Method.toServer(
+      Method.from({
+        name: 'custom',
+        intent: 'charge',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async verify() {
+          return {
+            method: 'custom',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      },
+    )
+    const grouped = Mppx.create({
+      methods: [
+        evm({
+          currency: evm.assets.baseSepolia.USDC,
+          recipient,
+          x402: { facilitator: createFacilitator().facilitator },
+        }),
+        other,
+      ],
+      secretKey,
+    })
+    expect(() => grouped.charge({ amount: '1', settle: 'after-handler' })).toThrow(
+      "settle: 'after-handler' needs a route with one method, but charge() offers 2: evm/charge, custom/charge.",
+    )
+
+    const session = Method.toServer(
+      Method.from({
+        name: 'metered',
+        intent: 'session',
+        schema: {
+          credential: { payload: z.object({ token: z.string() }) },
+          request: z.object({ amount: z.string() }),
+        },
+      }),
+      {
+        async validate() {
+          return {}
+        },
+        async broadcast() {
+          return {
+            method: 'metered',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+        async verify() {
+          return {
+            method: 'metered',
+            reference: 'ref',
+            status: 'success' as const,
+            timestamp: new Date().toISOString(),
+          }
+        },
+      } as never,
+    )
+    const metered = Mppx.create({ methods: [session], secretKey })
+    expect(() =>
+      metered.metered.session({ amount: '1', settle: 'after-handler' } as never),
+    ).toThrow(
+      "metered/session can't settle after the handler: settle: 'after-handler' supports evm charges settled by an x402 facilitator only.",
+    )
+  })
+
+  test('types withReceipt as async', async () => {
+    const { mppx } = createMppx()
+    const route = mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })
+    const result = await route(await paidRequest(route))
+    if (result.status !== 200) throw new Error()
+    expectTypeOf(result.withReceipt).returns.toEqualTypeOf<Promise<Response>>()
   })
 })

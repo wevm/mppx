@@ -1,5 +1,167 @@
 # mppx
 
+## 0.23.5
+
+### Patch Changes
+
+- 1ced274: Fixed `Challenge.deserialize` and `Challenge.deserializeList` to accept only spaces and horizontal tabs as optional whitespace in `WWW-Authenticate` auth-params. Other whitespace, such as no-break spaces, line separators, vertical tabs and form feeds, is now refused as malformed.
+- b926fe9: Fixed the fetch client, the MCP client and the `mppx` CLI paying a fresh Challenge after a server answered a Credential they sent with payment-expired, which could pay twice. They now return that answer, and send the same Credential again only when the server offers its Challenge again.
+- e75f7be: Added recovery for Stripe charges with an unknown outcome: they are answered with a 500 and `Retry-After`, and sending the same Credential again pays for the request once Stripe's PaymentIntent succeeded. Pass `store` to `stripe.charge` to share this across server instances.
+- b560fbf: Kept a Stripe charge's original `mpp_sdk` metadata when recovering it, so a charge left pending by one version of mppx is recovered by another that shares its store.
+
+## 0.23.4
+
+### Patch Changes
+
+- 7b53a2d: Added the reason each offered Challenge was rejected to the client's "No method found" error, such as a currency outside `currencies` or an amount over `maxAmount`, and added a `rejectionReason` hook to `Method.toClient`. Updated the README quick start to charge on Tempo testnet, matching mpp.dev.
+
+## 0.23.3
+
+### Patch Changes
+
+- dcb821b: Added `Errors.StripeChargeError`, which reports a failed Stripe charge with a `stripe.*` code, whether Stripe may have charged (`outcome`), and Stripe's error fields for server logs. Stripe's error message and decline code are no longer sent to clients, and a charge that may have succeeded is answered with a 500 instead of a 402, so clients don't pay again.
+- 911c51d: Added `network` and `binding` options to `tempoX402()`: `network: 'eip155:84532'` pays on Base Sepolia with a sandbox API key, and `binding: false` stops routes from advertising `extra.tempoSettlementBinding` so x402 clients that can't sign the bound nonce can pay. `tempoX402()` now also sends the API key on `GET /supported`, where the facilitator lists the networks the key may use.
+
+## 0.23.2
+
+### Patch Changes
+
+- a0de61f: Tightened `Credential.deserialize` and `Receipt.deserialize` to require unpadded base64url and lowercase ASCII method names, and spaces after the Payment scheme. Kept legacy parsing in `Credential.fromRequest` and `Receipt.fromResponse` with a one-time warning.
+
+## 0.23.1
+
+### Patch Changes
+
+- 74cabc1: Added `--address` to `mppx account fund` to fund any testnet address, not only a keychain account.
+- 6023a85: Added a stable `code` to payment errors, derived from their problem type (`verification_failed`, `session.insufficient_balance`) and sent in Problem Details, with a new `MppxError` base class. Added `Errors.find(error, Class)` and `Errors.code(error)` to read errors and codes from a `cause` chain instead of matching messages.
+- 74cabc1: Fixed `Mppx.toNodeListener` and `NodeListener.sendResponse` writing an empty HTTP/1.1 reason phrase. A 402 Challenge now has the status line `402 Payment Required`.
+- 6b66a38: Added `code` to mppx's errors that are not Problem Details, such as `tempo.simulation_failed` and `tempo.fee_payer_rejected`, which now extend `MppxError`. Exported `FeePayerValidationError` from `mppx/tempo` with typed `reason` and `details`, and added `reason` to `VerificationFailedError`, so callers can stop parsing error messages.
+- d691d8c: Added `currencies` to `tempo.sessionManager`, and session clients now pick a server's session offer in an allowed currency, or in an existing channel's currency, instead of the first offer. This applies to WebSocket opens, voucher retries, top-ups and closes.
+- 74cabc1: Updated the missing `store` warning and error for Tempo server methods to suggest documented stores (`Store.postgres()`, `Store.sql()`, `Store.d1()`, `Store.durableObject()`) and link the store docs.
+
+## 0.23.0
+
+### Minor Changes
+
+- 6c1fc8b: Matched slash-terminated routes consistently, checked split transaction transfers, and required an API-specific audience for Tempo ID verification.
+
+### Patch Changes
+
+- 9de20ee: Exported `SponsorshipLimit` from `mppx/tempo` as `Session.Server.SponsorshipLimit`, so a server can call `verifiedPayer` to check a payer's sponsorship quota before it presents a sponsored open or top-up.
+- cfba8a4: Added `settlement.success` and `settlement.failed` server events: `mppx.on('settlement.success', handler)` runs when a session settlement or close transaction is confirmed, and `settlement.failed` when one fails. Deprecated `tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure`; they still work and will be removed in a later release.
+
+## 0.22.27
+
+### Patch Changes
+
+- 40b3a53: Added `onChallenge` to `McpClient.wrap`, matching `Mppx.create`: return a Credential to send it, `undefined` to pay with the method's default Credential, or `false` to decline. Deprecated `onPaymentRequired`; it still works and will be removed in a later release.
+
+## 0.22.26
+
+### Patch Changes
+
+- 8e21103: Stripe's Base rail now defaults its x402 facilitator in test mode: `base.charge({ recipient })` and `.additional({ base: {} })` use x402.org's public testnet facilitator when `livemode` is false. Live mode still requires `x402.facilitator` (such as Coinbase CDP's) and now says so when it's missing.
+- d96614a: `mppx validate <url>` now validates the URL itself as a `GET` endpoint when the server serves no discovery document and the URL names a route, instead of failing. The missing document is reported as a warning. `discovery()` defaults the OpenAPI `info.title` to `'API'` when no realm is set, so its document passes validation without `info.title`.
+
+## 0.22.25
+
+### Patch Changes
+
+- 243fafa: Fixed composed routes whose x402 offers differ in `digest` to answer a body-carrying request with a 402 that keeps every Payment challenge and advertises the first x402 offer, instead of throwing.
+
+## 0.22.24
+
+### Patch Changes
+
+- 43c75f4: Deprecated returning a Credential from `challenge.received` event handlers (decide how to pay in `onChallenge`), the client and server `onX` event shortcuts (use `on(name)`), the per-method `onPaymentSuccess` server option (use `mppx.on('payment.success')`), and `rebuildChallengeOnFailure`. All will be removed in a later release.
+
+## 0.22.23
+
+### Patch Changes
+
+- 7805304: Deprecated the `verify` server hook in favor of `validate` and `broadcast`; it will be removed in a later release. Marked the `preflight`, `respond` and `stableBinding` server hooks as internal to mppx's built-in methods.
+- a93c76f: Fixed fee-token resolution picking a token whose balance was known to be too low for gas, or read as 0, when another token's balance could not be read; the unread token is used instead. A machine-token charge, whose gas budget is estimated before gas estimation, keeps its largest funded balance unless the pathUSD fallback could not be read.
+- 2724c65: Fixed fee-token resolution picking pathUSD as a fallback when its balance was read as 0 and another balance read failed.
+
+## 0.22.22
+
+### Patch Changes
+
+- cc48f45: Added a `settle: 'after-handler'` option for `evm` charge routes settled by an x402 facilitator (including Stripe's Base rail). The route checks the Credential without spending it, runs the handler, and settles in `withReceipt()` only when the handler's response status is under 400, as `@x402/hono` does, so a failing handler charges nothing. `withReceipt()` then returns a Promise, and one Credential runs the handler once. The authorization must stay valid at least 60 seconds after the request (x402 `maxTimeoutSeconds` of at least 120). It works with the Hono and Next.js middlewares and direct calls; other methods, custom `settle` functions, Express, Elysia, `Mppx.toNodeListener`, `compose()` and an intent handler that offers several methods refuse it. The default stays `'before-handler'`.
+
+## 0.22.21
+
+### Patch Changes
+
+- 5d5a055: Added an `onRecordError` option to `stripe.create()`, called when mppx fails to record a settled crypto payment as a Stripe PaymentIntent, with the error and the payment's `amount`, `network`, `reference`, `metadata` and `connect`, so a server can alert or queue `stripe.recordPayment()` instead of finding unreconciled funds later. Errors the hook throws are logged.
+- 30d01d0: Changed the default x402 `routeBinding` from `'required'` to `'resource'`, so stock x402 clients (such as `@x402/fetch` and purl) can pay scoped routes, including Stripe's Base rail, without extra options. Such a payment is bound to its route only by x402's unsigned `resource` echo, a design limitation of x402; use MPP, or set `x402: { routeBinding: 'required' }`, for stronger guarantees. Under `'required'`, a stock client's 402 now says the route takes only route-bound payments.
+
+## 0.22.20
+
+### Patch Changes
+
+- 5e0556d: Added `prepareBroadcast` and `simulateBeforeBroadcast` options to the Tempo `charge` server method, to receive a transaction's exact final bytes before broadcast and to skip pre-broadcast simulations of payer-funded transactions when the confirmed receipt gates settlement (sponsored transactions always simulate). A reverted receipt now throws a `VerificationFailedError` with `details.revertedTransaction`.
+- 3d74482: Added a `validBefore` session context option that bounds when an automatic channel open may land, and an `onChannelOpening` hook on `tempo.session()` that receives a signed open before it is sent.
+
+## 0.22.19
+
+### Patch Changes
+
+- 40927e1: Added `stage` to the server's `payment.failed` event context: the verification step that raised the failure (such as `simulateTempoTransaction` or `sendRawTransaction` for Tempo charges), so an internal failure no longer needs stack matching to locate.
+- 291acea: Added `hidden`, `parameters` and `offers` to proxy endpoint objects, to leave a route out of `/openapi.json`, emit its OpenAPI parameters, and advertise discovery offers (such as amount-less offers) for a handler whose price depends on the request.
+- 3577fc8: Changed an invalid route `amount`, such as `"$0.01"`, to throw one readable error when the route is defined, naming the method, the field and the value (and saying to drop a leading `$`), instead of a raw Zod issue array.
+- 2e99f6a: Fixed Stripe's crypto rails offering and taking a charge under 0.01 on a route with one method, where `canOffer` doesn't run, then skipping the PaymentIntent. Such a route now fails the request with `Errors.OfferUnavailableError` instead of offering the charge. Zero-amount proofs are still offered. A composed route still drops only the sub-cent Stripe offer, including when a `request` hook quotes under 0.01, and serves the others.
+- 8622b90: Changed `stripe.create()` to need a `store` only for Tempo charges and sessions. SPT and Base rails work without one. Without a `store`, only a test-mode Tempo method on Tempo testnet falls back to memory (warning, and still throwing in production and on multi-instance platforms, as `tempo.charge()` does); live mode or any other chain throws.
+- ceb99bc: Changed `evm.charge` with an x402 facilitator to check the facilitator's `GET /supported` before offering x402 on a network. If the facilitator doesn't list `exact` x402 v2 payments on it, such as a Base mainnet charge on a testnet facilitator, the route withholds its x402 offer, keeps its other offers and logs why. Routes with a custom `settle` or SIWX, facilitator clients without `supported()`, and a `GET /supported` that fails, times out after 5 seconds or is unreadable aren't blocked. Each answer is remembered for a minute and shared by every offer on the same facilitator, such as each currency of `evm({ currencies })`.
+
+## 0.22.18
+
+### Patch Changes
+
+- 257a9f9: Added structured request diagnostics, optional OpenAPI lookup, interactive example retries and JavaScript templates to `mppx inspect`. Grouped matching Tempo offers, formatted known USDC prices and distinguished realm compatibility warnings from signing failures.
+- 2cf3dd7: Added `spendRequestId` and `create` options to `Link.Client.spt` to pay with an existing Link spend request or pass extra create fields. The callback now retries reading a Shared Payment Token that Link hasn't attached to an approved request yet.
+- 2675eab: Fixed x402 payments forwarding a facilitator's free-text `invalidMessage` or `errorMessage`, such as a raw contract revert with its call arguments, to the client in the 402. The 402 now names the facilitator's reason code, such as `insufficient_funds`, or a generic reason.
+- 91e0c55: Changed `stripe.create()`'s `base.charge()`, `tempo.charge()` and `tempo.session()` to accept the deposit address as a plain string, such as an env var, without a cast to `stripe.DepositAddress`. A Base-only server can now pass `[machinePayments.base.charge({ recipient, x402 })]` as its methods.
+
+## 0.22.17
+
+### Patch Changes
+
+- 34b21c3: Added prices, payment methods and retry instructions to HTTP 402 problem hints, including the offers selected for a composed route.
+- 201291b: Changed `prepareRequest` with `requireHttps` to refuse a plain `http:` URL, or a redirect to one, before sending it, so the unpaid request's headers and body never go out in the clear.
+- 1ab2628: Updated `structured-headers` from 2.1.0 to 2.1.1.
+
+## 0.22.16
+
+### Patch Changes
+
+- 3a85c0d: Updated the x402 adapter and example dependencies to 2.33.0 and aligned Hono on 4.13.23.
+- 609834e: Added `mppx inspect <url>` to decode offers without paying, test invalid Credentials with `--failures`, and trace one Moderato charge with `--pay-testnet` and optional `--replay`.
+
+## 0.22.15
+
+### Patch Changes
+
+- 8e44555: Kept the original charge and reported its outcome as unknown when a 402 response carried a `Payment-Receipt`.
+- 48097fb: Aligned Challenge parsing with the Payment header grammar.
+- 9ac7d91: Fixed CLI payment retries after a supplied credential or an invalid Challenge. Checked MCP credentials in JSON-only request bodies and retained the original bytes of mutable request buffers.
+
+  Returned an invalid Challenge for Stripe PaymentIntent idempotency conflicts so clients stop retrying.
+
+- 3d58281: Raised the default Tempo sponsorship gas limit to 8 million for transactions with inline key authorization. Other transactions retained the 2 million default.
+
+## 0.22.14
+
+### Patch Changes
+
+- 984289a: Matched the primary transfer against the memo specified in a Tempo charge request.
+
+## 0.22.13
+
+### Patch Changes
+
+- c1ac9c8: Changed the default Tempo token order to OUSD, then USDC.e, then pathUSD. Auto-swap now tries OUSD first, and the default fee tokens (used by payers that need a fee token and by fee sponsors picking a funded token) are OUSD, the chain's default currency, then pathUSD, so OUSD is now an allowed fee token by default. Fee sponsors pick the first allowed token whose balance covers the transaction's gas budget, fall back to pathUSD rather than OUSD when no balance can be read, and payers paying gas in the payment currency switch to another supported fee token when their balance does not cover the amount plus gas. The CLI now shows OUSD balances. Documented that the single-currency `charge`, `session` and `subscription` factories keep their chain default currency, and that the `tempo()` builders offer OUSD first.
+
 ## 0.22.12
 
 ### Patch Changes
