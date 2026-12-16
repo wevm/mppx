@@ -65,6 +65,7 @@ overrides:
   js-yaml@>=4.0.0 <4.3.1: '4.3.1'
   body-parser@>=2.0.0 <2.4.0: '2.4.0'
   cross-spawn@>=7.0.0 <7.1.1: '7.1.1'
+  semver@>=7.0.0 <7.8.6: '7.8.6'
 
 nodeOptions: '--disable-warning=ExperimentalWarning --disable-warning=DeprecationWarning'
 
@@ -112,6 +113,7 @@ minimumReleaseAgeExclude:
   - viem@2.57.19
   - vite@8.0.16
   - ws@8.23.0
+  - semver@7.8.6
 
 auditConfig:
   ignoreGhsas:
