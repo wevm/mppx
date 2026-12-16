@@ -109,7 +109,8 @@ export function paysWithAccessKey(
  * channel token, except for the chain's machine token (MACH), which cannot pay fees, so its
  * channels pay in the fee tokens a machine-token charge uses: {@link defaultFeeTokens}, or
  * {@link accessKeyFeeTokens} when `accessKey` (an access key pays the fee, and its spending
- * limits may not cover OUSD).
+ * limits may not cover OUSD). An access key still falls back to OUSD last, so a key funded only
+ * in OUSD can settle.
  */
 export function settlementFeeTokens(parameters: {
   accessKey?: boolean | undefined
@@ -118,7 +119,10 @@ export function settlementFeeTokens(parameters: {
 }): Address[] {
   const { accessKey, chainId, token } = parameters
   if (!MachineTokenCharge.isMachineToken({ chainId, currency: token })) return [token]
-  return accessKey ? accessKeyFeeTokens(chainId) : defaultFeeTokens(chainId)
+  if (!accessKey) return defaultFeeTokens(chainId)
+  const tokens = accessKeyFeeTokens(chainId)
+  pushUnique(tokens, defaults.tokens.ousd)
+  return tokens
 }
 
 /**
