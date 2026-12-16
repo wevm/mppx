@@ -434,7 +434,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
           nextPaymentRequired,
           retryResult,
           attemptsRemaining - 1,
-          isPaymentExpired(nextPaymentRequired)
+          // Once payment-expired answers it, only this Credential may go again for the rest of the call.
+          expired || isPaymentExpired(nextPaymentRequired)
             ? {
                 challengeId: parsed.challenge.id,
                 credential,
@@ -454,7 +455,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
         error.data,
         error,
         attemptsRemaining - 1,
-        isPaymentExpired(error.data)
+        expired || isPaymentExpired(error.data)
           ? {
               challengeId: parsed.challenge.id,
               credential,

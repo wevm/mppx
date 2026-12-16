@@ -2475,6 +2475,82 @@ export default defineConfig({ methods: [push] })
     }
   })
 
+  test('after payment-expired, a later 402 does not get a fresh challenge paid', async () => {
+    const config = writeAlphaConfig()
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ amount: '1234' })
+    const { httpServer, requests } = await roundsServer((_credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { challenges: [first], expired: true }
+      return { challenges: [fresh] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', config.configPath])
+      expect(exitCode, output).toBe(75)
+      expect(credentialIds(requests)).toEqual([first.id, first.id])
+      expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
+  test('after payment-expired, a preferred fresh challenge offered with the answered one is not paid', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mppx-cli-rounds-'))
+    const configPath = path.join(configDir, 'mppx.config.mjs')
+    const mppxModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/index.ts')).href
+    const cliModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/cli/config.ts')).href
+    fs.writeFileSync(
+      configPath,
+      `
+import { Credential, Method, z } from '${mppxModuleUrl}'
+import { defineConfig } from '${cliModuleUrl}'
+
+const schema = {
+  credential: { payload: z.object({ token: z.string() }) },
+  request: z.object({ amount: z.string(), currency: z.string(), decimals: z.number(), recipient: z.string() }),
+}
+const alpha = Method.toClient(Method.from({ name: 'alpha', intent: 'charge', schema }), {
+  async createCredential({ challenge }) {
+    return Credential.serialize({ challenge, payload: { token: 'alpha-token' } })
+  },
+})
+const beta = Method.toClient(Method.from({ name: 'beta', intent: 'charge', schema }), {
+  async createCredential({ challenge }) {
+    return Credential.serialize({ challenge, payload: { token: 'beta-token' } })
+  },
+})
+
+export default defineConfig({
+  methods: [alpha, beta],
+  paymentPreferences: ({ alpha, beta }) => ({
+    [alpha.charge]: 0.2,
+    [beta.charge]: 1,
+  }),
+})
+      `.trim(),
+    )
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ method: 'beta' })
+    const { httpServer, requests } = await roundsServer((credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { challenges: [fresh, first], expired: true }
+      return credential?.challenge.id === first.id
+        ? { paid: 'paid-on-resend' }
+        : { challenges: [fresh] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', configPath])
+      expect(exitCode, output).toBeUndefined()
+      expect(output).toContain('paid-on-resend')
+      expect(credentialIds(requests)).toEqual([first.id, first.id])
+      expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+    } finally {
+      httpServer.close()
+      fs.rmSync(configDir, { recursive: true, force: true })
+    }
+  })
+
   test('resends the same credential when the answered challenge is offered again', async () => {
     const config = writeAlphaConfig()
     const challenge = alphaChallenge()

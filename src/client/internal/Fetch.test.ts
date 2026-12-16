@@ -2792,6 +2792,34 @@ describe('Fetch.from: 402 retry path', () => {
       ])
     })
 
+    test('does not pay a fresh Challenge a later 402 offers after the Credential is sent again', async () => {
+      const createCredential = vi.fn(
+        async ({ challenge }: { challenge: Challenge.Challenge }) => 'credential-' + challenge.id,
+      )
+      const requests: Headers[] = []
+      const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+        requests.push(new Headers(init?.headers))
+        if (requests.length === 1) return make402({ id: 'first' })
+        if (requests.length === 2) return makeExpired402(['first'])
+        if (requests.length === 3) return make402({ id: 'fresh' })
+        return new Response('OK')
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(402)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(requests.map((headers) => headers.get('Authorization'))).toEqual([
+        null,
+        'credential-first',
+        'credential-first',
+      ])
+    })
+
     test.each([
       { name: 'createCredential()', override: false },
       { name: 'createCredential(context)', override: true },

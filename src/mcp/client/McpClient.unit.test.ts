@@ -645,6 +645,41 @@ describe('MCP client replayed credentials', () => {
   )
 
   test.each(['error', 'result'] as const)(
+    'does not pay a fresh Challenge a later payment-required %s offers after the Credential is sent again',
+    async (answer) => {
+      const { calls, createCredential, mcp } = setup((call) => {
+        if (call === 1)
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+            challenges: [challenge],
+            httpStatus: 402,
+          })
+        if (call === 2)
+          throw new McpError(
+            core_Mcp.paymentVerificationFailedCode,
+            'Payment Expired',
+            paymentExpired([challenge]),
+          )
+        if (call === 3) {
+          const data = { challenges: [fresh], httpStatus: 402 }
+          if (answer === 'error')
+            throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', data)
+          return { _meta: { [core_Mcp.paymentRequiredMetaKey]: data }, content: [], isError: true }
+        }
+        return { content: [{ type: 'text', text: 'ok' }] }
+      })
+
+      const result = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+      if (answer === 'error') expect(result).toBeInstanceOf(McpError)
+      else expect(result.isError).toBe(true)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(calls).toHaveLength(3)
+      expect(calls[2]._meta[core_Mcp.credentialMetaKey]).toEqual(
+        calls[1]._meta[core_Mcp.credentialMetaKey],
+      )
+    },
+  )
+
+  test.each(['error', 'result'] as const)(
     'does not pay again when a push payment gets a payment-required %s',
     async (answer) => {
       const calls: unknown[] = []

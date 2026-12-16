@@ -829,6 +829,9 @@ const cli = Cli.create('mppx', {
       // The credential last sent and the challenge it answers: that challenge offered again gets the
       // same credential, as the client's fetch does, so it is not paid twice.
       let lastSent: { credential: string; key: string } | undefined
+      // Set once payment-expired answers a sent credential: for the rest of the request only that
+      // credential may be sent again, for its challenge, since the answer doesn't say whether it settled.
+      let resendOnly: string | undefined
       for (let round = 0; ; round++) {
         const challengeResponseUrl = challengeResponse.url
           ? new URL(challengeResponse.url)
@@ -877,6 +880,17 @@ const cli = Cli.create('mppx', {
           ? challenges.findIndex((offer) => answeredChallengeKey(offer) === lastSent!.key)
           : -1
         if (previousIndex > 0) challenges.unshift(...challenges.splice(previousIndex, 1))
+        // After payment-expired only the answered challenge may be paid, so configured preferences
+        // can't select another offer the server makes with it.
+        if (resendOnly !== undefined) {
+          const answered = challenges.filter((offer) => answeredChallengeKey(offer) === resendOnly)
+          if (!answered.length) {
+            if (c.options.fail)
+              return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+            return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+          }
+          challenges.splice(0, challenges.length, ...answered)
+        }
 
         const selected = selectChallenge(challenges, loaded?.config, methodOpts)
         if (!selected) {
@@ -1212,6 +1226,7 @@ const cli = Cli.create('mppx', {
             problemType === 'https://paymentauth.org/problems/invalid-challenge' ||
             (problemType === paymentExpiredType &&
               !reoffersChallenge(credentialResponse.headers, lastSent?.key))
+          if (problemType === paymentExpiredType && lastSent) resendOnly ??= lastSent.key
         }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered

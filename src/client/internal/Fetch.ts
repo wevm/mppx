@@ -565,6 +565,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           prepared?: PreparedCredential | undefined
         }
       | undefined
+    // Set once payment-expired answers a sent Credential: from then on only it may be sent again.
+    let resendOnly = false
     // Set when a 402 answers a push payment the client or caller already broadcast.
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
       methods,
@@ -633,7 +635,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // payment-expired answering a Credential this client sent doesn't say whether it settled:
         // a paid request sent again after its Challenge expired gets the same answer. Only that
         // Credential may be sent again, for the same Challenge; paying another could pay twice.
-        const expired = sentCredential !== undefined && problemType === paymentExpiredType
+        // That holds for the rest of the request: a later answer without the problem doesn't say
+        // the Credential failed either.
+        const expired =
+          sentCredential !== undefined && (resendOnly || problemType === paymentExpiredType)
+        if (expired) resendOnly = true
 
         const candidates = AcceptPayment.selectChallengeCandidates(
           challenges,
