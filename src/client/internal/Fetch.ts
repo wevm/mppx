@@ -749,7 +749,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         const effectiveContext = preparedCredential ? preparedCredential.context : context
         // Identity proofs bind to the Challenge the credential pays, which can be an earlier one
         // (a resumed Zone withdrawal) rather than the one just selected.
-        const paidChallenge = MethodResponse.credentialChallenge(credential, selectedChallenge)
+        const paidChallenge = credentialChallenge(credential, selectedChallenge)
         await events.emit(
           'credential.created',
           createCredentialCreatedPayload({
@@ -1572,7 +1572,24 @@ function isWrappedFetch(fetch: typeof globalThis.fetch): fetch is WrappedFetch {
   return Boolean((fetch as WrappedFetch)[MPPX_FETCH_WRAPPER])
 }
 
-/** Checks a Credential before it is attached to a request header. */
+/** @internal */
+/**
+ * Returns the Challenge a serialized credential pays: the selected one, or the earlier
+ * Challenge a method resumed a payment for (keeping the selected one's credential header).
+ */
+function credentialChallenge(
+  credential: string,
+  selected: Challenge.Challenge,
+): Challenge.Challenge {
+  try {
+    const { challenge } = Credential.deserialize(credential)
+    if (challenge.id === selected.id) return selected
+    return { ...challenge, ...(selected.header !== undefined && { header: selected.header }) }
+  } catch {
+    return selected
+  }
+}
+
 export function validateCredentialHeaderValue(credential: string): void {
   if (!credential.trim()) throw new Error('Credential header value must be non-empty')
   if (credential.includes('\r') || credential.includes('\n')) {

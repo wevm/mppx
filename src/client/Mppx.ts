@@ -71,12 +71,7 @@ export declare namespace PreparedRequest {
   /** A request-bound payment that can be inspected or paid. */
   type Payment<methods extends readonly Method.AnyClient[]> = Readonly<
     PreparedPayment<methods, Transport.Transport<RequestInit, Response>> & {
-      /**
-       * Creates and sends a credential to the prepared request without following redirects.
-       * For a charge, a transport error, 5xx or 402 carrying a Receipt also notifies
-       * `onPaymentFailed` with a `PaymentOutcomeUnknownError`. The caller still receives
-       * the original response or transport error.
-       */
+      /** Creates and sends a credential to the prepared request without following redirects. */
       pay: (context?: AnyContextFor<methods> | undefined) => Promise<Response>
     }
   >
@@ -172,7 +167,7 @@ export type Mppx<
       EventResponseOf<transport>
     >,
   ): Fetch.Unsubscribe
-  /** Register a handler for payment failures, including uncertain prepared charges. */
+  /** Register a handler for failed automatic payment handling. */
   onPaymentFailed(
     handler: Fetch.ClientEventHandler<
       FlattenMethods<methods>,
@@ -595,48 +590,8 @@ export function create<
           ...paidInit,
           redirect: 'manual',
         })
-        // Observe the wire send, not credential creation or a prover that may decline before it.
-        const send: typeof rawFetch = async (...args) => {
-          const report = (response?: Response, cause?: unknown) => {
-            // A resumed payment may carry an earlier Challenge.
-            const challenge = MethodResponse.credentialChallenge(credential, payment.challenge)
-            if (challenge.intent !== Constants.Intents.charge) return
-            const method =
-              paymentMethod.name === challenge.method && paymentMethod.intent === challenge.intent
-                ? paymentMethod
-                : methods.find((m) => m.name === challenge.method && m.intent === challenge.intent)
-            return events.emit(
-              'payment.failed',
-              createPaymentFailedPayload({
-                challenge,
-                challenges: payment.challenges,
-                method,
-                error: new Errors.PaymentOutcomeUnknownError({
-                  challenge,
-                  credential,
-                  transactionHash: method && MethodResponse.getTransactionHash(method, credential),
-                  cause,
-                }),
-                response,
-              }),
-            )
-          }
-          let response: Response
-          try {
-            response = await rawFetch(...args)
-          } catch (cause) {
-            await report(undefined, cause)
-            throw cause
-          }
-          if (
-            response.status >= 500 ||
-            (response.status === 402 && response.headers.has(Constants.Headers.paymentReceipt))
-          )
-            await report(response)
-          return response
-        }
-        if (!identityClient) return send(paidRequest)
-        const { response } = await identityClient.send(send, paidRequest, {
+        if (!identityClient) return rawFetch(paidRequest)
+        const { response } = await identityClient.send(rawFetch, paidRequest, {
           challenge: payment.challenge,
           headers: preparedHttp.identityHeaders,
         })
@@ -1034,7 +989,7 @@ function createPaymentFailedPayload<
   challenges?: readonly Challenge.Challenge[] | undefined
   error: unknown
   method?: methods[number] | undefined
-  response?: response | undefined
+  response: response
 }): Fetch.PaymentFailedPayload<methods, response> {
   return Object.freeze({
     ...(parameters.challenge ? { challenge: snapshotValue(parameters.challenge) } : {}),
@@ -1043,9 +998,7 @@ function createPaymentFailedPayload<
       : {}),
     error: parameters.error,
     ...(parameters.method ? { method: snapshotMethod(parameters.method) } : {}),
-    ...(parameters.response !== undefined
-      ? { response: snapshotResponse(parameters.response) }
-      : {}),
+    response: snapshotResponse(parameters.response),
   }) as never
 }
 
