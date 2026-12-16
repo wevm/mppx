@@ -1795,25 +1795,40 @@ describe('stripe.charge unknown outcomes', () => {
     expect(retrieve.mock.calls[0]![2]).not.toHaveProperty('stripeAccount')
   })
 
-  test('keeps a charge pending when a refusal comes from another Connect account', async () => {
+  test('keeps a charge pending while its Credential is routed to another Connect account', async () => {
     const create = vi
       .fn()
       .mockRejectedValueOnce(connectionError())
-      .mockRejectedValueOnce({
-        raw: { code: 'card_declined', message: 'Declined', type: 'card_error' },
-        rawType: 'card_error',
-        statusCode: 402,
-      })
       .mockResolvedValueOnce(replayedSuccess())
     const { send, state } = await routed({ create })
     state.account = 'acct_first'
 
     expect(await code(await send())).toBe('internal_payment_error')
-    // The second account never saw the idempotency key: its decline says nothing about the first.
+    // The second account never saw the idempotency key: nothing is sent to it.
     state.account = 'acct_second'
-    expect(await code(await send())).toBe('internal_payment_error')
+    const moved = await send()
+    if (moved.status !== 402) throw new Error()
+    expect(moved.challenge.status).toBe(500)
+    expect(moved.challenge.headers.get('Retry-After')).toBe('2')
+    expect(create).toHaveBeenCalledTimes(1)
     state.account = 'acct_first'
     expect(await code(await send())).toBe('ok')
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not send a pending charge to another Connect account, even when it would succeed there', async () => {
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(connectionError())
+      .mockResolvedValue({ id: 'pi_other', status: 'succeeded' })
+    const { send, state } = await routed({ create })
+    state.account = 'acct_first'
+
+    expect(await code(await send())).toBe('internal_payment_error')
+    state.account = 'acct_second'
+    expect(await code(await send())).toBe('internal_payment_error')
+    expect(await code(await send())).toBe('internal_payment_error')
+    expect(create).toHaveBeenCalledTimes(1)
   })
 
   test('recovers a known pending PaymentIntent without resolving PaymentIntent options', async () => {

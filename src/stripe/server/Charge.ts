@@ -446,6 +446,11 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           throw await pending(statusError(pi))
         })
 
+      // Stripe keeps idempotency keys per account: on another account, sending the charge again
+      // would make a new charge instead of returning the first one's result. A pending charge
+      // stays pending until its Credential is sent to the account it was first sent to.
+      if (!owner && !pendingIntent && recordedAccount !== stripeAccount)
+        throw await pending(new StripeChargeError({ code: 'stripe.outcome_unknown' }))
       // A pending charge whose PaymentIntent is known is read from Stripe directly, on the account
       // recorded with it rather than the one this request would charge.
       const pi: { id: string; replayed?: boolean | undefined; status: string } = pendingIntent
