@@ -258,11 +258,23 @@ export async function isInvalidChallenge(
   response: Response,
   request?: RequestInit,
 ): Promise<boolean> {
+  return (await problemType(response, request)) === invalidChallengeType
+}
+
+/**
+ * The problem type of a payment-required error an MCP-over-HTTP response answers the request with,
+ * if any.
+ */
+export async function problemType(
+  response: Response,
+  request?: RequestInit,
+): Promise<string | undefined> {
   const id = mcpHttpRequestId(request)
-  if (response.status === paymentRequiredStatus || id === undefined) return false
+  if (response.status === paymentRequiredStatus || id === undefined) return undefined
   const message = await parseJsonRpcResponse(response)
-  if (!message || message.id !== id) return false
-  return paymentRequiredData(message)?.problem?.type === invalidChallengeType
+  if (!message || message.id !== id) return undefined
+  const type = paymentRequiredData(message)?.problem?.type
+  return typeof type === 'string' ? type : undefined
 }
 
 /** Problem type of an unusable (replayed, expired or unknown) Challenge. */

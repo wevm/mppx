@@ -266,6 +266,21 @@ function fromApproval(approve: OnPaymentRequired): OnChallenge<any> {
   return async (challenge) => ((await approve(challenge)) ? undefined : false)
 }
 
+/**
+ * A Credential the server answered with payment-expired. That answer doesn't say whether it
+ * settled: a paid call sent again after its Challenge expired gets the same answer. So the next
+ * round only sends that Credential again, when the Challenge selected is the one it pays, and
+ * otherwise ends the call with `final` instead of paying another Challenge, which could pay twice.
+ * @internal
+ */
+type Expired = {
+  /** ID of the Challenge the Credential pays. */
+  challengeId: string
+  credential: string
+  /** Returns or throws the server's payment-expired answer. */
+  final: () => CallToolResult
+}
+
 /** Normalized per-call inputs for the payment-aware adapter. @internal */
 type CallToolCall = {
   context?: unknown
@@ -291,6 +306,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
     paymentRequired: PaymentRequiredData,
     cause: unknown,
     attemptsRemaining = maxPaymentAttempts,
+    expired?: Expired,
   ): Promise<CallToolResult> => {
     // Refused before a Challenge is selected, so nothing is signed or paid.
     if (requireHttps) assertTransport()
@@ -305,6 +321,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
       ? await config.orderChallenges(candidates)
       : candidates
     const selected = orderedCandidates[0]
+    // After payment-expired, only the Credential sent may go again, for the same Challenge.
+    if (expired && selected?.challenge.id !== expired.challengeId) return expired.final()
 
     if (!selected) {
       const available = challenges.map((challenge) => `${challenge.method}.${challenge.intent}`)
@@ -318,7 +336,9 @@ function createPaymentAwareCallTool<methods extends Methods>(
       )
     }
 
-    if (selected.challenge.expires)
+    // A Credential sent again goes as it is: whether its Challenge has since expired is the
+    // server's to answer, since it may already have settled.
+    if (!expired && selected.challenge.expires)
       Expires.assert(selected.challenge.expires, selected.challenge.id)
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 
@@ -345,26 +365,32 @@ function createPaymentAwareCallTool<methods extends Methods>(
     let credential: string
     let parsed: Credential.Credential
     let isOwn = false
-    try {
-      const chosen = call.onChallenge
-        ? await call.onChallenge(selected.challenge, { createCredential: createOwn })
-        : undefined
-      if (chosen === false) throw new Error('Payment declined.', { cause })
-      credential = chosen ?? (await createOwn())
+    if (expired) {
+      // Sent again as it is: no hook runs and no spending is counted again.
+      credential = expired.credential
       parsed = Credential.deserializeReceived(credential)
-      // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
-      isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
-      // Only offers with the echoed id can match, so the rest are never serialized.
-      if (!isOwn)
-        await spend.commitReplacement(
-          credential,
-          challenges.filter((challenge) => challenge.id === parsed.challenge.id),
-        )
-    } catch (error) {
-      // A no-op once the credential committed it.
-      await spend.release()
-      throw error
-    }
+      isOwn = true
+    } else
+      try {
+        const chosen = call.onChallenge
+          ? await call.onChallenge(selected.challenge, { createCredential: createOwn })
+          : undefined
+        if (chosen === false) throw new Error('Payment declined.', { cause })
+        credential = chosen ?? (await createOwn())
+        parsed = Credential.deserializeReceived(credential)
+        // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
+        isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
+        // Only offers with the echoed id can match, so the rest are never serialized.
+        if (!isOwn)
+          await spend.commitReplacement(
+            credential,
+            challenges.filter((challenge) => challenge.id === parsed.challenge.id),
+          )
+      } catch (error) {
+        // A no-op once the credential committed it.
+        await spend.release()
+        throw error
+      }
     // A push payment moved funds before the server answered: paying a new Challenge would pay
     // twice, so hand back its transaction hash to reconcile instead. A Credential `onChallenge`
     // returned is read by the method and Challenge it actually pays.
@@ -410,6 +436,14 @@ function createPaymentAwareCallTool<methods extends Methods>(
           nextPaymentRequired,
           retryResult,
           attemptsRemaining - 1,
+          // Once payment-expired answers it, only this Credential may go again for the rest of the call.
+          expired || isPaymentExpired(nextPaymentRequired)
+            ? {
+                challengeId: parsed.challenge.id,
+                credential,
+                final: () => withReceipt(retryResult),
+              }
+            : undefined,
         )
       }
       return withReceipt(retryResult)
@@ -417,7 +451,22 @@ function createPaymentAwareCallTool<methods extends Methods>(
       if (!isPaymentRequiredError(error) || attemptsRemaining <= 1) throw error
       if (isInvalidChallenge(error.data)) throw error
       if (broadcastHash) throw pushedPayment(error)
-      return retryWithPayment(params, call, error.data, error, attemptsRemaining - 1)
+      return retryWithPayment(
+        params,
+        call,
+        error.data,
+        error,
+        attemptsRemaining - 1,
+        expired || isPaymentExpired(error.data)
+          ? {
+              challengeId: parsed.challenge.id,
+              credential,
+              final: () => {
+                throw error
+              },
+            }
+          : undefined,
+      )
     }
   }
 
@@ -500,6 +549,14 @@ function isInvalidChallenge(data: PaymentRequiredData): boolean {
   return (
     (data as { problem?: { type?: unknown } }).problem?.type ===
     'https://paymentauth.org/problems/invalid-challenge'
+  )
+}
+
+/** Whether payment-required data carries a payment-expired problem (an expired Challenge). */
+function isPaymentExpired(data: PaymentRequiredData): boolean {
+  return (
+    (data as { problem?: { type?: unknown } }).problem?.type ===
+    'https://paymentauth.org/problems/payment-expired'
   )
 }
 

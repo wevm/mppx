@@ -417,6 +417,45 @@ export default defineConfig({
     }
   })
 
+  test('resends an x402 credential when payment-expired offers its challenge again', async () => {
+    const signatures: string[] = []
+    const httpServer = await Http.createServer((req, res) => {
+      const signature = req.headers['payment-signature'] as string | undefined
+      if (signature) signatures.push(signature)
+      if (signatures.length === 1 && signature) {
+        res.writeHead(402, {
+          [x402_Types.paymentRequiredHeader]: paymentRequired(req),
+          'content-type': 'application/problem+json',
+        })
+        res.end(
+          JSON.stringify({
+            status: 402,
+            title: 'Payment Expired',
+            type: 'https://paymentauth.org/problems/payment-expired',
+          }),
+        )
+        return
+      }
+      if (!signature) {
+        res.writeHead(402, { [x402_Types.paymentRequiredHeader]: paymentRequired(req) })
+        res.end()
+        return
+      }
+      res.end('paid-on-resend')
+    })
+
+    try {
+      const { output } = await serve([httpServer.url, '-s'], {
+        env: { MPPX_PRIVATE_KEY: testPrivateKey },
+      })
+      expect(output).toContain('paid-on-resend')
+      expect(signatures).toHaveLength(2)
+      expect(signatures[1]).toBe(signatures[0])
+    } finally {
+      httpServer.close()
+    }
+  })
+
   test('rejects a cross-origin x402 destination before sending a credential', async () => {
     const otherSignatures: string[] = []
     const otherServer = await Http.createServer((req, res) => {
@@ -2033,6 +2072,7 @@ export default defineConfig({ methods: [alpha] })
       paid?: string
       truncated?: boolean
       invalid?: boolean
+      expired?: boolean
     },
   ) {
     const requests: RecordedRequest[] = []
@@ -2071,7 +2111,9 @@ export default defineConfig({ methods: [alpha] })
         JSON.stringify({
           type: answer.invalid
             ? 'https://paymentauth.org/problems/invalid-challenge'
-            : 'https://paymentauth.org/problems/credit_insufficient',
+            : answer.expired
+              ? 'https://paymentauth.org/problems/payment-expired'
+              : 'https://paymentauth.org/problems/credit_insufficient',
           title: 'Credit insufficient',
           status: 402,
         }),
@@ -2084,6 +2126,72 @@ export default defineConfig({ methods: [alpha] })
     requests.flatMap((request) =>
       request.authorization ? [Credential.deserialize(request.authorization).challenge.id] : [],
     )
+
+  test(
+    'sends the same credential again when payment-expired re-offers its ID as a session',
+    { timeout: 120_000 },
+    async () => {
+      const { Actions } = await import('viem/tempo')
+      const payerPrivateKey = generatePrivateKey()
+      await Actions.token.transferSync(client, {
+        account: accounts[0],
+        chain: client.chain,
+        token: asset,
+        to: privateKeyToAccount(payerPrivateKey).address,
+        amount: parseUnits('100', 6),
+      })
+      const charge = Challenge.from({
+        secretKey: roundsSecretKey,
+        realm: 'localhost',
+        method: 'tempo',
+        intent: 'charge',
+        request: {
+          amount: '1',
+          currency: asset,
+          decimals: 6,
+          methodDetails: { chainId: client.chain.id },
+          recipient: accounts[0].address,
+        },
+        expires: new Date(Date.now() + 60_000).toISOString(),
+      })
+      // The same ID, now offered as a session: opening a channel for it would pay again.
+      const session = Challenge.from({
+        id: charge.id,
+        realm: 'localhost',
+        method: 'tempo',
+        intent: 'session',
+        request: {
+          amount: '100',
+          currency: asset,
+          decimals: 6,
+          methodDetails: {
+            chainId: client.chain.id,
+            escrowContract: tip20ChannelEscrow,
+            sessionProtocol: Constants.SessionProtocols.v2,
+          },
+          recipient: accounts[0].address,
+          unitType: 'request',
+        },
+      })
+      const { httpServer, requests } = await roundsServer((credential, index) => {
+        if (!credential) return { challenges: [charge] }
+        if (index === 1) return { challenges: [session], expired: true }
+        return { paid: 'paid-once' }
+      })
+
+      try {
+        const { exitCode, output } = await serve([httpServer.url, '--rpc-url', rpcUrl, '-s'], {
+          env: { MPPX_PRIVATE_KEY: payerPrivateKey },
+        })
+        expect(exitCode).toBeUndefined()
+        expect(output).toContain('paid-once')
+        expect(requests).toHaveLength(3)
+        expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+      } finally {
+        httpServer.close()
+      }
+    },
+  )
 
   test(
     'pays the real charge when a zero-amount proof is answered with a new 402',
@@ -2440,6 +2548,113 @@ export default defineConfig({ methods: [push] })
       }
     },
   )
+
+  // payment-expired doesn't say whether the credential settled: paying a fresh challenge could pay
+  // twice, so only the same credential may be sent again, for the same challenge.
+  test.each([
+    { name: 'a fresh challenge', same: false },
+    { name: 'the answered challenge', same: true },
+  ])('after payment-expired, offered $name', async ({ same }) => {
+    const config = writeAlphaConfig()
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ amount: '1234' })
+    const { httpServer, requests } = await roundsServer((credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { challenges: same ? [first] : [fresh], expired: true }
+      return credential ? { paid: 'paid-on-resend' } : { challenges: [first] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', config.configPath])
+      if (same) {
+        expect(exitCode, output).toBeUndefined()
+        expect(output).toContain('paid-on-resend')
+        expect(credentialIds(requests)).toEqual([first.id, first.id])
+        expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+      } else {
+        expect(exitCode, output).toBe(75)
+        expect(credentialIds(requests)).toEqual([first.id])
+      }
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
+  test('after payment-expired, a later 402 does not get a fresh challenge paid', async () => {
+    const config = writeAlphaConfig()
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ amount: '1234' })
+    const { httpServer, requests } = await roundsServer((_credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { challenges: [first], expired: true }
+      return { challenges: [fresh] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', config.configPath])
+      expect(exitCode, output).toBe(75)
+      expect(credentialIds(requests)).toEqual([first.id, first.id])
+      expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
+  test('after payment-expired, a preferred fresh challenge offered with the answered one is not paid', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mppx-cli-rounds-'))
+    const configPath = path.join(configDir, 'mppx.config.mjs')
+    const mppxModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/index.ts')).href
+    const cliModuleUrl = pathToFileURL(path.join(process.cwd(), 'src/cli/config.ts')).href
+    fs.writeFileSync(
+      configPath,
+      `
+import { Credential, Method, z } from '${mppxModuleUrl}'
+import { defineConfig } from '${cliModuleUrl}'
+
+const schema = {
+  credential: { payload: z.object({ token: z.string() }) },
+  request: z.object({ amount: z.string(), currency: z.string(), decimals: z.number(), recipient: z.string() }),
+}
+const alpha = Method.toClient(Method.from({ name: 'alpha', intent: 'charge', schema }), {
+  async createCredential({ challenge }) {
+    return Credential.serialize({ challenge, payload: { token: 'alpha-token' } })
+  },
+})
+const beta = Method.toClient(Method.from({ name: 'beta', intent: 'charge', schema }), {
+  async createCredential({ challenge }) {
+    return Credential.serialize({ challenge, payload: { token: 'beta-token' } })
+  },
+})
+
+export default defineConfig({
+  methods: [alpha, beta],
+  paymentPreferences: ({ alpha, beta }) => ({
+    [alpha.charge]: 0.2,
+    [beta.charge]: 1,
+  }),
+})
+      `.trim(),
+    )
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ method: 'beta' })
+    const { httpServer, requests } = await roundsServer((credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { challenges: [fresh, first], expired: true }
+      return credential?.challenge.id === first.id
+        ? { paid: 'paid-on-resend' }
+        : { challenges: [fresh] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', configPath])
+      expect(exitCode, output).toBeUndefined()
+      expect(output).toContain('paid-on-resend')
+      expect(credentialIds(requests)).toEqual([first.id, first.id])
+      expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+    } finally {
+      httpServer.close()
+      fs.rmSync(configDir, { recursive: true, force: true })
+    }
+  })
 
   test('resends the same credential when the answered challenge is offered again', async () => {
     const config = writeAlphaConfig()
