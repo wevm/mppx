@@ -1564,6 +1564,24 @@ describe('stripe.charge unknown outcomes', () => {
     expect(params.metadata.mpp_sdk).toBe(sdkIdentifier)
   })
 
+  test('records no SDK identifier for a pending charge whose record holds none', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockRejectedValueOnce(connectionError())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    const { sdk: _, ...record } = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, record as never)
+
+    expect(await code(await send(route(second.client)))).toBe('internal_payment_error')
+    expect(await store.get(key)).not.toHaveProperty('sdk')
+  })
+
   test('rejects a replay as before when this server never answered it as unknown', async () => {
     const first = createMockStripeClient()
     first.create.mockRejectedValueOnce(connectionError())

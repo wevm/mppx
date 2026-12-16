@@ -217,7 +217,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     expires: number,
     challengeExpires: string | undefined,
     stripeAccount: string | undefined,
-    sentSdk: string,
+    sentSdk: string | undefined,
   ) {
     const recorded = await store
       .update(key, (current) => {
@@ -227,8 +227,9 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         // The record keeps the account the charge was first sent to, and any PaymentIntent it has.
         const account = isLive(current) ? current.stripeAccount : stripeAccount
         // And the SDK identifier its create was sent with, which a retry must send unchanged, even
-        // when the record was lost and is rebuilt here.
-        const sdk = (isLive(current) ? sdkOf(current) : undefined) ?? sentSdk
+        // when the record was lost and is rebuilt here. A record that holds none keeps none: this
+        // request may not have sent a create, so its own identifier isn't known to be the first.
+        const sdk = isLive(current) ? sdkOf(current) : sentSdk
         const paymentIntent =
           (isLive(current) && current.type === 'mppx:stripe:pending'
             ? current.paymentIntent
@@ -449,14 +450,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       // This request's reservation, or none when recovering a charge an earlier request left pending.
       const owner = reservation?.owner
       const pending = (error: StripeChargeError) =>
-        unsettled(
-          error,
-          key,
-          expires,
-          challenge.expires,
-          stripeAccount,
-          recordedSdk ?? sdkIdentifier,
-        )
+        unsettled(error, key, expires, challenge.expires, stripeAccount, recordedSdk)
       /**
        * Reads a PaymentIntent's status again, on the Connect account it was created on (none for
        * the platform); a failed read leaves the outcome unknown.
