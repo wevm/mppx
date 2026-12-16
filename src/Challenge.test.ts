@@ -1017,6 +1017,16 @@ describe('deserialize', () => {
     expect(Challenge.deserializeList(value)).toHaveLength(1)
   })
 
+  test.each([
+    'Payment id=a, x.vendor=v, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a, x~y="z", realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a, x.vendor =v, realm=api, method=tempo, intent=charge, request=e30',
+    'Payment id=a, realm=api, method=tempo, intent=charge, request=e30, ext.v=1',
+  ])('accepts extension auth-params whose names use any tchar (%s)', (value) => {
+    expect(Challenge.deserialize(value)).toMatchObject({ id: 'a', realm: 'api' })
+    expect(Challenge.deserializeList(value)).toHaveLength(1)
+  })
+
   test('rejects a non-OWS boundary before a Payment challenge', () => {
     const value =
       'Basic realm="other",\u00a0Payment id=a, realm=api, method=tempo, intent=charge, request=e30'

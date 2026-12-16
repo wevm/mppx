@@ -560,8 +560,9 @@ function parseAuthParams(input: string, legacyEscaped?: Set<string>): Record<str
     while (i < input.length && /[ \t,]/.test(input[i] ?? '')) i++
     if (i >= input.length) break
 
+    // An auth-param name is a full token (RFC 9110), so scan every tchar.
     const keyStart = i
-    while (i < input.length && /[A-Za-z0-9_-]/.test(input[i] ?? '')) i++
+    while (i < input.length && tcharPattern.test(input[i] ?? '')) i++
     const key = input.slice(keyStart, i).toLowerCase()
     if (!key) throw new Error('Malformed auth-param.')
 
@@ -569,11 +570,9 @@ function parseAuthParams(input: string, legacyEscaped?: Set<string>): Record<str
     while (i < input.length && owsPattern.test(input[i] ?? '')) i++
 
     if (input[i] !== '=') {
-      // An auth-scheme token (any tchar) followed by OWS, a comma or the end starts another
-      // auth scheme. Anything else, such as non-OWS whitespace before '=', is malformed.
-      let end = keyEnd
-      while (end < input.length && tcharPattern.test(input[end] ?? '')) end++
-      const next = input[end]
+      // A token followed by OWS, a comma or the end starts another auth scheme.
+      // Anything else, such as non-OWS whitespace before '=', is malformed.
+      const next = input[keyEnd]
       if (next === undefined || owsPattern.test(next) || next === ',') break
       throw new Error('Malformed auth-param.')
     }
@@ -882,11 +881,15 @@ function paymentChunks(value: string): string[] {
   const starts = findSchemeStarts(value, Constants.Schemes.payment)
   // Slice each scheme from its `Payment ` prefix up to the next scheme boundary,
   // trimming any trailing comma/whitespace between schemes.
-  // Keep the whitespace before each scheme so deserialize can reject a non-OWS boundary.
+  // Keep the whitespace before a scheme only when it holds non-OWS, so deserialize rejects it.
   const chunkStarts = starts.map((start) => {
     let chunkStart = start
-    while (chunkStart > 0 && /\s/.test(value[chunkStart - 1] ?? '')) chunkStart--
-    return chunkStart
+    let ows = true
+    while (chunkStart > 0 && /\s/.test(value[chunkStart - 1] ?? '')) {
+      chunkStart--
+      if (!owsPattern.test(value[chunkStart] ?? '')) ows = false
+    }
+    return ows ? start : chunkStart
   })
   return chunkStarts.map((start, i) => {
     const end = i + 1 < chunkStarts.length ? chunkStarts[i + 1]! : value.length
