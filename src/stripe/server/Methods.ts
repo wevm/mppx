@@ -6,6 +6,7 @@ import type * as Store from '../../Store.js'
 import * as tempoDefaults from '../../tempo/internal/defaults.js'
 import { charge as tempoCharge } from '../../tempo/server/Charge.js'
 import { fallbackStore } from '../../tempo/server/internal/fallback-store.js'
+import { tempo as tempoOffers } from '../../tempo/server/Methods.js'
 import { session as tempoSession } from '../../tempo/session/server/Session.js'
 import * as z from '../../zod.js'
 import * as PaymentIntent from '../internal/payment-intent.js'
@@ -110,13 +111,12 @@ type AdditionalConfig = {
   tempo?: { session: Omit<tempoSession.Parameters, 'currency' | 'recipient' | 'store'> }
 } & { [K in CustomRailNetwork]?: CustomRailFactory }
 
-type DefaultMethods = readonly [TempoServer, SptServer]
+type DefaultMethods = readonly [TempoServer, TempoServer, SptServer]
 
 type DefaultMethodsWithAdditional<C extends AdditionalConfig> = readonly [
-  TempoServer,
-  SptServer,
+  ...DefaultMethods,
   ...(C extends { base: object } ? [EvmServer] : []),
-  ...(C extends { tempo: { session: any } } ? [TempoSessionServer] : []),
+  ...(C extends { tempo: { session: any } } ? [TempoSessionServer, TempoSessionServer] : []),
 ]
 
 type DefaultMethodName = 'tempo' | 'spt'
@@ -290,6 +290,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   const tempoCurrency = (
     livemode ? tempoDefaults.tokens.usdc : tempoDefaults.tokens.pathUsd
   ) as `0x${string}`
+  const tempoCurrencies = [tempoDefaults.tokens.ousd, tempoCurrency]
   const hostedTempoFeePayer = hostedFeePayer && livemode ? HostedFeePayer.create(client) : undefined
   const tempoPaymentHandler = createPaymentSuccessHandler(
     client,
@@ -327,7 +328,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
 
   function makeTempoCharge(
     params: { recipient: string; metadata?: Record<string, string> } & Partial<
-      Omit<Parameters<typeof tempoCharge>[0], 'currency' | 'recipient' | 'store' | 'storeKeyPrefix'>
+      Omit<tempoCharge.Parameters, 'recipient' | 'store' | 'storeKeyPrefix'>
     >,
   ): Method.AnyServer {
     const supplied = params as Partial<NonNullable<Parameters<typeof tempoCharge>[0]>>
@@ -376,20 +377,19 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     )
   }
 
-  function makeTempoSession(
+  function tempoSessionParameters(
     params: { recipient: string } & Omit<
       tempoSession.Parameters,
       'currency' | 'recipient' | 'store'
     >,
-  ): Method.AnyServer {
+  ): Omit<tempoSession.Parameters, 'currency'> {
     const suppliedStore = (params as Partial<tempoSession.Parameters>).store
     if (suppliedStore !== undefined && suppliedStore !== store)
       throw new Error(
         'stripe.create() Tempo sessions must use the factory-level shared atomic `store`.',
       )
     const { recipient, canOffer, onSessionSettlement, ...rest } = params
-    return tempoSession({
-      currency: tempoCurrency,
+    return {
       recipient: recipient as `0x${string}`,
       ...(!livemode && { chainId: tempoDefaults.chainId.testnet }),
       ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
@@ -406,7 +406,16 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
         })
         await onSessionSettlement?.(context)
       },
-    } as tempoSession.Parameters) as Method.AnyServer
+    }
+  }
+
+  function makeTempoSession(
+    params: Parameters<typeof tempoSessionParameters>[0],
+  ): Method.AnyServer {
+    return tempoSession({
+      currency: tempoCurrency,
+      ...tempoSessionParameters(params),
+    }) as Method.AnyServer
   }
 
   function makeBaseCharge(
@@ -445,19 +454,22 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
 
   const defaultMethodBuilders: Record<
     DefaultMethodName,
-    (addresses: Map<string, string>) => Method.AnyServer | null
+    (addresses: Map<string, string>) => Method.AnyServer | readonly Method.AnyServer[] | null
   > = {
     tempo: (addresses) => {
       const address = addresses.get('tempo')
       if (!address) return null
-      return makeTempoCharge({ recipient: address })
+      return tempoCurrencies.map((currency) => makeTempoCharge({ recipient: address, currency }))
     },
     spt: () => makeSptCharge(),
   }
 
   const additionalBuilders: Record<
     AdditionalBuiltinKey,
-    (addresses: Map<string, string>, config: AdditionalConfig) => Method.AnyServer | null
+    (
+      addresses: Map<string, string>,
+      config: AdditionalConfig,
+    ) => Method.AnyServer | readonly Method.AnyServer[] | null
   > = {
     base: (addresses, config) => {
       if (!config.base) return null
@@ -469,7 +481,8 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       if (!config.tempo?.session) return null
       const address = addresses.get('tempo')
       if (!address) return null
-      return makeTempoSession({ recipient: address, ...config.tempo.session })
+      const params = tempoSessionParameters({ recipient: address, ...config.tempo.session })
+      return tempoOffers.session({ ...params, currencies: tempoCurrencies })
     },
   }
 
@@ -483,13 +496,13 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     for (const name of defaultMethodNames) {
       if (excluded.has(name)) continue
       const method = defaultMethodBuilders[name](addresses)
-      if (method) result.push(method)
+      if (method) result.push(...toArray(method))
     }
 
     if (additional) {
       for (const key of Object.keys(additionalBuilders) as AdditionalBuiltinKey[]) {
         const method = additionalBuilders[key](addresses, additional)
-        if (method) result.push(method)
+        if (method) result.push(...toArray(method))
       }
 
       for (const [network, factory] of customRails(additional)) {
