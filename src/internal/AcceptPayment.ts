@@ -8,6 +8,9 @@ type MethodLike = {
     | undefined
   intent: string
   name: string
+  rejectionReason?:
+    | ((parameters: { challenge: Challenge.Challenge; context?: unknown }) => string | undefined)
+    | undefined
 }
 
 /**
@@ -242,6 +245,60 @@ export function selectChallengeCandidates<const methods extends readonly MethodL
   if (usable.length === 0 && candidates[0])
     Challenge.assertNotLegacyUnicodeEscaped(candidates[0].challenge)
   return usable
+}
+
+/**
+ * Returns the error message for a Response none of whose challenges a configured method can pay.
+ * It names each offered challenge a configured method declined and why, as
+ * `Rejected: tempo.charge: currency … is not one of the client's currencies: …`.
+ */
+export function noMethodFoundMessage(
+  challenges: readonly Challenge.Challenge[],
+  methods: readonly MethodLike[],
+  context?: unknown,
+): string {
+  const offered = challenges.map((c) => printable(`${c.method}.${c.intent}`)).join(', ')
+  const available = methods.map((m) => `${m.name}.${m.intent}`).join(', ')
+  const message = `No method found for challenges: ${offered}. Available: ${available}`
+  const reasons = rejectionReasons(challenges, methods, context)
+  return reasons.length > 0 ? `${message}. Rejected: ${reasons.join('; ')}` : message
+}
+
+/** Why each challenge with a configured method and intent was declined by that method. */
+function rejectionReasons(
+  challenges: readonly Challenge.Challenge[],
+  methods: readonly MethodLike[],
+  context: unknown,
+): string[] {
+  const reasons: string[] = []
+  for (const challenge of challenges) {
+    const parameters = context === undefined ? { challenge } : { challenge, context }
+    for (const method of methods) {
+      if (keyOf(method) !== keyOf(challenge)) continue
+      if (method.canHandleChallenge?.(parameters) ?? true) continue
+      let reason: string | undefined
+      try {
+        reason = method.rejectionReason?.(parameters)
+      } catch {
+        // Describing the failure must not replace it.
+      }
+      reasons.push(
+        `${printable(`${challenge.method}.${challenge.intent}`)}: ${
+          reason ? printable(reason.replace(/\.$/, ''), 300) : 'the configured method declined it'
+        }`,
+      )
+    }
+  }
+  return reasons
+}
+
+/**
+ * Makes a server-supplied value safe to show in an error message: replaces control and
+ * non-ASCII characters with `?` and truncates it to `maxLength` characters.
+ */
+export function printable(value: unknown, maxLength = 100): string {
+  const text = String(value).replace(/[^\x20-\x7e]/g, '?')
+  return text.length > maxLength ? `${text.slice(0, maxLength - 3)}...` : text
 }
 
 /** Returns the canonical `method/intent` key for a method or challenge-like value. */
