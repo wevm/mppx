@@ -120,7 +120,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
    * Reserves a Credential's charge before it is sent to Stripe. Returns the new `reservation`,
    * or none when an earlier request left the charge pending: the only case in which Stripe's
    * replayed result can pay for this request. `expires` is when the record stops counting, and
-   * `paymentIntent` the pending charge's PaymentIntent when Stripe returned one. A Credential
+   * `paymentIntent` the pending charge's PaymentIntent when Stripe returned one, with the Connect
+   * `stripeAccount` it was created on. A Credential
    * already served is a replay, one reserved by a request still in flight is already being
    * processed, and a store that can't be written stops the charge before Stripe sees it. A
    * reservation whose lease ran out (its request crashed, or couldn't record a success) counts as
@@ -147,7 +148,11 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           if (current.type === 'mppx:stripe:pending')
             return {
               op: 'noop',
-              result: { expires: current.expires, paymentIntent: current.paymentIntent },
+              result: {
+                expires: current.expires,
+                paymentIntent: current.paymentIntent,
+                stripeAccount: current.stripeAccount,
+              },
             }
           return { op: 'noop', result: current.type }
         },
@@ -190,22 +195,26 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     key: ChargeKey,
     expires: number,
     challengeExpires: string | undefined,
+    stripeAccount: string | undefined,
   ) {
     const recorded = await store
       .update(key, (current) => {
         if (isLive(current) && current.type === 'mppx:stripe:served')
           return { op: 'noop', result: undefined }
         const kept = isLive(current) ? current.expires : expires
-        const paymentIntent =
-          error.stripe.paymentIntent ??
-          (isLive(current) && current.type === 'mppx:stripe:pending'
-            ? current.paymentIntent
-            : undefined)
+        // A PaymentIntent already recorded keeps the account it was created on.
+        const known =
+          isLive(current) && current.type === 'mppx:stripe:pending' && current.paymentIntent
+            ? { paymentIntent: current.paymentIntent, stripeAccount: current.stripeAccount }
+            : error.stripe.paymentIntent
+              ? { paymentIntent: error.stripe.paymentIntent, stripeAccount }
+              : undefined
         return {
           op: 'set',
           value: {
             expires: kept,
-            ...(paymentIntent && { paymentIntent }),
+            ...(known && { paymentIntent: known.paymentIntent }),
+            ...(known?.stripeAccount && { stripeAccount: known.stripeAccount }),
             type: 'mppx:stripe:pending',
           },
           result: kept,
@@ -403,24 +412,32 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         expires,
         paymentIntent: pendingIntent,
         reservation,
+        stripeAccount: pendingAccount,
       } = await reserve(key, recordExpiry(challenge.expires))
       // This request's reservation, or none when recovering a charge an earlier request left pending.
       const owner = reservation?.owner
-      /** Reads a pending PaymentIntent's status again; a failed read leaves the outcome unknown. */
-      const read = async (pi: { id: string; status: string }) =>
+      const stripeAccount = settlement?.stripeAccount
+      const pending = (error: StripeChargeError) =>
+        unsettled(error, key, expires, challenge.expires, stripeAccount)
+      /**
+       * Reads a PaymentIntent's status again, on the Connect account it was created on; a failed
+       * read leaves the outcome unknown.
+       */
+      const read = async (pi: { id: string; status: string }, account = stripeAccount) =>
         (client
-          ? retrieveWithClient({ client, id: pi.id, settlement })
-          : retrieveWithSecretKey({ id: pi.id, secretKey: secretKey!, settlement })
+          ? retrieveWithClient({ client, id: pi.id, stripeAccount: account })
+          : retrieveWithSecretKey({ id: pi.id, secretKey: secretKey!, stripeAccount: account })
         ).catch(async () => {
-          throw await unsettled(statusError(pi), key, expires, challenge.expires)
+          throw await pending(statusError(pi))
         })
 
-      // A pending charge whose PaymentIntent is known is read from Stripe directly.
+      // A pending charge whose PaymentIntent is known is read from Stripe directly, on the account
+      // recorded with it rather than the one this request would charge.
       const pi: { id: string; replayed?: boolean | undefined; status: string } = pendingIntent
         ? {
             id: pendingIntent,
             replayed: true,
-            status: await read({ id: pendingIntent, status: 'processing' }),
+            status: await read({ id: pendingIntent, status: 'processing' }, pendingAccount),
           }
         : await (
             client
@@ -441,25 +458,34 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
                   settlement,
                 })
           ).catch(async (error: unknown) => {
+            // An error Stripe replayed answered an earlier request that this server did not leave
+            // pending: the Credential is being used again.
+            if (owner && error instanceof StripeChargeError && error.stripe.replayed) {
+              await release(key, owner)
+              throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
+            }
             if (error instanceof StripeChargeError && error.outcome === 'unknown')
-              throw await unsettled(error, key, expires, challenge.expires)
+              throw await pending(error)
             if (owner) {
               // Stripe did not charge for this request: its reservation is released.
               await release(key, owner)
               throw error
             }
-            // Recovering: this answer (such as a 429) says nothing about the earlier request's
-            // charge, which stays pending. A replayed Stripe 5xx keeps its answer.
+            // Recovering: a refusal that settles the earlier request's charge (see `settles`)
+            // releases the pending record and is the answer.
+            if (settles(error)) {
+              await release(key, undefined)
+              throw error
+            }
+            // Any other answer (such as a 429) says nothing about the earlier request's charge,
+            // which stays pending. A replayed Stripe 5xx keeps its answer.
             if (error instanceof InternalPaymentError) throw error
-            throw await unsettled(
+            throw await pending(
               new StripeChargeError({
                 cause: error,
                 code: 'stripe.outcome_unknown',
                 stripe: error instanceof StripeChargeError ? error.stripe : {},
               }),
-              key,
-              expires,
-              challenge.expires,
             )
           })
 
@@ -484,8 +510,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       }
       if (status !== 'succeeded') {
         const error = statusError({ id: pi.id, status })
-        if (error.outcome === 'unknown')
-          throw await unsettled(error, key, expires, challenge.expires)
+        if (error.outcome === 'unknown') throw await pending(error)
         await release(key, owner)
         throw error
       }
@@ -538,6 +563,8 @@ export declare namespace charge {
         expires: number
         /** The pending charge's PaymentIntent, once Stripe returned one. */
         paymentIntent?: string | undefined
+        /** The Connect account the PaymentIntent was created on, when not the platform's. */
+        stripeAccount?: string | undefined
         type: 'mppx:stripe:pending'
       }
     | {
@@ -719,7 +746,7 @@ async function createWithClient(parameters: {
       'true'
     if (replayed && fields.statusCode !== undefined && fields.statusCode >= 500)
       throw replayedUnknown(fields, error)
-    throw chargeError(fields, error)
+    throw chargeError({ ...fields, ...(replayed && { replayed }) }, error)
   }
 }
 
@@ -788,17 +815,14 @@ async function createWithSecretKey(parameters: {
         }),
       })
     }
-    if (response.status === 409 || response.headers.get('idempotent-replayed') === 'true') {
+    if (response.status === 409) {
       // Release the connection without waiting for an unused error body.
       void response.body?.cancel().catch(() => {})
-      // A 409 means the first request is still in flight; a replayed error is its final answer.
-      throw new CredentialReplayedError({
-        reason:
-          response.status === 409
-            ? 'Payment is already being processed'
-            : 'Payment has already been processed',
-      })
+      // The first request is still in flight.
+      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
     }
+    // A replayed error is the first request's final answer.
+    const replayed = response.headers.get('idempotent-replayed') === 'true'
     const body = await response.text().catch(() => '')
     const error = (() => {
       try {
@@ -814,7 +838,11 @@ async function createWithSecretKey(parameters: {
     if (!error || typeof error !== 'object')
       throw new StripeChargeError({
         code: 'stripe.outcome_unknown',
-        stripe: { statusCode: response.status, ...(requestId && { requestId }) },
+        stripe: {
+          statusCode: response.status,
+          ...(requestId && { requestId }),
+          ...(replayed && { replayed }),
+        },
       })
     throw chargeError(
       {
@@ -823,6 +851,7 @@ async function createWithSecretKey(parameters: {
         ...(response.headers.get('request-id') && {
           requestId: response.headers.get('request-id')!,
         }),
+        ...(replayed && { replayed }),
       },
       error,
     )
@@ -912,6 +941,20 @@ function chargeError(stripe: StripeChargeError.Stripe, cause: unknown): StripeCh
   return new StripeChargeError({ cause, code: reason, stripe })
 }
 
+/**
+ * Whether a refusal answering a resent Credential also settles the earlier request's charge as not
+ * made: Stripe replayed the earlier request's refusal, or ran this request (a 400 or 402), which it
+ * would not do had the earlier request run with the same idempotency key. Other refusals (such as
+ * a 429, or a 401 or 403 for the server's own keys) say nothing about the earlier request.
+ *
+ * @see https://docs.stripe.com/api/idempotent_requests
+ */
+function settles(error: unknown): error is StripeChargeError {
+  if (!(error instanceof StripeChargeError) || error.outcome !== 'not_charged') return false
+  const { replayed, statusCode } = error.stripe
+  return replayed === true || statusCode === 400 || statusCode === 402
+}
+
 /** Seconds a client waits before sending a Credential with an unknown outcome again. */
 const retryAfterSeconds = 2
 
@@ -931,6 +974,7 @@ type ChargeKey = ReturnType<typeof chargeKey>
 type Reserved = {
   expires: number
   paymentIntent?: string | undefined
+  stripeAccount?: string | undefined
   reservation?: { lease: number; owner: string } | undefined
 }
 
@@ -1012,14 +1056,14 @@ function replayedUnknown(stripe: StripeChargeError.Stripe, cause?: unknown) {
 async function retrieveWithClient(parameters: {
   client: StripeClient
   id: string
-  settlement: charge.ConnectSettlement | undefined
+  stripeAccount: string | undefined
 }): Promise<string> {
-  const { client, id, settlement } = parameters
+  const { client, id, stripeAccount } = parameters
   const retrieve = client.paymentIntents.retrieve
   if (!retrieve) throw new Error('Stripe client cannot retrieve PaymentIntents')
   const result = await retrieve.call(client.paymentIntents, id, undefined, {
     apiVersion: stripePreviewVersion,
-    ...(settlement?.stripeAccount !== undefined && { stripeAccount: settlement.stripeAccount }),
+    ...(stripeAccount !== undefined && { stripeAccount }),
   })
   return result.status
 }
@@ -1028,18 +1072,16 @@ async function retrieveWithClient(parameters: {
 async function retrieveWithSecretKey(parameters: {
   id: string
   secretKey: string
-  settlement: charge.ConnectSettlement | undefined
+  stripeAccount: string | undefined
 }): Promise<string> {
-  const { id, secretKey, settlement } = parameters
+  const { id, secretKey, stripeAccount } = parameters
   const response = await fetch(
     `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(id)}`,
     {
       headers: {
         Authorization: `Basic ${btoa(`${secretKey}:`)}`,
         'Stripe-Version': stripePreviewVersion,
-        ...(settlement?.stripeAccount !== undefined && {
-          'Stripe-Account': settlement.stripeAccount,
-        }),
+        ...(stripeAccount !== undefined && { 'Stripe-Account': stripeAccount }),
       },
     },
   )

@@ -798,7 +798,6 @@ describe('stripe.charge with client', () => {
     ['client', 400, { raw: { type: 'idempotency_error' } }],
     ['client', 400, { code: 'idempotency_key_in_use', raw: { message: 'In use' } }],
     ['fetch', 409, { code: 'idempotency_key_in_use' }],
-    ['fetch', 402, {}],
     ['fetch', 400, { type: 'idempotency_error' }],
     ['fetch', 400, { code: 'idempotency_key_in_use' }],
   ] as const)(
@@ -807,11 +806,8 @@ describe('stripe.charge with client', () => {
       const { client, create } = createMockStripeClient()
       const cancel = vi.fn()
       if (mode === 'client') create.mockRejectedValueOnce({ statusCode: status, ...error })
-      else if (status === 409 || status === 402) {
-        const response = new Response(new ReadableStream({ cancel }), {
-          status,
-          headers: status === 402 ? { 'idempotent-replayed': 'true' } : {},
-        })
+      else if (status === 409) {
+        const response = new Response(new ReadableStream({ cancel }), { status })
         vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response)
       } else
         vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ error }, { status }))
@@ -842,9 +838,56 @@ describe('stripe.charge with client', () => {
       expect(result.status).toBe(402)
       if (result.status !== 402) throw new Error()
       expect(await result.challenge.json()).toMatchObject({
-        detail: expect.stringContaining(
-          mode === 'fetch' && status === 402 ? 'already been processed' : 'already being processed',
-        ),
+        detail: expect.stringContaining('already being processed'),
+        type: 'https://paymentauth.org/problems/invalid-challenge',
+      })
+    },
+  )
+
+  test.each(['client', 'fetch'] as const)(
+    'returns invalid-challenge for a refusal Stripe replays for an earlier request via %s',
+    async (mode) => {
+      const { client, create } = createMockStripeClient()
+      const decline = { code: 'card_declined', message: 'Declined', type: 'card_error' }
+      if (mode === 'client')
+        create.mockRejectedValueOnce({
+          headers: { 'idempotent-replayed': 'true' },
+          raw: decline,
+          rawType: 'card_error',
+          statusCode: 402,
+        })
+      else
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+          Response.json(
+            { error: decline },
+            { headers: { 'idempotent-replayed': 'true' }, status: 402 },
+          ),
+        )
+      const handle = Mppx.create({
+        methods: [
+          stripe.charge({
+            networkId: 'internal',
+            paymentMethodTypes: ['card'],
+            ...(mode === 'client' ? { client } : { secretKey }),
+          }),
+        ],
+        realm,
+        secretKey,
+      }).charge({ amount: '1', currency: 'usd', decimals: 2 })
+      const first = await handle(new Request('https://example.com'))
+      if (first.status !== 402) throw new Error()
+      const credential = Credential.from({
+        challenge: Challenge.fromResponse(first.challenge),
+        payload: { spt: 'spt_test_token' },
+      })
+      const result = await handle(
+        new Request('https://example.com', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+      if (result.status !== 402) throw new Error()
+      expect(await result.challenge.json()).toMatchObject({
+        detail: expect.stringContaining('already been processed'),
         type: 'https://paymentauth.org/problems/invalid-challenge',
       })
     },
@@ -1627,6 +1670,80 @@ describe('stripe.charge unknown outcomes', () => {
     expect(limited.challenge.headers.get('Retry-After')).toBe('2')
     expect(await limited.challenge.json()).toMatchObject({ code: 'internal_payment_error' })
     expect(await code(await send())).toBe('ok')
+  })
+
+  test.each([
+    { mode: 'client', replayed: true },
+    { mode: 'fetch', replayed: true },
+    { mode: 'client', replayed: false },
+  ] as const)(
+    'answers a refusal that settles a pending charge and releases it ($mode, replayed: $replayed)',
+    async ({ mode, replayed }) => {
+      const decline = { code: 'card_declined', message: 'Declined', type: 'card_error' }
+      const headers = replayed ? { 'idempotent-replayed': 'true' } : {}
+      const { client, create } = createMockStripeClient()
+      if (mode === 'client')
+        create
+          .mockRejectedValueOnce(connectionError())
+          .mockRejectedValueOnce({ headers, raw: decline, rawType: 'card_error', statusCode: 402 })
+          .mockResolvedValueOnce({ id: 'pi_new', status: 'succeeded' })
+      else
+        vi.spyOn(globalThis, 'fetch')
+          .mockRejectedValueOnce(new TypeError('fetch failed'))
+          .mockResolvedValueOnce(Response.json({ error: decline }, { headers, status: 402 }))
+          .mockResolvedValueOnce(Response.json({ id: 'pi_new', status: 'succeeded' }))
+      const { send } = await setup(mode === 'client' ? { client } : {})
+
+      expect(await code(await send())).toBe('internal_payment_error')
+      // The decline is the earlier request's answer: the payer learns it at once.
+      const declined = await send()
+      if (declined.status !== 402) throw new Error()
+      expect(declined.challenge.status).toBe(402)
+      expect(declined.challenge.headers.get('Retry-After')).toBeNull()
+      expect(await declined.challenge.json()).toMatchObject({ code: 'stripe.card_declined' })
+      // The pending record is gone, so the Credential is no longer recovered.
+      expect(await code(await send())).toBe('ok')
+    },
+  )
+
+  test('reads a pending PaymentIntent on the Connect account it was created on', async () => {
+    const { create } = createMockStripeClient()
+    create.mockResolvedValueOnce({ id: 'pi_slow', status: 'processing' })
+    const retrieve = vi.fn().mockResolvedValueOnce({ id: 'pi_slow', status: 'succeeded' })
+    let account = 'acct_first'
+    const route = Mppx.create({
+      methods: [
+        stripe.charge({
+          client: { paymentIntents: { create, retrieve } } as unknown as StripeClient,
+          connect: () => ({ stripeAccount: account }),
+          networkId: 'internal',
+          paymentMethodTypes: ['card'],
+        }),
+      ],
+      realm,
+      secretKey,
+    }).charge({ amount: '1', currency: 'usd', decimals: 2 })
+    const first = await route(new Request('https://example.com'))
+    if (first.status !== 402) throw new Error()
+    const credential = Credential.from({
+      challenge: Challenge.fromResponse(first.challenge),
+      payload: { spt: 'spt_test_token' },
+    })
+    const send = () =>
+      route(
+        new Request('https://example.com', {
+          headers: { Authorization: Credential.serialize(credential) },
+        }),
+      )
+
+    expect((await send()).status).toBe(402)
+    account = 'acct_second'
+    expect((await send()).status).toBe(200)
+    expect(retrieve).toHaveBeenCalledWith(
+      'pi_slow',
+      undefined,
+      expect.objectContaining({ stripeAccount: 'acct_first' }),
+    )
   })
 
   test('drops its own record when Stripe replays a 5xx for a Credential it never left pending', async () => {

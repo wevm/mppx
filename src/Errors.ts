@@ -385,6 +385,8 @@ export declare namespace StripeChargeError {
     statusCode?: number | undefined
     /** Stripe request ID, for Stripe support. */
     requestId?: string | undefined
+    /** Whether Stripe replayed the stored answer to an earlier request with the same idempotency key. */
+    replayed?: boolean | undefined
     /** PaymentIntent the request created or replayed, when known. */
     paymentIntent?: string | undefined
     /** That PaymentIntent's status, when known. */
