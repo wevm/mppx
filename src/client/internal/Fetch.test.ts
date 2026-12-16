@@ -2868,6 +2868,22 @@ describe('Fetch.from: 402 retry path', () => {
       expect(createCredential.mock.calls.map((call) => call[0].challenge.id)).toEqual(['fresh'])
       expect(requests).toHaveLength(2)
     })
+
+    test('reads the problem body once', async () => {
+      const json = vi.spyOn(Response.prototype, 'json')
+      try {
+        let n = 0
+        const fetch = Fetch.from({
+          fetch: async () => (++n === 1 ? make402({ id: 'first' }) : makeExpired402(['fresh'])),
+          methods: [{ ...noopMethod, createCredential: async () => 'credential-first' }],
+        })
+        const response = await fetch('https://example.com/api')
+        expect(response.status).toBe(402)
+        expect(json).toHaveBeenCalledTimes(1)
+      } finally {
+        json.mockRestore()
+      }
+    })
   })
 
   test('does not pay a new Challenge after a bodiless 402 to a paid HEAD retry', async () => {

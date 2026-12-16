@@ -13,8 +13,9 @@ import * as Challenge from '../Challenge.js'
 import {
   bufferErrorBody,
   hasPaymentCredential,
-  isInvalidChallengeResponse,
   normalizeHeaders,
+  paymentExpiredType,
+  responseProblemType,
 } from '../client/internal/Fetch.js'
 import * as MethodResponse from '../client/internal/MethodResponse.js'
 import * as ProofRealm from '../client/internal/ProofRealm.js'
@@ -327,6 +328,18 @@ async function bufferResponse(
  * answered challenge look new. x402 challenges carry synthetic positional IDs, so they are
  * identified by their payment fields instead.
  */
+/** Whether a 402's WWW-Authenticate challenges include the one a sent credential answered. */
+function reoffersChallenge(headers: Headers, key: string | undefined): boolean {
+  if (key === undefined) return false
+  try {
+    return Challenge.fromHeadersList(headers).some(
+      (challenge) => answeredChallengeKey(challenge) === key,
+    )
+  } catch {
+    return false
+  }
+}
+
 function answeredChallengeKey(challenge: Challenge.Challenge): string {
   if (!x402_ChallengeBrand.is(challenge)) return `mpp:${challenge.id}`
   const { description: _, id: __, request, ...identity } = challenge
@@ -1176,7 +1189,9 @@ const cli = Cli.create('mppx', {
                 credential,
               )
             : undefined
-        // An invalid Challenge can mean a previously settled credential was replayed.
+        // An invalid Challenge can mean a previously settled credential was replayed. An expired one
+        // doesn't say whether the credential settled, so only the same credential may be sent again,
+        // when the server offers its challenge again; paying another could pay twice.
         let rejected = false
         if (
           credentialResponse.status === 402 &&
@@ -1188,9 +1203,15 @@ const cli = Cli.create('mppx', {
             .includes('application/problem+json')
         ) {
           credentialResponse = await bufferErrorBody(credentialResponse)
+          const truncated = credentialResponse.headers.has('Mppx-Body-Truncated')
+          const problemType = truncated
+            ? undefined
+            : await responseProblemType(credentialResponse, undefined)
           rejected =
-            credentialResponse.headers.has('Mppx-Body-Truncated') ||
-            (await isInvalidChallengeResponse(credentialResponse, undefined))
+            truncated ||
+            problemType === 'https://paymentauth.org/problems/invalid-challenge' ||
+            (problemType === paymentExpiredType &&
+              !reoffersChallenge(credentialResponse.headers, lastSent?.key))
         }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered

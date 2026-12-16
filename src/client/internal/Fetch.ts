@@ -617,23 +617,23 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
         challenges = await transport.getChallenges(response, transportRequest as never)
+        const answersCredential = retry > 0 || initialCredentialSent
+        // Read once: the checks below share it, and the body has no size limit.
+        const problemType =
+          answersCredential || sentCredential !== undefined
+            ? await responseProblemType(response, transportRequest as RequestInit | undefined)
+            : undefined
         // invalid-challenge answering a sent credential can mean it was already settled
         // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
         // holds for a credential the caller attached to the first request too.
-        if (
-          (retry > 0 || initialCredentialSent) &&
-          (await isInvalidChallengeResponse(response, transportRequest as RequestInit | undefined))
-        ) {
+        if (answersCredential && problemType === invalidChallengeType) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }
         // payment-expired answering a Credential this client sent doesn't say whether it settled:
         // a paid request sent again after its Challenge expired gets the same answer. Only that
         // Credential may be sent again, for the same Challenge; paying another could pay twice.
-        const expired =
-          sentCredential !== undefined &&
-          (await responseProblemType(response, transportRequest as RequestInit | undefined)) ===
-            paymentExpiredType
+        const expired = sentCredential !== undefined && problemType === paymentExpiredType
 
         const candidates = AcceptPayment.selectChallengeCandidates(
           challenges,
@@ -2057,20 +2057,26 @@ export async function isInvalidChallengeResponse(
   response: unknown,
   request: RequestInit | undefined,
 ): Promise<boolean> {
-  return (
-    (await responseProblemType(response, request)) ===
-    'https://paymentauth.org/problems/invalid-challenge'
-  )
+  return (await responseProblemType(response, request)) === invalidChallengeType
 }
 
-/** Problem type of a Credential whose Challenge expired before it was paid. */
-const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+/** Problem type of a Credential whose Challenge the server doesn't accept. */
+const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge'
+
+/**
+ * Problem type of a Credential whose Challenge expired before it was paid.
+ *
+ * @internal
+ */
+export const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
 
 /**
  * The problem type a payment-required response carries, as an HTTP problem document or in an MCP
  * payment-required error, read without consuming it.
+ *
+ * @internal
  */
-async function responseProblemType(
+export async function responseProblemType(
   response: unknown,
   request: RequestInit | undefined,
 ): Promise<string | undefined> {

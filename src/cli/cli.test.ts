@@ -2033,6 +2033,7 @@ export default defineConfig({ methods: [alpha] })
       paid?: string
       truncated?: boolean
       invalid?: boolean
+      expired?: boolean
     },
   ) {
     const requests: RecordedRequest[] = []
@@ -2071,7 +2072,9 @@ export default defineConfig({ methods: [alpha] })
         JSON.stringify({
           type: answer.invalid
             ? 'https://paymentauth.org/problems/invalid-challenge'
-            : 'https://paymentauth.org/problems/credit_insufficient',
+            : answer.expired
+              ? 'https://paymentauth.org/problems/payment-expired'
+              : 'https://paymentauth.org/problems/credit_insufficient',
           title: 'Credit insufficient',
           status: 402,
         }),
@@ -2440,6 +2443,37 @@ export default defineConfig({ methods: [push] })
       }
     },
   )
+
+  // payment-expired doesn't say whether the credential settled: paying a fresh challenge could pay
+  // twice, so only the same credential may be sent again, for the same challenge.
+  test.each([
+    { name: 'a fresh challenge', same: false },
+    { name: 'the answered challenge', same: true },
+  ])('after payment-expired, offered $name', async ({ same }) => {
+    const config = writeAlphaConfig()
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ amount: '1234' })
+    const { httpServer, requests } = await roundsServer((credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { challenges: same ? [first] : [fresh], expired: true }
+      return credential ? { paid: 'paid-on-resend' } : { challenges: [first] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', config.configPath])
+      if (same) {
+        expect(exitCode, output).toBeUndefined()
+        expect(output).toContain('paid-on-resend')
+        expect(credentialIds(requests)).toEqual([first.id, first.id])
+        expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+      } else {
+        expect(exitCode, output).toBe(75)
+        expect(credentialIds(requests)).toEqual([first.id])
+      }
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
 
   test('resends the same credential when the answered challenge is offered again', async () => {
     const config = writeAlphaConfig()
