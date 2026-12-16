@@ -1319,7 +1319,13 @@ describe('stripe.charge unknown outcomes', () => {
     Object.assign(new Error('socket hang up'), { type: 'StripeConnectionError' })
 
   /** A charge route and one Credential for it, which `send` presents (again). */
-  async function setup(parameters: { client?: StripeClient; store?: Store.AtomicStore } = {}) {
+  async function setup(
+    parameters: {
+      client?: StripeClient
+      paymentIntentOptions?: { metadata: Record<string, string> }
+      store?: Store.AtomicStore
+    } = {},
+  ) {
     const route = (client = parameters.client) =>
       Mppx.create({
         methods: [
@@ -1332,7 +1338,14 @@ describe('stripe.charge unknown outcomes', () => {
         ],
         realm,
         secretKey,
-      }).charge({ amount: '1', currency: 'usd', decimals: 2 })
+      }).charge({
+        amount: '1',
+        currency: 'usd',
+        decimals: 2,
+        ...(parameters.paymentIntentOptions && {
+          paymentIntentOptions: parameters.paymentIntentOptions,
+        }),
+      })
     const handle = route()
     const first = await handle(new Request('https://example.com'))
     if (first.status !== 402) throw new Error()
@@ -1495,6 +1508,232 @@ describe('stripe.charge unknown outcomes', () => {
 
     await send()
     expect((await send(route(second.client))).status).toBe(200)
+  })
+
+  test('recovers a charge left pending by another SDK version with its first metadata', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    // The pending record was written by a build of another version.
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    expect(record).toMatchObject({ sdk: sdkIdentifier, type: 'mppx:stripe:pending' })
+    await store.put(key, { ...record, sdk: 'mppx/0.0.1' } as never)
+
+    expect((await send(route(second.client))).status).toBe(200)
+    // Stripe replays a result only for the same parameters, so the retry sends the first metadata.
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe('mppx/0.0.1')
+  })
+
+  test('keeps the first SDK identifier when the lost record of a recovered charge is rebuilt', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, { ...record, sdk: 'mppx/0.0.1' } as never)
+    // The retry's outcome is unknown too, and the store loses the record while it is in flight.
+    const second = createMockStripeClient()
+    second.create.mockImplementationOnce(async () => {
+      await store.delete(key)
+      throw connectionError()
+    })
+
+    expect(await code(await send(route(second.client)))).toBe('internal_payment_error')
+    expect(await store.get(key)).toMatchObject({ sdk: 'mppx/0.0.1', type: 'mppx:stripe:pending' })
+  })
+
+  test('records the SDK identifier the options set for a charge whose outcome is unknown', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const update = vi.spyOn(store, 'update')
+    const { send } = await setup({
+      client: first.client,
+      paymentIntentOptions: { metadata: { mpp_sdk: 'custom/1.0.0' } },
+      store,
+    })
+
+    await send()
+    const [params] = first.create.mock.calls[0] as unknown as [{ metadata: Record<string, string> }]
+    expect(params.metadata.mpp_sdk).toBe('custom/1.0.0')
+    const key = update.mock.calls[0]![0] as never
+    expect(await store.get(key)).toMatchObject({
+      sdk: 'custom/1.0.0',
+      type: 'mppx:stripe:pending',
+    })
+  })
+
+  test('keeps an empty SDK identifier the options set when a charge is recovered', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const options = { metadata: { mpp_sdk: '' } }
+    const { route, send } = await setup({
+      client: first.client,
+      paymentIntentOptions: options,
+      store,
+    })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    expect(await store.get(key)).toMatchObject({ sdk: '', type: 'mppx:stripe:pending' })
+    // The options now set another identifier: the retry still sends the empty one.
+    options.metadata.mpp_sdk = 'custom/2.0.0'
+    expect((await send(route(second.client))).status).toBe(200)
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe('')
+  })
+
+  test('keeps an empty SDK identifier when an expired reservation becomes pending', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    first.create.mockRejectedValueOnce(connectionError())
+    const update = vi.spyOn(store, 'update')
+    const { send } = await setup({ client: first.client, store })
+
+    await send()
+    // A request reserved the charge with an empty identifier and stopped before its create.
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, {
+      expires: record.expires,
+      lease: 0,
+      owner: 'stopped',
+      sdk: '',
+      type: 'mppx:stripe:reserved',
+    } as never)
+
+    await send()
+    const [, [params]] = first.create.mock.calls as unknown as [
+      unknown,
+      [{ metadata: Record<string, string> }],
+    ]
+    expect(params.metadata.mpp_sdk).toBe('')
+    expect(await store.get(key)).toMatchObject({ sdk: '', type: 'mppx:stripe:pending' })
+  })
+
+  test('records the SDK identifier the options set before the create is sent', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    const update = vi.spyOn(store, 'update')
+    let recorded: unknown
+    first.create.mockImplementationOnce(async () => {
+      recorded = await store.get(update.mock.calls[0]![0] as never)
+      throw connectionError()
+    })
+    const { send } = await setup({
+      client: first.client,
+      paymentIntentOptions: { metadata: { mpp_sdk: 'custom/1.0.0' } },
+      store,
+    })
+
+    await send()
+    expect(recorded).toMatchObject({ sdk: 'custom/1.0.0', type: 'mppx:stripe:reserved' })
+  })
+
+  test('sends no charge when the reservation is lost before the create', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    const { send } = await setup({
+      client: first.client,
+      paymentIntentOptions: { metadata: { mpp_sdk: 'custom/1.0.0' } },
+      store,
+    })
+    const update = store.update.bind(store)
+    let calls = 0
+    vi.spyOn(store, 'update').mockImplementation(async (key, fn) => {
+      calls++
+      // The second update records the SDK identifier: the reservation is gone by then.
+      if (calls === 2) await store.delete(key)
+      return update(key, fn as never) as never
+    })
+
+    expect(await code(await send())).toBe('internal_payment_error')
+    expect(first.create).not.toHaveBeenCalled()
+  })
+
+  test('recovers a charge with its recorded SDK identifier even when the options set another', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({
+      client: first.client,
+      paymentIntentOptions: { metadata: { mpp_sdk: 'custom/1.0.0' } },
+      store,
+    })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, { ...record, sdk: 'mppx/0.0.1' } as never)
+
+    expect((await send(route(second.client))).status).toBe(200)
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe('mppx/0.0.1')
+  })
+
+  test('recovers a pending charge whose recorded SDK identifier is malformed', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockResolvedValueOnce(replayedSuccess())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    const record = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, { ...record, sdk: 7 } as never)
+
+    expect((await send(route(second.client))).status).toBe(200)
+    const [params] = second.create.mock.calls[0] as unknown as [
+      { metadata: Record<string, string> },
+    ]
+    expect(params.metadata.mpp_sdk).toBe(sdkIdentifier)
+  })
+
+  test('records no SDK identifier for a pending charge whose record holds none', async () => {
+    const store = Store.memory()
+    const first = createMockStripeClient()
+    first.create.mockRejectedValueOnce(connectionError())
+    const second = createMockStripeClient()
+    second.create.mockRejectedValueOnce(connectionError())
+    const update = vi.spyOn(store, 'update')
+    const { route, send } = await setup({ client: first.client, store })
+
+    await send()
+    const key = update.mock.calls[0]![0] as never
+    const { sdk: _, ...record } = (await store.get(key)) as Record<string, unknown>
+    await store.put(key, record as never)
+
+    expect(await code(await send(route(second.client)))).toBe('internal_payment_error')
+    expect(await store.get(key)).not.toHaveProperty('sdk')
   })
 
   test('rejects a replay as before when this server never answered it as unknown', async () => {

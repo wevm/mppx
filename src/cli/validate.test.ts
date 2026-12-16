@@ -422,13 +422,14 @@ describe('validate: faucet balance polling', () => {
     try {
       await vi.waitFor(() => expect(getBalanceMock).toHaveBeenCalled())
       await vi.advanceTimersByTimeAsync((attempts - 1) * 500)
-      expect(getBalanceMock).toHaveBeenCalledTimes(attempts)
     } finally {
       vi.useRealTimers()
       await result
     }
     const { exitCode } = await result
     expect(exitCode ?? 0).toBe(0)
+    // After the funded balance appears, the payment step reads it once more.
+    expect(getBalanceMock).toHaveBeenCalledTimes(attempts + 1)
   })
 })
 

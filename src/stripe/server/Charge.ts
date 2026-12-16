@@ -14,6 +14,7 @@ import * as Expires from '../../Expires.js'
 import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
 import type { ConfiguredDefaults, LooseOmit, MaybePromise, OneOf } from '../../internal/types.js'
+import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
 import * as Store from '../../Store.js'
 import type * as z from '../../zod.js'
@@ -143,20 +144,26 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               value: {
                 ...reservation,
                 expires,
+                sdk: sdkIdentifier,
                 ...(stripeAccount && { stripeAccount }),
                 type: 'mppx:stripe:reserved',
               },
-              result: { expires, reservation, stripeAccount },
+              result: { expires, reservation, sdk: sdkIdentifier, stripeAccount },
             }
           if (current.type === 'mppx:stripe:reserved' && current.lease <= Date.now())
             return {
               op: 'set',
               value: {
                 expires: current.expires,
+                ...(sdkOf(current) !== undefined && { sdk: sdkOf(current) }),
                 ...(current.stripeAccount && { stripeAccount: current.stripeAccount }),
                 type: 'mppx:stripe:pending',
               },
-              result: { expires: current.expires, stripeAccount: current.stripeAccount },
+              result: {
+                expires: current.expires,
+                sdk: sdkOf(current),
+                stripeAccount: current.stripeAccount,
+              },
             }
           if (current.type === 'mppx:stripe:pending')
             return {
@@ -164,6 +171,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
               result: {
                 expires: current.expires,
                 paymentIntent: current.paymentIntent,
+                sdk: sdkOf(current),
                 stripeAccount: current.stripeAccount,
               },
             }
@@ -178,6 +186,28 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     if (state === 'mppx:stripe:reserved')
       throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
     return state
+  }
+
+  /**
+   * Records in this request's own reservation the SDK identifier its create is sent with. A
+   * reservation that is no longer this request's, or a store that can't be written, stops the
+   * charge before Stripe sees it.
+   */
+  async function recordSdk(key: ChargeKey, owner: string, sdk: string | undefined) {
+    const recorded = await store
+      .update<ChargeKey, boolean>(key, (current) => {
+        if (!isLive(current) || current.type !== 'mppx:stripe:reserved' || current.owner !== owner)
+          return { op: 'noop', result: false }
+        const { sdk: _, ...rest } = current
+        return { op: 'set', value: { ...rest, ...(sdk !== undefined && { sdk }) }, result: true }
+      })
+      .catch((cause: unknown) => {
+        throw new InternalPaymentError({ cause })
+      })
+    if (!recorded)
+      throw new InternalPaymentError({
+        cause: new Error('The charge reservation was lost before the charge was sent.'),
+      })
   }
 
   /**
@@ -209,6 +239,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     expires: number,
     challengeExpires: string | undefined,
     stripeAccount: string | undefined,
+    sentSdk: string | undefined,
   ) {
     const recorded = await store
       .update(key, (current) => {
@@ -217,6 +248,10 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         const kept = isLive(current) ? current.expires : expires
         // The record keeps the account the charge was first sent to, and any PaymentIntent it has.
         const account = isLive(current) ? current.stripeAccount : stripeAccount
+        // And the SDK identifier its create was sent with, which a retry must send unchanged, even
+        // when the record was lost and is rebuilt here. A record that holds none keeps none: this
+        // request may not have sent a create, so its own identifier isn't known to be the first.
+        const sdk = isLive(current) ? sdkOf(current) : sentSdk
         const paymentIntent =
           (isLive(current) && current.type === 'mppx:stripe:pending'
             ? current.paymentIntent
@@ -226,6 +261,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
           value: {
             expires: kept,
             ...(paymentIntent && { paymentIntent }),
+            // An empty identifier is still the one the create was sent with.
+            ...(sdk !== undefined && { sdk }),
             ...(account && { stripeAccount: account }),
             type: 'mppx:stripe:pending',
           },
@@ -416,6 +453,10 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
             ...buildAnalytics({ challenge }),
             ...userMetadata,
             ...optionMetadata,
+            // A retry must send the create's parameters unchanged for Stripe to replay its result,
+            // so a recovered charge sends the SDK identifier its record holds, which is the one its
+            // create was first sent with, even when the options now set another.
+            ...(!owner && recordedSdk !== undefined && { mpp_sdk: recordedSdk }),
           },
           ...(receipt_email !== undefined && { receipt_email }),
         }
@@ -428,12 +469,15 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         expires,
         paymentIntent: pendingIntent,
         reservation,
+        sdk: recordedSdk,
         stripeAccount: recordedAccount,
       } = await reserve(key, recordExpiry(challenge.expires), stripeAccount)
       // This request's reservation, or none when recovering a charge an earlier request left pending.
       const owner = reservation?.owner
+      /** The SDK identifier this request's create is sent with, once known. */
+      let sentSdk = recordedSdk
       const pending = (error: StripeChargeError) =>
-        unsettled(error, key, expires, challenge.expires, stripeAccount)
+        unsettled(error, key, expires, challenge.expires, stripeAccount, sentSdk)
       /**
        * Reads a PaymentIntent's status again, on the Connect account it was created on (none for
        * the platform); a failed read leaves the outcome unknown.
@@ -462,6 +506,13 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         : await (async () => {
             // A failure here sent nothing to Stripe; it is handled below like a refusal.
             const paymentIntentOptions = await resolvePaymentIntentOptions()
+            const effectiveSdk = paymentIntentOptions.metadata.mpp_sdk
+            // The options can set another `mpp_sdk`: the reservation records the one the create
+            // is sent with, before it is sent, so a retry after an unknown outcome sends it too.
+            if (owner) {
+              if (effectiveSdk !== recordedSdk) await recordSdk(key, owner, effectiveSdk)
+              sentSdk = effectiveSdk
+            }
             return client
               ? createWithClient({
                   client,
@@ -586,6 +637,8 @@ export declare namespace charge {
         expires: number
         /** The pending charge's PaymentIntent, once Stripe returned one. */
         paymentIntent?: string | undefined
+        /** The `mpp_sdk` metadata the charge was first sent with. */
+        sdk?: string | undefined
         /** The Connect account the charge was first sent to, when not the platform's. */
         stripeAccount?: string | undefined
         type: 'mppx:stripe:pending'
@@ -600,6 +653,8 @@ export declare namespace charge {
         lease: number
         /** The request that reserved it. */
         owner: string
+        /** The `mpp_sdk` metadata the charge is sent with. */
+        sdk?: string | undefined
         /** The Connect account the charge is sent to, when not the platform's. */
         stripeAccount?: string | undefined
         type: 'mppx:stripe:reserved'
@@ -999,6 +1054,8 @@ type ChargeKey = ReturnType<typeof chargeKey>
 type Reserved = {
   expires: number
   paymentIntent?: string | undefined
+  /** The `mpp_sdk` metadata the charge was first sent with, when recorded. */
+  sdk?: string | undefined
   stripeAccount?: string | undefined
   reservation?: { lease: number; owner: string } | undefined
 }
@@ -1017,6 +1074,14 @@ function recordExpiry(challengeExpires: string | undefined) {
 
 /** The longest delay `setTimeout` keeps: 2^31 - 1 milliseconds. */
 const maxTimerMs = 2_147_483_647
+
+/**
+ * The SDK identifier a charge record holds, when it is a string: a record written by another
+ * build may hold none or a malformed one, and the charge is then sent with this build's.
+ */
+function sdkOf(record: charge.ChargeRecord): string | undefined {
+  return 'sdk' in record && typeof record.sdk === 'string' ? record.sdk : undefined
+}
 
 /** Whether a value is a charge record that hasn't expired. */
 function isLive(value: unknown): value is charge.ChargeRecord {
