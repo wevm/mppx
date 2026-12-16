@@ -640,7 +640,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           if (retry > 0) return response
           throw new Error(
             Challenge.withSkippedChallenges(
-              `No method found for challenges: ${challenges.map((c) => `${c.method}.${c.intent}`).join(', ')}. Available: ${methods.map((m) => `${m.name}.${m.intent}`).join(', ')}`,
+              AcceptPayment.noMethodFoundMessage(challenges, methods, context),
               skippedChallengeCount(response),
             ),
           )

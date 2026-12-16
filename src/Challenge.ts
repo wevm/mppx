@@ -535,6 +535,10 @@ function extractPaymentAuthParams(header: string): string | null {
   const [start] = findSchemeStarts(header, token)
   if (start === undefined) return null
 
+  // Only OWS may sit between the preceding list comma and the scheme.
+  for (let i = start - 1; i >= 0 && /\s/.test(header[i] ?? ''); i--)
+    if (!owsPattern.test(header[i] ?? '')) throw new Error('Invalid Payment scheme separator.')
+
   let paramsStart = start + token.length
   if (header[paramsStart] !== ' ') throw new Error('Invalid Payment scheme separator.')
   while (header[paramsStart] === ' ') paramsStart++
@@ -544,34 +548,44 @@ function extractPaymentAuthParams(header: string): string | null {
   return header.slice(paramsStart)
 }
 
+/** @internal RFC 9110 OWS: spaces and horizontal tabs, not other Unicode whitespace. */
+const owsPattern = /[ \t]/
+
 /** @internal Parses auth-params with support for escaped quoted-string values. */
 function parseAuthParams(input: string, legacyEscaped?: Set<string>): Record<string, string> {
   const result: Record<string, string> = Object.create(null)
   let i = 0
 
   while (i < input.length) {
-    while (i < input.length && /[\s,]/.test(input[i] ?? '')) i++
+    while (i < input.length && /[ \t,]/.test(input[i] ?? '')) i++
     if (i >= input.length) break
 
+    // An auth-param name is a full token (RFC 9110), so scan every tchar.
     const keyStart = i
-    while (i < input.length && /[A-Za-z0-9_-]/.test(input[i] ?? '')) i++
+    while (i < input.length && tcharPattern.test(input[i] ?? '')) i++
     const key = input.slice(keyStart, i).toLowerCase()
     if (!key) throw new Error('Malformed auth-param.')
 
-    while (i < input.length && /\s/.test(input[i] ?? '')) i++
+    const keyEnd = i
+    while (i < input.length && owsPattern.test(input[i] ?? '')) i++
 
-    // If there is no '=' after a token, this is likely another auth scheme.
-    if (input[i] !== '=') break
+    if (input[i] !== '=') {
+      // A token followed by OWS, a comma or the end starts another auth scheme.
+      // Anything else, such as non-OWS whitespace before '=', is malformed.
+      const next = input[keyEnd]
+      if (next === undefined || owsPattern.test(next) || next === ',') break
+      throw new Error('Malformed auth-param.')
+    }
     i++
 
-    while (i < input.length && /\s/.test(input[i] ?? '')) i++
+    while (i < input.length && owsPattern.test(input[i] ?? '')) i++
 
     const [value, nextIndex, legacy] = readAuthParamValue(input, i)
     i = nextIndex
     if (legacy) legacyEscaped?.add(key)
 
     // auth-params = auth-param *( OWS "," OWS auth-param ): a value ends at OWS, then "," or the end.
-    while (i < input.length && /\s/.test(input[i] ?? '')) i++
+    while (i < input.length && owsPattern.test(input[i] ?? '')) i++
     if (i < input.length && input[i] !== ',') throw new Error('Malformed auth-param.')
 
     if (key in result) throw new Error(`Duplicate parameter: ${key}`)
@@ -649,6 +663,8 @@ function readQuotedAuthParamValue(
 function startsWithSchemeToken(value: string, index: number, token: string): boolean {
   if (value.slice(index, index + token.length).toLowerCase() !== token.toLowerCase()) return false
   const next = value[index + token.length]
+  // Any whitespace marks the scheme, so a separator other than SP is rejected as malformed
+  // instead of hiding the challenge.
   return Boolean(next && /\s/.test(next))
 }
 
@@ -690,6 +706,7 @@ function findSchemeStarts(value: string, token: string): number[] {
 
     if (!startsWithSchemeToken(value, i, token)) continue
 
+    // Scan any whitespace so a malformed boundary is still found and then rejected.
     let boundary = i - 1
     while (boundary >= 0 && /\s/.test(value[boundary] ?? '')) boundary--
     if (boundary >= 0 && value[boundary] !== ',') continue
@@ -864,9 +881,19 @@ function paymentChunks(value: string): string[] {
   const starts = findSchemeStarts(value, Constants.Schemes.payment)
   // Slice each scheme from its `Payment ` prefix up to the next scheme boundary,
   // trimming any trailing comma/whitespace between schemes.
-  return starts.map((start, i) => {
-    const end = i + 1 < starts.length ? starts[i + 1]! : value.length
-    return value.slice(start, end).replace(/,\s*$/, '')
+  // Keep the whitespace before a scheme only when it holds non-OWS, so deserialize rejects it.
+  const chunkStarts = starts.map((start) => {
+    let chunkStart = start
+    let ows = true
+    while (chunkStart > 0 && /\s/.test(value[chunkStart - 1] ?? '')) {
+      chunkStart--
+      if (!owsPattern.test(value[chunkStart] ?? '')) ows = false
+    }
+    return ows ? start : chunkStart
+  })
+  return chunkStarts.map((start, i) => {
+    const end = i + 1 < chunkStarts.length ? chunkStarts[i + 1]! : value.length
+    return value.slice(start, end).replace(/,[ \t]*$/, '')
   })
 }
 
