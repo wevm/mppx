@@ -71,7 +71,14 @@ export declare namespace PreparedRequest {
   /** A request-bound payment that can be inspected or paid. */
   type Payment<methods extends readonly Method.AnyClient[]> = Readonly<
     PreparedPayment<methods, Transport.Transport<RequestInit, Response>> & {
-      /** Creates and sends a credential to the prepared request without following redirects. */
+      /**
+       * Creates and sends a credential to the prepared request without following redirects.
+       * For a charge, a transport error, 5xx or 402 carrying a Receipt also notifies
+       * `payment.failed` observers with a `PaymentOutcomeUnknownError`. The caller still
+       * receives the response or transport error. When observers are registered, that
+       * response's body is read first, and one over 64 KiB or still arriving after 2 seconds is
+       * cut off and marked with an `Mppx-Body-Truncated: true` header.
+       */
       pay: (context?: AnyContextFor<methods> | undefined) => Promise<Response>
     }
   >
@@ -612,8 +619,75 @@ export function create<
           ...paidInit,
           redirect: 'manual',
         })
-        if (!identityClient) return rawFetch(paidRequest)
-        const { response } = await identityClient.send(rawFetch, paidRequest, {
+        // Observe the wire send, not credential creation or a prover that may decline before it.
+        const send: typeof rawFetch = async (...args) => {
+          const [input, init] = args
+          const abortedBeforeSend = (
+            init?.signal ?? (input instanceof Request ? input.signal : undefined)
+          )?.aborted
+          // A resumed payment may carry an earlier Challenge, and a handler's Credential may pay
+          // another offer, even one sharing the selected offer's ID: report the offer its echo
+          // repeats exactly, else the echo.
+          const challenge =
+            SpendGate.replacedChallenge(credential, payment.challenges) ??
+            MethodResponse.credentialChallenge(credential, payment.challenge, { exact: true })
+          const method =
+            paymentMethod.name === challenge.method && paymentMethod.intent === challenge.intent
+              ? paymentMethod
+              : methods.find((m) => m.name === challenge.method && m.intent === challenge.intent)
+          const broadcast = () => {
+            try {
+              return !method || MethodResponse.getBroadcastHash(method, credential) !== undefined
+            } catch {
+              // An unreadable Credential does not show that nothing was broadcast.
+              return true
+            }
+          }
+          const report = (response?: Response, cause?: unknown) => {
+            if (challenge.intent !== Constants.Intents.charge) return
+            return events.emit(
+              'payment.failed',
+              createPaymentFailedPayload({
+                challenge,
+                challenges: payment.challenges,
+                method,
+                error: new Errors.PaymentOutcomeUnknownError({
+                  challenge,
+                  credential,
+                  transactionHash: method && MethodResponse.getTransactionHash(method, credential),
+                  cause,
+                }),
+                response,
+              }),
+            )
+          }
+          let response: Response
+          try {
+            response = await rawFetch(...args)
+          } catch (cause) {
+            // fetch rejects an already aborted request before sending it: a pull Credential then
+            // paid nothing, but a push payment was broadcast when its Credential was created.
+            if (!abortedBeforeSend || broadcast()) await report(undefined, cause)
+            throw cause
+          }
+          if (
+            response.status >= 500 ||
+            (response.status === 402 && response.headers.has(Constants.Headers.paymentReceipt))
+          ) {
+            // Release the connection before observers can make requests through it.
+            if (Fetch.hasEventObservers(events, 'payment.failed')) {
+              try {
+                response = await Fetch.bufferErrorBody(response)
+              } catch {
+                // The body cannot be read for observers; they still get its status and headers.
+              }
+            }
+            await report(response)
+          }
+          return response
+        }
+        if (!identityClient) return send(paidRequest)
+        const { response } = await identityClient.send(send, paidRequest, {
           challenge: payment.challenge,
           headers: preparedHttp.identityHeaders,
         })
@@ -1034,7 +1108,7 @@ function createPaymentFailedPayload<
   challenges?: readonly Challenge.Challenge[] | undefined
   error: unknown
   method?: methods[number] | undefined
-  response: response
+  response?: response | undefined
 }): Fetch.PaymentFailedPayload<methods, response> {
   return Object.freeze({
     ...(parameters.challenge ? { challenge: snapshotValue(parameters.challenge) } : {}),
@@ -1043,7 +1117,9 @@ function createPaymentFailedPayload<
       : {}),
     error: parameters.error,
     ...(parameters.method ? { method: snapshotMethod(parameters.method) } : {}),
-    response: snapshotResponse(parameters.response),
+    ...(parameters.response !== undefined
+      ? { response: snapshotResponse(parameters.response) }
+      : {}),
   }) as never
 }
 
