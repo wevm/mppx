@@ -4,6 +4,7 @@ import * as Credential from '../../Credential.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
 import * as PaymentRequest from '../../PaymentRequest.js'
+import * as SpendGate from './SpendGate.js'
 
 const handlers = new WeakMap<Method.AnyClient, Handler>()
 const attempts = new WeakMap<object, Attempt>()
@@ -94,14 +95,21 @@ export function handle(method: Method.AnyClient, parameters: HandlerParameters):
 /**
  * Returns the Challenge a serialized credential pays: the selected one, or the earlier
  * Challenge a method resumed a payment for (keeping the selected one's credential header).
+ * With `exact`, an echo keeps the selected Challenge only when it repeats all of its terms,
+ * not just its ID.
  */
 export function credentialChallenge(
   credential: string,
   selected: Challenge.Challenge,
+  options: { exact?: boolean | undefined } = {},
 ): Challenge.Challenge {
   try {
-    const { challenge } = Credential.deserialize(credential)
-    if (challenge.id === selected.id) return selected
+    const { challenge } = Credential.deserializeReceived(credential)
+    if (
+      challenge.id === selected.id &&
+      (!options.exact || SpendGate.identity(challenge) === SpendGate.identity(selected))
+    )
+      return selected
     return { ...challenge, ...(selected.header !== undefined && { header: selected.header }) }
   } catch {
     return selected

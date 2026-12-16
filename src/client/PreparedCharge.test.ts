@@ -22,7 +22,12 @@ function required(id = offer.id) {
 }
 
 async function setup(
-  options: { identity?: boolean; rejectProof?: boolean; rejectSigning?: boolean } = {},
+  options: {
+    identity?: boolean
+    rejectProof?: boolean
+    rejectSigning?: boolean
+    signal?: AbortSignal
+  } = {},
 ) {
   const createCredential = vi.fn(async () => {
     if (options.rejectSigning) throw new Error('declined')
@@ -52,7 +57,11 @@ async function setup(
   })
   const failed = vi.fn()
   client.onPaymentFailed(failed)
-  const { payment } = await client.prepareRequest(url, undefined, { requirePayment: true })
+  const { payment } = await client.prepareRequest(
+    url,
+    options.signal ? { signal: options.signal } : undefined,
+    { requirePayment: true },
+  )
   return { client, createCredential, failed, payment, send }
 }
 
@@ -149,4 +158,57 @@ test('a prepared charge reports the Challenge its Credential actually pays', asy
   const event = failed.mock.calls[0]![0]
   expect(event.challenge.id).toBe('resumed')
   expect(event.error.challenge.id).toBe('resumed')
+})
+
+test('prepared charge: reads a failed response body before awaiting observers', async () => {
+  const { client, payment, send } = await setup()
+  let finished = false
+  const encoder = new TextEncoder()
+  const chunks = ['original ', 'body']
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = chunks.shift()
+      if (chunk === undefined) {
+        finished = true
+        controller.close()
+      } else controller.enqueue(encoder.encode(chunk))
+    },
+  })
+  const reply = new Response(body, { status: 503 })
+  send.mockResolvedValueOnce(reply)
+  const observed: boolean[] = []
+  client.onPaymentFailed(() => {
+    observed.push(finished)
+  })
+  const response = await payment.pay()
+  expect(observed).toEqual([true])
+  expect(response).toBe(reply)
+  expect(await response.text()).toBe('original body')
+})
+
+test('prepared charge: a request aborted before the paid send is not a lost response', async () => {
+  const controller = new AbortController()
+  const { failed, payment, send } = await setup({ signal: controller.signal })
+  controller.abort()
+  const cause = new DOMException('aborted', 'AbortError')
+  send.mockRejectedValueOnce(cause)
+  await expect(payment.pay()).rejects.toBe(cause)
+  expect(failed).not.toHaveBeenCalled()
+})
+
+test('a prepared charge reports the terms a same-ID Credential pays', async () => {
+  const { client, failed, payment, send } = await setup()
+  client.onChallengeReceived(() =>
+    Credential.serialize({
+      challenge: { ...offer, request: { amount: '2' } },
+      payload: {},
+    }),
+  )
+  send.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  expect((await payment.pay()).status).toBe(503)
+  expect(failed).toHaveBeenCalledOnce()
+  const event = failed.mock.calls[0]![0]
+  expect(event.challenge.id).toBe('first')
+  expect(event.challenge.request).toEqual({ amount: '2' })
+  expect(event.error.challenge.request).toEqual({ amount: '2' })
 })
