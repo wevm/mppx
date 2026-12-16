@@ -31,6 +31,7 @@ export async function broadcast(
   },
 ): Promise<Outcome> {
   const { timeout = 30_000 } = options
+  if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new RangeError('Invalid timeout.')
   const transaction = TxEnvelopeTempo.deserialize(
     options.serializedTransaction as TxEnvelopeTempo.Serialized,
   )
@@ -41,8 +42,11 @@ export async function broadcast(
   const hash = keccak256(serializedTransaction)
   const deadline = Date.now() + timeout
 
+  // Only a well-formed receipt for this exact hash is conclusive.
   const matches = (receipt: TransactionReceipt | undefined): receipt is TransactionReceipt =>
-    receipt?.transactionHash.toLowerCase() === hash
+    typeof receipt?.transactionHash === 'string' &&
+    receipt.transactionHash.toLowerCase() === hash &&
+    (receipt.status === 'success' || receipt.status === 'reverted')
   // Keep part of the budget to look the hash up after a failed or timed-out send.
   let receipt = await within(
     sendRawTransactionSync(client, { serializedTransaction, throwOnReceiptRevert: false }),

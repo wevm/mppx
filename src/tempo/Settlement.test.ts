@@ -83,6 +83,28 @@ describe('broadcast', () => {
     expect(sends()).toBe(1)
   })
 
+  test.each([Number.NaN, 0, -1, 1.5, Number.POSITIVE_INFINITY])(
+    'refuses an invalid timeout before sending (%s)',
+    async (timeout) => {
+      const { client, request } = setup({ send: () => receipt('0x1') })
+      await expect(
+        Settlement.broadcast(client, { serializedTransaction, timeout }),
+      ).rejects.toThrow(RangeError)
+      expect(request).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    ['no transaction hash', { blockNumber: '0x1', logs: [], status: '0x1' }],
+    ['no status', { blockNumber: '0x1', logs: [], transactionHash: hash }],
+  ])('treats a receipt with %s as unknown', async (_, malformed) => {
+    const { client } = setup({ send: () => malformed, lookup: () => malformed })
+    expect(await Settlement.broadcast(client, { serializedTransaction, timeout: 100 })).toEqual({
+      status: 'unknown',
+      hash,
+    })
+  })
+
   test('sends and tracks the canonical encoding', async () => {
     expect(serializedTransaction.slice(-2)).toMatch(/^1[bc]$/)
     const parity =
