@@ -3708,7 +3708,11 @@ describe('tempo', () => {
       })
       expect(hostedFetch).not.toHaveBeenCalled()
       if (!expected) {
-        expect(authResponse.status).toBe(500)
+        expect(authResponse.status).toBe(402)
+        expect(await authResponse.json()).toMatchObject({
+          type: 'https://paymentauth.org/problems/verification-failed',
+          detail: expect.stringContaining('fee payer rejected the transaction'),
+        })
         expect(callRequests.length).toBeLessThan(2)
         httpServer.close()
         return
@@ -4474,7 +4478,11 @@ describe('tempo', () => {
       await serverWithFeePayer.validateCredential(credential)
       const response = await fetch(httpServer.url, { headers: { Authorization: credential } })
       if (!accepted) {
-        expect(response.status).toBe(500)
+        expect(response.status).toBe(402)
+        expect(await response.json()).toMatchObject({
+          type: 'https://paymentauth.org/problems/verification-failed',
+          detail: expect.stringContaining('fee payer rejected the transaction'),
+        })
         expect(feePayerRequests.map(({ method }) => method)).toEqual(['eth_fillTransaction'])
         expect(sequence).toEqual(['simulate', 'complete'])
         httpServer.close()
