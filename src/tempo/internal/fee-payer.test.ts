@@ -1,5 +1,5 @@
 import { Address, Secp256k1, Signature } from 'ox'
-import { TxEnvelopeTempo } from 'ox/tempo'
+import { KeyAuthorization, TxEnvelopeTempo } from 'ox/tempo'
 import { encodeFunctionData, maxUint256, toHex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
@@ -671,6 +671,30 @@ describe('fillHostedFeePayerTransaction', () => {
     details,
   } as const
 
+  test('formats inline key authorization for the hosted RPC', async () => {
+    const authorization = KeyAuthorization.from({
+      address: bogus,
+      chainId: BigInt(hostedContext.chainId),
+      expiry: hostedTransaction.validBefore,
+      limits: [{ token: swapTokenIn, limit: 100n }],
+      scopes: [
+        { address: swapTokenIn, selector: '0xa9059cbb' },
+        { address: swapTokenIn, selector: '0x95777d59' },
+      ],
+      type: 'secp256k1',
+    })
+    const keyAuthorization = KeyAuthorization.from(authorization, {
+      signature: Secp256k1.sign({
+        payload: KeyAuthorization.getSignPayload(authorization),
+        privateKey: Secp256k1.randomPrivateKey(),
+      }),
+    })
+    const rpc = await hostedRequest({ ...hostedTransaction, keyAuthorization })
+
+    expect(KeyAuthorization.fromRpc(rpc.keyAuthorization)).toMatchObject(keyAuthorization)
+    expect(await hostedRequest(hostedTransaction)).not.toHaveProperty('keyAuthorization')
+  })
+
   test.each([
     { allowedFeeTokens: [defaults.tokens.pathUsd], feeToken: defaults.tokens.pathUsd },
     { allowedFeeTokens: undefined, feeToken: swapTokenIn },
@@ -703,7 +727,7 @@ describe('fillHostedFeePayerTransaction', () => {
             from: rpc.from,
             ...(quantity(rpc.gas) !== undefined ? { gas: quantity(rpc.gas) } : {}),
             ...(rpc.keyAuthorization !== undefined
-              ? { keyAuthorization: rpc.keyAuthorization }
+              ? { keyAuthorization: KeyAuthorization.fromRpc(rpc.keyAuthorization) }
               : {}),
             ...(quantity(rpc.maxFeePerGas) !== undefined
               ? { maxFeePerGas: quantity(rpc.maxFeePerGas) }
