@@ -24,10 +24,11 @@ export type Options = {
   apiKey?: string | undefined
   /**
    * Whether routes ask buyers to commit to the payout address in the authorization nonce
-   * (`extra.tempoSettlementBinding: 'nonce-v1'`). mppx clients sign it. The facilitator refuses
-   * unbound payments for routes that advertise it, so set `false` to accept x402 clients that
-   * can't sign the bound nonce.
-   * @default true
+   * (`extra.tempoSettlementBinding: 'nonce-v1'`). Off by default, so any x402 client can pay.
+   * With `true`, the facilitator refuses payments that don't sign the payout address, so only
+   * clients that sign the bound nonce, such as mppx, can pay. Unbound, a leaked payment
+   * authorization can be settled to another payout address before it reaches the facilitator.
+   * @default false
    */
   binding?: boolean | undefined
   /**
@@ -70,7 +71,7 @@ export type RouteOptions = Omit<RouteConfig, 'accepts'> & {
  * ```
  */
 export function tempoX402(options: Options = {}) {
-  const { binding = true, network = defaultNetwork } = options
+  const { binding = false, network = defaultNetwork } = options
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
     ?.env
   const apiKey = options.apiKey || env?.TEMPO_API_KEY
@@ -107,7 +108,7 @@ export function tempoX402(options: Options = {}) {
     return {
       ...rest,
       accepts: {
-        // Asks buyers to sign the recipient commitment (`nonce-v1`) unless binding is off.
+        // Asks buyers to sign the recipient commitment (`nonce-v1`) only when binding is on.
         extra: binding
           ? { tempoSettlement, tempoSettlementBinding: 'nonce-v1' }
           : { tempoSettlement },
