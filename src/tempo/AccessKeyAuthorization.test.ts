@@ -1,17 +1,23 @@
-import { Challenge, Credential } from 'mppx'
+import { Challenge, Credential, Receipt } from 'mppx'
+import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
+import { Mppx as Mppx_server } from 'mppx/server'
+import { KeyAuthorization } from 'ox/tempo'
 import { type Address, createClient, custom, type Hex } from 'viem'
 import {
   Account as TempoAccount,
   KeyAuthorizationManager,
+  Relay,
   Secp256k1,
   Transaction,
 } from 'viem/tempo'
 import { describe, expect, test } from 'vp/test'
 import { tempoNetwork } from '~test/config.js'
-import { asset as currency, chain, http } from '~test/tempo/viem.js'
+import * as Http from '~test/Http.js'
+import { accounts, asset as currency, chain, fundAccount, http } from '~test/tempo/viem.js'
 
 import { charge } from './client/Charge.js'
 import * as Methods from './Methods.js'
+import * as tempo_server from './server/index.js'
 
 type ChargeCredentialPayload =
   | { hash: Hex; type: 'hash' }
@@ -137,5 +143,105 @@ describe.runIf(isLocalnet)('Tempo access-key authorization attachment', () => {
     expect(credential.payload.type).toBe('hash')
     expect(signedTransactions).toHaveLength(1)
     expectTransactionKeyAuthorization(signedTransactions[0]!, keyAuthorization)
+  })
+
+  test('tempo.charge settles a first access-key payment through a hosted fee payer', async () => {
+    const { accessKey, client, keyAuthorization } = await createAccessKeyClient()
+    const rpcClient = createClient({ chain, transport: http() })
+    const sponsor = accounts[3]
+    await fundAccount({ address: sponsor.address, token: currency })
+
+    // A real fee-payer relay (viem's `Relay.feePayer`) on the localnet, served
+    // over HTTP JSON-RPC like a hosted sponsor. viem's relay also accepts ox's
+    // decoded key authorization, so the server first reads `keyAuthorization`
+    // in RPC shape only, as the hosted fee payer does, and fails with a 500 otherwise.
+    const relay = Relay.create({
+      client: rpcClient,
+      plugins: [Relay.feePayer({ account: sponsor, feeToken: currency })],
+    })
+    const feePayerMethods: string[] = []
+    const feePayerKeyAuthorizations: ReturnType<typeof KeyAuthorization.fromRpc>[] = []
+    const feePayerServer = await Http.createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const request = JSON.parse(body)
+      feePayerMethods.push(request.method)
+      const rpcKeyAuthorization = request.params?.[0]?.keyAuthorization
+      if (rpcKeyAuthorization !== undefined) {
+        try {
+          if (typeof rpcKeyAuthorization.keyId !== 'string') throw new Error('missing keyId')
+          feePayerKeyAuthorizations.push(KeyAuthorization.fromRpc(rpcKeyAuthorization))
+        } catch {
+          res.statusCode = 500
+          res.end()
+          return
+        }
+      }
+      const response = await relay.fetch(
+        new Request(feePayerServer.url, {
+          body,
+          headers: { 'content-type': 'application/json' },
+          method: 'POST',
+        }),
+      )
+      res.statusCode = response.status
+      res.setHeader('content-type', 'application/json')
+      res.end(await response.text())
+    })
+
+    const server = Mppx_server.create({
+      methods: [
+        tempo_server.charge({
+          currency,
+          feePayer: { url: feePayerServer.url },
+          getClient: () => rpcClient,
+          recipient,
+          supportedModes: ['pull'],
+        }),
+      ],
+      realm: 'api.example.com',
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const httpServer = await Http.createServer(async (req, res) => {
+      const result = await Mppx_server.toNodeListener(server.charge({ amount: '1' }))(req, res)
+      if (result.status === 402) return
+      res.end('OK')
+    })
+    const mppx = Mppx_client.create({
+      polyfill: false,
+      methods: [tempo_client({ account: accessKey, getClient: () => client, mode: 'pull' })],
+    })
+
+    try {
+      const response = await mppx.fetch(httpServer.url)
+      expect(response.status).toBe(200)
+      const receipt = Receipt.fromResponse(response)
+      expect(receipt.status).toBe('success')
+      expect(feePayerMethods).toContain('eth_fillTransaction')
+      expect(feePayerKeyAuthorizations).toHaveLength(1)
+      expect(KeyAuthorization.toRpc(feePayerKeyAuthorizations[0]! as never)).toEqual(
+        KeyAuthorization.toRpc(keyAuthorization as never),
+      )
+
+      // The settled transaction carried the inline authorization and the relay paid its fee.
+      const transaction = await rpcClient.request({
+        method: 'eth_getTransactionByHash',
+        params: [receipt.reference as Hex],
+      })
+      expect(transaction).toMatchObject({
+        keyAuthorization: { keyId: accessKey.accessKeyAddress.toLowerCase() },
+      })
+      const transactionReceipt = await rpcClient.request({
+        method: 'eth_getTransactionReceipt',
+        params: [receipt.reference as Hex],
+      })
+      expect(transactionReceipt).toMatchObject({
+        feePayer: sponsor.address.toLowerCase(),
+        status: '0x1',
+      })
+    } finally {
+      httpServer.close()
+      feePayerServer.close()
+    }
   })
 })
