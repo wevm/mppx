@@ -90,24 +90,24 @@ describe('tempoX402', () => {
     expect(supported?.headers['tempo-api-key']).toBe('tempo:sk:sandbox')
   })
 
-  test('advertises the payout binding unless turned off', () => {
-    const bound = tempoX402({ apiKey: 'k', payoutAddress }).route({ price: '$0.01' })
-    expect(bound.accepts).toMatchObject({ extra: { tempoSettlementBinding: 'nonce-v1' } })
-
-    const unbound = tempoX402({ apiKey: 'k', binding: false, payoutAddress }).route({
-      price: '$0.01',
-    })
+  test('advertises the payout binding only when turned on', () => {
+    const unbound = tempoX402({ apiKey: 'k', payoutAddress }).route({ price: '$0.01' })
     expect(unbound.accepts).toMatchObject({ extra: { tempoSettlement: payoutAddress } })
     expect(unbound.accepts).not.toHaveProperty('extra.tempoSettlementBinding')
+
+    const bound = tempoX402({ apiKey: 'k', binding: true, payoutAddress }).route({
+      price: '$0.01',
+    })
+    expect(bound.accepts).toMatchObject({
+      extra: { tempoSettlement: payoutAddress, tempoSettlementBinding: 'nonce-v1' },
+    })
   })
 
   test('reads TEMPO_API_KEY and TEMPO_PAYOUT_ADDRESS', () => {
     vi.stubEnv('TEMPO_API_KEY', 'tempo:sk:env')
     vi.stubEnv('TEMPO_PAYOUT_ADDRESS', payoutAddress)
     const route = tempoX402().route({ price: '$0.01' })
-    expect(route.accepts).toMatchObject({
-      extra: { tempoSettlement: payoutAddress, tempoSettlementBinding: 'nonce-v1' },
-    })
+    expect(route.accepts).toMatchObject({ extra: { tempoSettlement: payoutAddress } })
   })
 
   test('lets a route pay out to its own address', () => {
