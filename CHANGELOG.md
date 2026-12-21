@@ -1,5 +1,11 @@
 # mppx
 
+## 0.23.6
+
+### Patch Changes
+
+- 812ec59: Fixed RPC encoding of inline key authorizations sent to hosted Tempo fee payers.
+
 ## 0.23.5
 
 ### Patch Changes
