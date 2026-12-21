@@ -1,5 +1,5 @@
 import { Address, Secp256k1, Signature } from 'ox'
-import { TxEnvelopeTempo } from 'ox/tempo'
+import { KeyAuthorization, TxEnvelopeTempo } from 'ox/tempo'
 import { encodeFunctionData, maxUint256, toHex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
@@ -671,6 +671,70 @@ describe('fillHostedFeePayerTransaction', () => {
     details,
   } as const
 
+  /** A signed inline key authorization, as a first payment from a new access key carries. */
+  function signedKeyAuthorization() {
+    const authorization = KeyAuthorization.from({
+      address: bogus,
+      chainId: BigInt(hostedContext.chainId),
+      expiry: hostedTransaction.validBefore,
+      limits: [{ token: swapTokenIn, limit: 100n }],
+      scopes: [
+        { address: swapTokenIn, selector: '0xa9059cbb' },
+        { address: swapTokenIn, selector: '0x95777d59' },
+      ],
+      type: 'secp256k1',
+    })
+    return KeyAuthorization.from(authorization, {
+      signature: Secp256k1.sign({
+        payload: KeyAuthorization.getSignPayload(authorization),
+        privateKey: Secp256k1.randomPrivateKey(),
+      }),
+    })
+  }
+
+  test('sends an inline key authorization in RPC format', async () => {
+    const keyAuthorization = signedKeyAuthorization()
+    const rpc = await hostedRequest({ ...hostedTransaction, keyAuthorization })
+
+    // The hosted fee payer receives JSON-RPC, so the field must be the node's
+    // RPC shape (keyId, keyType, hex quantities), not the decoded ox object.
+    expect(rpc.keyAuthorization).toEqual(KeyAuthorization.toRpc(keyAuthorization))
+    expect(JSON.parse(JSON.stringify(rpc.keyAuthorization))).toEqual(rpc.keyAuthorization)
+    expect(KeyAuthorization.fromRpc(rpc.keyAuthorization)).toEqual(keyAuthorization)
+    expect(await hostedRequest(hostedTransaction)).not.toHaveProperty('keyAuthorization')
+  })
+
+  test('co-signs a transaction carrying an inline key authorization', async () => {
+    const keyAuthorization = signedKeyAuthorization()
+    const sponsorPrivateKey =
+      '0x0000000000000000000000000000000000000000000000000000000000000044' as const
+    const sponsorAddress = Address.fromPublicKey(
+      Secp256k1.getPublicKey({ privateKey: sponsorPrivateKey }),
+    )
+    const request = vi.fn(async (args: any) => {
+      // Decode the body as the hosted fee payer does, after JSON transport.
+      const rpc = JSON.parse(JSON.stringify(args.params[0]))
+      const signature = Secp256k1.sign({
+        payload: hostedFeePayerSignPayload(rpc, swapTokenIn),
+        privateKey: sponsorPrivateKey,
+      })
+      return { tx: { feePayerSignature: Signature.toRpc(signature), feeToken: swapTokenIn } }
+    })
+    const result = await fillHostedFeePayerTransaction({
+      ...hostedContext,
+      request,
+      transaction: { ...hostedTransaction, keyAuthorization } as any,
+    })
+
+    expect(result.feePayer.toLowerCase()).toBe(sponsorAddress.toLowerCase())
+    const transaction = Transaction.deserialize(
+      result.serializedTransaction as Transaction.TransactionSerializedTempo,
+    )
+    expect(KeyAuthorization.toRpc(transaction.keyAuthorization as never)).toEqual(
+      KeyAuthorization.toRpc(keyAuthorization),
+    )
+  })
+
   test.each([
     { allowedFeeTokens: [defaults.tokens.pathUsd], feeToken: defaults.tokens.pathUsd },
     { allowedFeeTokens: undefined, feeToken: swapTokenIn },
@@ -703,7 +767,7 @@ describe('fillHostedFeePayerTransaction', () => {
             from: rpc.from,
             ...(quantity(rpc.gas) !== undefined ? { gas: quantity(rpc.gas) } : {}),
             ...(rpc.keyAuthorization !== undefined
-              ? { keyAuthorization: rpc.keyAuthorization }
+              ? { keyAuthorization: KeyAuthorization.fromRpc(rpc.keyAuthorization) }
               : {}),
             ...(quantity(rpc.maxFeePerGas) !== undefined
               ? { maxFeePerGas: quantity(rpc.maxFeePerGas) }
@@ -2295,6 +2359,9 @@ function hostedFeePayerSignPayload(rpc: Record<string, any>, feeToken: `0x${stri
       feeToken,
       from: rpc.from,
       gas: quantity(rpc.gas),
+      ...(rpc.keyAuthorization !== undefined
+        ? { keyAuthorization: KeyAuthorization.fromRpc(rpc.keyAuthorization) }
+        : {}),
       maxFeePerGas: quantity(rpc.maxFeePerGas),
       maxPriorityFeePerGas: quantity(rpc.maxPriorityFeePerGas),
       nonce: quantity(rpc.nonce),

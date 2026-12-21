@@ -1,5 +1,5 @@
 import { Address, Secp256k1, Signature } from 'ox'
-import { TempoAddress, TxEnvelopeTempo } from 'ox/tempo'
+import { KeyAuthorization, TempoAddress, TxEnvelopeTempo } from 'ox/tempo'
 import type { Hex } from 'viem'
 import type { Account, LocalAccount } from 'viem'
 import { decodeFunctionData, encodeFunctionData, maxUint256, toFunctionSelector, toHex } from 'viem'
@@ -150,7 +150,7 @@ function hostedFeePayerRequest(transaction: SponsoredTransaction) {
     from: transaction.from,
     ...(transaction.gas !== undefined ? { gas: toHex(transaction.gas) } : {}),
     ...(transaction.keyAuthorization !== undefined
-      ? { keyAuthorization: transaction.keyAuthorization }
+      ? { keyAuthorization: KeyAuthorization.toRpc(transaction.keyAuthorization) }
       : {}),
     ...(transaction.maxFeePerGas !== undefined
       ? { maxFeePerGas: toHex(transaction.maxFeePerGas) }
