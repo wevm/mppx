@@ -95,6 +95,7 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
   client: client,
   config: wrap.Config<methods>,
 ): wrap.McpClient<client, methods> {
+  assertNoRemovedHook(config)
   const target = client as client & { [MPPX_MCP_CLIENT_WRAPPER]?: Client['callTool'] }
   const originalCallTool = target[MPPX_MCP_CLIENT_WRAPPER] ?? target.callTool
   const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config, () =>
@@ -114,6 +115,7 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
       resultSchema?: CallToolResultSchema,
       options?: wrap.CallToolOptions<methods>,
     ) => {
+      assertNoRemovedHook(options)
       const { context, onChallenge, ...requestOptions } =
         options ?? ({} as wrap.CallToolOptions<methods>)
       // The per-call hook wins over the configured one; `null` turns the hook off.
@@ -230,6 +232,17 @@ async function createCredential(
     },
     { attempts: maxPaymentAttempts, onPending, signal },
   )
+}
+
+/**
+ * Throws when `onPaymentRequired`, removed in favor of `onChallenge`, is passed, so a caller that
+ * still relies on it to approve payments doesn't pay without it. @internal
+ */
+function assertNoRemovedHook(options: object | undefined) {
+  if (options && 'onPaymentRequired' in options)
+    throw new TypeError(
+      '`onPaymentRequired` was removed. Use `onChallenge`: return `false` to decline, or `undefined` to pay.',
+    )
 }
 
 /**

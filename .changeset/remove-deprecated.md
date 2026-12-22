@@ -10,7 +10,7 @@ Removed deprecated APIs. Migrate as follows:
 - Server `mppx.onChallengeCreated`, `onPaymentFailed`, `onPaymentSuccess` and client `mppx.onChallengeReceived`, `onCredentialCreated`, `onPaymentFailed`, `onPaymentResponse`: use `mppx.on(name, handler)`.
 - Returning a Credential from a `challenge.received` handler: return it from `onChallenge`. Client events only observe.
 - Server `mppx.verifyCredential()`: use `mppx.broadcastCredential()`.
-- `McpClient.wrap`'s `onPaymentRequired` option and the `OnPaymentRequired` type: use `onChallenge`, returning `false` to decline.
+- `McpClient.wrap`'s `onPaymentRequired` option and the `OnPaymentRequired` type: use `onChallenge`, returning `false` to decline. Passing `onPaymentRequired` now throws, so it can't be silently skipped.
 - `currency` on `tempo()`, `tempo.charge()`, `tempo.session()`, `tempo.subscription()` and `evm()`: use `currencies: [currency]`, with `chainId` when the client targets a network other than Tempo mainnet or Moderato.
 - Server `stripe.charge()`: use `stripe.spt()` or `stripe.create({ ... }).spt.charge()`.
 - `tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure`: use `mppx.on('settlement.success')` and `mppx.on('settlement.failed')`.

@@ -940,6 +940,19 @@ describe('MCP client onChallenge', () => {
     return { createCredential, mcp, sent }
   }
 
+  test('rejects the removed onPaymentRequired hook instead of paying without it', async () => {
+    const onPaymentRequired = vi.fn(async () => false)
+    expect(() => setup({ onPaymentRequired } as never)).toThrow(/onPaymentRequired` was removed/)
+
+    const { createCredential, mcp, sent } = setup()
+    await expect(async () =>
+      mcp.callTool({ name: 'paid_tool' }, undefined, { onPaymentRequired } as never),
+    ).rejects.toThrow(/onPaymentRequired` was removed/)
+    expect(onPaymentRequired).not.toHaveBeenCalled()
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(sent).toHaveLength(0)
+  })
+
   test('pays with the default credential when it returns undefined', async () => {
     const onChallenge = vi.fn(async () => undefined)
     const { createCredential, mcp, sent } = setup({ onChallenge })

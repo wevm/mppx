@@ -36,7 +36,8 @@ type Env = {
 // pathUSD on Tempo testnet (6 decimals).
 const currency = '0x20c0000000000000000000000000000000000000' as const
 
-let server: ReturnType<typeof createServer> | undefined
+// One server per origin, so each verifier only accepts attestations bound to its own origin.
+const servers = new Map<string, ReturnType<typeof createServer>>()
 function createServer(env: Env, origin: string) {
   const email = EmailOtp.Server.verifier({
     // Attestations must be bound to this server's origin.
@@ -82,8 +83,12 @@ export default {
     if (url.pathname !== '/api/report') return new Response('Not found', { status: 404 })
 
     // A Worker only receives requests for the hosts routed to it, so its request URL's origin
-    // is this server's origin.
-    server ??= createServer(env, url.origin)
+    // is one of this server's origins.
+    let server = servers.get(url.origin)
+    if (!server) {
+      server = createServer(env, url.origin)
+      servers.set(url.origin, server)
+    }
     const { apiKey, email, identity, mppx } = server
     const result = await mppx.charge({ amount: '0.01', identity: [identity] })(request)
 
