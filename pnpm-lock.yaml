@@ -237,7 +237,7 @@ importers:
         version: 0.6.3
       '@hono/node-server':
         specifier: 2.1.11
-        version: 2.1.11(hono@4.13.23)
+        version: 2.1.11(hono@4.13.26)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7)
@@ -279,7 +279,7 @@ importers:
         version: 2.33.0(bufferutil@4.1.0)(express@5.2.1(supports-color@10.2.2))(typescript@7.0.2)(utf-8-validate@5.0.10)
       '@x402/hono':
         specifier: 2.33.0
-        version: 2.33.0(bufferutil@4.1.0)(hono@4.13.23)(typescript@7.0.2)(utf-8-validate@5.0.10)
+        version: 2.33.0(bufferutil@4.1.0)(hono@4.13.26)(typescript@7.0.2)(utf-8-validate@5.0.10)
       '@x402/mcp':
         specifier: 2.33.0
         version: 2.33.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)
@@ -311,8 +311,8 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
       hono:
-        specifier: 4.13.23
-        version: 4.13.23
+        specifier: 4.13.26
+        version: 4.13.26
       incur:
         specifier: ^0.12.1
         version: 0.12.1
@@ -417,8 +417,8 @@ importers:
         specifier: ^7.0.0-dev.20260707.2
         version: 7.0.0-dev.20260707.2
       hono:
-        specifier: 4.13.23
-        version: 4.13.23
+        specifier: 4.13.26
+        version: 4.13.26
       mppx:
         specifier: workspace:*
         version: link:../..
@@ -838,8 +838,8 @@ importers:
         specifier: 7.0.0-dev.20260707.2
         version: 7.0.0-dev.20260707.2
       hono:
-        specifier: 4.13.23
-        version: 4.13.23
+        specifier: 4.13.26
+        version: 4.13.26
       mppx:
         specifier: workspace:*
         version: link:../..
@@ -4537,8 +4537,8 @@ packages:
     resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
     engines: {node: '>=16.9.0'}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   http-errors@2.0.1:
@@ -6586,9 +6586,9 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.11(hono@4.13.26)':
     dependencies:
-      hono: 4.13.23
+      hono: 4.13.26
 
   '@hono/node-server@2.1.6(hono@4.13.16)':
     dependencies:
@@ -8209,11 +8209,11 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@x402/hono@2.33.0(bufferutil@4.1.0)(hono@4.13.23)(typescript@7.0.2)(utf-8-validate@5.0.10)':
+  '@x402/hono@2.33.0(bufferutil@4.1.0)(hono@4.13.26)(typescript@7.0.2)(utf-8-validate@5.0.10)':
     dependencies:
       '@x402/core': 2.33.0
       '@x402/extensions': 2.33.0(bufferutil@4.1.0)(mppx@+)(typescript@7.0.2)(utf-8-validate@5.0.10)
-      hono: 4.13.23
+      hono: 4.13.26
     transitivePeerDependencies:
       - bufferutil
       - ethers
@@ -9222,7 +9222,7 @@ snapshots:
 
   hono@4.13.16: {}
 
-  hono@4.13.23: {}
+  hono@4.13.26: {}
 
   http-errors@2.0.1:
     dependencies:
