@@ -13,4 +13,4 @@ export type {
   ExactPermit2Transfer,
   ExactTransfer,
   ResourceInfo,
-} from '../internal/x402/Types.js'
+} from '../x402/internal/Types.js'

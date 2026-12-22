@@ -11,6 +11,10 @@ import { describe, expect, test } from 'vp/test'
  * Validation sits beside the adapters and must not import the CLI, because
  * `mppx/validation` ships without the CLI's bundled dependencies.
  *
+ * `src/x402/internal/` belongs to the internal layer: it holds the x402 wire
+ * primitives (headers, types, SIWX, Challenge brand) that the core client and
+ * server share, so it may not import client, server, methods or adapters.
+ *
  * Entry points that compose higher layers (such as `index.ts` and `bin.ts`)
  * form their own top layer, so a constrained module cannot reach the CLI or
  * a method by importing one of them.
@@ -62,6 +66,7 @@ function runtimeImports(code: string) {
 function layerOf(file: string) {
   const parts = path.relative(src, file).split(path.sep)
   if (allowed.has(parts.join('/').replace(/\.js$/, '.ts'))) return 'entry'
+  if (parts[0] === 'x402' && parts[1] === 'internal') return 'internal'
   return parts.length === 1 ? 'core' : parts[0]!
 }
 
@@ -120,6 +125,8 @@ describe('layering', () => {
     expect(layerOf(path.join(src, 'server', 'Methods.js'))).toBe('entry')
     expect(layerOf(path.join(src, 'server', 'Mppx.js'))).toBe('server')
     expect(layerOf(path.join(src, 'Challenge.js'))).toBe('core')
+    expect(layerOf(path.join(src, 'x402', 'internal', 'Types.js'))).toBe('internal')
+    expect(layerOf(path.join(src, 'x402', 'client', 'Exact.js'))).toBe('x402')
   })
 
   test('lower layers do not import higher layers', () => {

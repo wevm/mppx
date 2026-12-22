@@ -3,11 +3,11 @@ import type { PaymentPayload, PaymentRequired, PaymentRequirements } from '@x402
 
 import { VerificationFailedError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
-import * as Types from '../../internal/x402/Types.js'
 import * as Method from '../../Method.js'
 import * as Receipt from '../../Receipt.js'
 import * as Mppx from '../../server/Mppx.js'
 import * as z from '../../zod.js'
+import * as Types from '../internal/Types.js'
 import type { Config } from './Evm.js'
 
 /**
