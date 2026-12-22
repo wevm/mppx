@@ -72,4 +72,11 @@ describe('isToken and isResolvedToken', () => {
     expect([ousd, ousd(4217), pathUsd].map(Currency.isToken)).toEqual([true, false, false])
     expect([ousd, ousd(4217), pathUsd].map(Currency.isResolvedToken)).toEqual([false, true, false])
   })
+
+  test('isToken rejects a function whose addresses is null', () => {
+    const token = Object.assign(() => {}, { addresses: null, decimals: 6 })
+    expect(Currency.isToken(token)).toBe(false)
+    expect(Currency.resolve(token as never, { chainId: 4217 })).toBeUndefined()
+    expect(Currency.find([token as never], pathUsd, { chainId: 4217 })).toBeUndefined()
+  })
 })

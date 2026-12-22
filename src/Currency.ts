@@ -22,6 +22,7 @@ export function isToken(value: unknown): value is Token {
   return (
     typeof value === 'function' &&
     typeof (value as Partial<Token>).addresses === 'object' &&
+    (value as Partial<Token>).addresses !== null &&
     typeof (value as Partial<Token>).decimals === 'number'
   )
 }
