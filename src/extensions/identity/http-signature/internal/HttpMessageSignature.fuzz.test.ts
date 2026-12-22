@@ -2,8 +2,8 @@ import * as fc from 'fast-check'
 import { describe, expect, test } from 'vp/test'
 import { keyPair } from '~test/Identity.js'
 
-import * as Store from '../../../Store.js'
-import * as Tap from '../tap/index.js'
+import * as Store from '../../../../Store.js'
+import * as Tap from '../../tap/index.js'
 
 const keys = await keyPair()
 const statuses = new Set(['missing', 'invalid', 'forbidden'])

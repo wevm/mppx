@@ -1,8 +1,8 @@
 import type * as Identity from '../../../../identity/Types.js'
 import type * as Store from '../../../../Store.js'
-import * as HttpMessageSignature from '../../internal/HttpMessageSignature.js'
-import * as Verification from '../../internal/Verification.js'
-import type * as SignatureTypes from '../../Types.js'
+import * as HttpMessageSignature from '../../http-signature/internal/HttpMessageSignature.js'
+import * as Verification from '../../http-signature/internal/Verification.js'
+import type * as SignatureTypes from '../../http-signature/Types.js'
 import { Constants } from '../Constants.js'
 import type * as Types from '../Types.js'
 

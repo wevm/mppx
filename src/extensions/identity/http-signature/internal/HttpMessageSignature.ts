@@ -9,15 +9,15 @@ import {
 } from 'structured-headers'
 import type { BareItem, Dictionary, InnerList, Item } from 'structured-headers'
 
-import { constantTimeEqual } from '../../../internal/constantTimeEqual.js'
-import type { MaybePromise } from '../../../internal/types.js'
-import * as RequestBody from '../../../server/internal/requestBody.js'
-import * as RequestLine from '../../../server/internal/requestLine.js'
-import * as Store from '../../../Store.js'
+import * as SigningContextInternal from '../../../../identity/internal/SigningContext.js'
+import { constantTimeEqual } from '../../../../internal/constantTimeEqual.js'
+import type { MaybePromise } from '../../../../internal/types.js'
+import * as RequestBody from '../../../../server/internal/requestBody.js'
+import * as RequestLine from '../../../../server/internal/requestLine.js'
+import * as Store from '../../../../Store.js'
 import { Algorithms, Headers as SignatureHeaders } from '../Constants.js'
 import type { KeyResolver, SignatureAlgorithm, SigningContext, SigningKey } from '../Types.js'
 import * as Signer from './Signer.js'
-import * as SigningContextInternal from './SigningContext.js'
 
 /** RFC 9421 constants used by identity signature profiles. */
 export const Constants = {

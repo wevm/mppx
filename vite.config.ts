@@ -17,6 +17,10 @@ const alias = {
     import.meta.dirname,
     'src/extensions/identity/email-otp',
   ),
+  'mppx/extensions/identity/http-signature': path.resolve(
+    import.meta.dirname,
+    'src/extensions/identity/http-signature',
+  ),
   'mppx/extensions/identity/erc8004': path.resolve(
     import.meta.dirname,
     'src/extensions/identity/erc8004',

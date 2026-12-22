@@ -1,4 +1,4 @@
-import type * as Identity from '../../../identity/Types.js'
+import type * as Identity from '../../../../identity/Types.js'
 import type { VerificationResult } from './HttpMessageSignature.js'
 
 /** The identity status of each non-verified HTTP message signature result. */

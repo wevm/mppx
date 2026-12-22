@@ -1,4 +1,4 @@
-import * as Signatures from 'mppx/extensions/identity'
+import * as Signatures from 'mppx/extensions/identity/http-signature'
 import * as Tap from 'mppx/extensions/identity/tap'
 import * as Identity from 'mppx/identity'
 import { serializeDictionary, serializeInnerList } from 'structured-headers'

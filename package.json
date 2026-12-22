@@ -305,6 +305,11 @@
       "types": "./dist/extensions/identity/email-otp/index.d.ts",
       "default": "./dist/extensions/identity/email-otp/index.js"
     },
+    "./extensions/identity/http-signature": {
+      "src": "./src/extensions/identity/http-signature/index.ts",
+      "types": "./dist/extensions/identity/http-signature/index.d.ts",
+      "default": "./dist/extensions/identity/http-signature/index.js"
+    },
     "./extensions/identity/link": {
       "src": "./src/extensions/identity/link/index.ts",
       "types": "./dist/extensions/identity/link/index.d.ts",

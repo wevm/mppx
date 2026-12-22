@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vp/test'
 
 import * as Store from '../../../Store.js'
-import * as HttpMessageSignature from '../internal/HttpMessageSignature.js'
+import * as HttpMessageSignature from '../http-signature/internal/HttpMessageSignature.js'
 import * as Tap from './index.js'
 
 /**

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vp/test'
 import { keyPair } from '~test/Identity.js'
 
 import * as Store from '../../../Store.js'
-import * as HttpMessageSignature from '../internal/HttpMessageSignature.js'
+import * as HttpMessageSignature from '../http-signature/internal/HttpMessageSignature.js'
 import * as Tap from './index.js'
 
 const url = 'https://merchant.example/checkout'
