@@ -1,6 +1,6 @@
 import { encodeAbiParameters, getAddress, isAddress, keccak256 } from 'viem'
 
-import type * as Types from '../../internal/x402/Types.js'
+import type * as Types from './Types.js'
 
 /**
  * Tempo x402 facilitator recipient binding (`nonce-v1`).

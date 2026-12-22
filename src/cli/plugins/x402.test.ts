@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vp/test'
 
-import * as x402_ChallengeBrand from '../../internal/x402/ChallengeBrand.js'
+import * as x402_ChallengeBrand from '../../x402/internal/ChallengeBrand.js'
 import { isSupportedChallenge } from './x402.js'
 
 function challenge(extra: Record<string, unknown>) {
