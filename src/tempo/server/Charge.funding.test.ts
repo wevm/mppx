@@ -135,7 +135,12 @@ test.each(['direct', 'single', 'unrelated', 'missing', 'sender', 'reverted'] as 
       realm: 'api.example.com',
       secretKey: 'test-secret-key-test-secret-key-32',
       methods: [
-        tempo.charge({ getClient: () => client, currency, account: merchant, testnet: true }),
+        tempo.charge({
+          getClient: () => client,
+          currencies: [currency],
+          account: merchant,
+          testnet: true,
+        }),
       ],
     })
     const result = await server.charge({ amount: '1', decimals: 6 })(
@@ -155,7 +160,7 @@ test.each(['direct', 'single', 'unrelated', 'missing', 'sender', 'reverted'] as 
     await server.validateCredential(credential)
     expect(rpcMethods).toEqual(['eth_getTransactionReceipt'])
     rpcMethods.length = 0
-    const receipt = await server.verifyCredential(credential)
+    const receipt = await server.broadcastCredential(credential)
     expect(receipt.status).toBe('success')
     expect(receipt.fundingCurrency).toBe(
       scenario === 'direct' || scenario === 'single' ? currency : undefined,

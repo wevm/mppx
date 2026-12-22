@@ -217,22 +217,19 @@ export type Server<
     html?: Html.Options | undefined
     /**
      * Internal: mppx's built-in payment methods use this hook. Don't use it in your
+     * own methods: it may change or be removed in any release without notice. Listen
+     * with `mppx.on('payment.success', handler)` instead.
+     *
+     * @internal
+     */
+    onPaymentSuccess?: OnPaymentSuccessFn<method> | undefined
+    /**
+     * Internal: mppx's built-in payment methods use this hook. Don't use it in your
      * own methods: it may change or be removed in any release without notice.
      *
      * @internal
      */
     preflight?: PreflightFn<method> | undefined
-    /**
-     * Runs the `request` hook again, with a `null` Credential, to build the
-     * retry Challenge after verification fails, so the retry reflects state
-     * that verification changed (such as a retired single-use recipient).
-     * Without it, the retry reuses the original Challenge.
-     *
-     * @default false
-     * @deprecated No built-in method uses it. Will be removed in a later release; the retry
-     * Challenge will always be the original one.
-     */
-    rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
     /**
      * Internal: mppx's built-in payment methods use this hook. Don't use it in your
@@ -241,7 +238,7 @@ export type Server<
      * @internal
      */
     respond?: RespondFn<method> | undefined
-    broadcast?: BroadcastFn<method> | undefined
+    broadcast: BroadcastFn<method>
     /**
      * Internal: mppx's built-in payment methods use this hook. Don't use it in your
      * own methods: it may change or be removed in any release without notice.
@@ -251,13 +248,6 @@ export type Server<
     stableBinding?: StableBindingFn<method> | undefined
     transport?: transportOverride | undefined
     validate?: ValidateFn<method> | undefined
-    /**
-     * @deprecated Use `validate` for the non-mutating pre-check and `broadcast`
-     * for settlement. `verify` combines both operations and may consume payment
-     * state, so it cannot support a safe pre-check endpoint. It will be removed
-     * in a later release.
-     */
-    verify: VerifyFn<method>
   }
 export type AnyServer = Server<any, any, any, any, any>
 
@@ -276,12 +266,11 @@ export type CanOfferFn<method extends Method> = (parameters: {
   request: DeepReadonly<z.output<method['schema']['request']>>
 }) => MaybePromise<boolean>
 
-/** Hooks supported by every composable server method constructor. */
 /**
- * Optional per-method hook invoked after a payment succeeds.
+ * Per-method hook invoked after a payment succeeds, set on a {@link Server} by mppx's built-in
+ * methods (such as `stripe.create()`'s payment recording).
  *
- * Called after verification completes successfully. Use this for side-effects
- * like recording the payment in an external system.
+ * @internal
  */
 export type OnPaymentSuccessFn<method extends Method> = (parameters: {
   /** Challenge associated with the successful payment. */
@@ -304,17 +293,10 @@ export type OnPaymentSuccessFn<method extends Method> = (parameters: {
   requestInput?: DeepReadonly<z.input<method['schema']['request']>> | undefined
 }) => MaybePromise<void>
 
+/** Hooks supported by every composable server method constructor. */
 export type ComposableHooks<method extends Method> = {
   /** Decides whether this method's configured offer is available for an HTTP request. */
   canOffer?: CanOfferFn<method> | undefined
-  /**
-   * Invoked after a successful payment on this method.
-   *
-   * @deprecated Use `mppx.on('payment.success', handler)`, check both `context.method.name`
-   * and `context.method.intent`, and return or await any async work. Will be
-   * removed in a later release.
-   */
-  onPaymentSuccess?: OnPaymentSuccessFn<method> | undefined
 }
 
 /** Credential creation function for a single method. */
@@ -425,18 +407,6 @@ export type StableBindingFn<method extends Method> = (
 ) => Record<string, unknown>
 
 /**
- * Legacy combined validation and settlement function for a single method.
- *
- * @deprecated Implement `validate` and `broadcast` instead. `validate` must
- * be non-mutating; `broadcast` performs the terminal payment operation. This
- * hook remains only for existing methods that cannot yet split those phases,
- * and will be removed in a later release.
- */
-export type VerifyFn<method extends Method> = (
-  parameters: VerifyContext<method>,
-) => Promise<Receipt.Receipt>
-
-/**
  * Non-mutating validation function for a single method.
  *
  * @returns A {@link Validation} record describing the credential that was
@@ -488,15 +458,14 @@ export async function broadcastCredential<const methods extends readonly AnyServ
   const prepared = prepareCredential(methods, input)
   const { method } = prepared
 
-  if (method.broadcast && method.validate)
+  if (method.validate)
     await method.validate({
       credential: prepared.credential,
       operation: 'broadcast',
       request: prepared.request,
     } as never)
 
-  const broadcast = method.broadcast ?? method.verify
-  return broadcast({ credential: prepared.credential, request: prepared.request } as never)
+  return method.broadcast({ credential: prepared.credential, request: prepared.request } as never)
 }
 
 /**
@@ -631,8 +600,7 @@ export declare namespace toClient {
  * Extends a method with server-side validation and settlement logic.
  *
  * `validate` checks a Credential without consuming payment state; `broadcast`
- * completes the payment and returns its Receipt. The combined `verify` hook is
- * deprecated and will be removed in a later release.
+ * completes the payment and returns its Receipt.
  *
  * @example
  * ```ts
@@ -674,27 +642,14 @@ export function toServer<
     defaults,
     extensions,
     html,
-    onPaymentSuccess,
     preflight,
-    rebuildChallengeOnFailure,
     request,
     respond,
     broadcast,
     stableBinding,
     transport,
     validate,
-    verify,
   } = options
-  const effectiveVerify =
-    verify ??
-    (async (parameters: VerifyContext<method>) => {
-      if (validate) await validate({ ...parameters, operation: 'broadcast' })
-      if (!broadcast)
-        throw new Errors.VerificationFailedError({
-          reason: `${method.name}/${method.intent} does not support credential broadcast`,
-        })
-      return broadcast(parameters)
-    })
   return {
     ...method,
     alias,
@@ -703,16 +658,13 @@ export function toServer<
     defaults,
     extensions,
     html,
-    onPaymentSuccess,
     preflight,
-    rebuildChallengeOnFailure,
     request,
     respond,
     broadcast,
     stableBinding,
     transport,
     validate,
-    verify: effectiveVerify,
   } as Server<method, defaults, transportOverride, extensions, toServer.Alias<options>>
 }
 
@@ -738,17 +690,6 @@ export declare namespace toServer {
      * @internal
      */
     preflight?: PreflightFn<method> | undefined
-    /**
-     * Runs the `request` hook again, with a `null` Credential, to build the
-     * retry Challenge after verification fails, so the retry reflects state
-     * that verification changed (such as a retired single-use recipient).
-     * Without it, the retry reuses the original Challenge.
-     *
-     * @default false
-     * @deprecated No built-in method uses it. Will be removed in a later release; the retry
-     * Challenge will always be the original one.
-     */
-    rebuildChallengeOnFailure?: boolean | undefined
     request?: RequestFn<method> | undefined
     /**
      * Internal: mppx's built-in payment methods use this hook. Don't use it in your
@@ -765,21 +706,9 @@ export declare namespace toServer {
      */
     stableBinding?: StableBindingFn<method> | undefined
     transport?: transportOverride | Transport.AnyTransport | undefined
-  } & (
-      | {
-          broadcast: BroadcastFn<method>
-          validate?: ValidateFn<method> | undefined
-          verify?: undefined
-        }
-      | {
-          broadcast?: undefined
-          validate?: undefined
-          /**
-           * @deprecated Use `validate` and `broadcast` for new methods. This
-           * combined hook may mutate payment state and cannot power a safe
-           * validation-only endpoint. It will be removed in a later release.
-           */
-          verify: VerifyFn<method>
-        }
-    )
+    /** Completes the payment and returns its Receipt. */
+    broadcast: BroadcastFn<method>
+    /** Checks a Credential without consuming payment state; runs again right before `broadcast`. */
+    validate?: ValidateFn<method> | undefined
+  }
 }

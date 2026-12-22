@@ -75,7 +75,6 @@ describe('Fetch.from', () => {
     })
     dispatcher.on('challenge.received', (payload) => {
       expectTypeOf(payload.method.intent).toEqualTypeOf<'charge'>()
-      return payload.createCredential({ account: {} as Account })
     })
     dispatcher.on('credential.created', (payload) => {
       expectTypeOf(payload.method.intent).toEqualTypeOf<'charge'>()

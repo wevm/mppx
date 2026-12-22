@@ -39,7 +39,7 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
     methods: [
       tempo.charge({
         account,
-        currency: '0x20c0000000000000000000000000000000000000',
+        currencies: ['0x20c0000000000000000000000000000000000000'],
         feePayerPolicy,
         feePayer: true,
         html: true,
@@ -53,7 +53,7 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
     methods: [
       tempo.charge({
         account,
-        currency: '0x20c0000000000000000000000000000000000000',
+        currencies: ['0x20c0000000000000000000000000000000000000'],
         feePayerPolicy,
         feePayer: true,
         html: { text: { pay: 'Buy Now' } },
@@ -68,14 +68,14 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
         methods: [
           tempo.charge({
             account,
-            currency: '0x20c0000000000000000000000000000000000000',
+            currencies: ['0x20c0000000000000000000000000000000000000'],
             feePayerPolicy,
             feePayer: true,
             html: true,
             recipient: account.address,
             testnet: true,
           }),
-          stripe.charge({
+          stripe.spt({
             html: {
               createTokenUrl,
               publishableKey: stripePublishableKey!,

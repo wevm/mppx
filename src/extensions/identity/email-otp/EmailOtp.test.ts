@@ -29,7 +29,7 @@ const clientMethod = Method.toClient(method, {
   },
 })
 const serverMethod = Method.toServer(method, {
-  async verify() {
+  async broadcast() {
     return Receipt.from({
       method: 'test',
       reference: 'test-payment',
@@ -40,7 +40,6 @@ const serverMethod = Method.toServer(method, {
 })
 const charge = { amount: '1', currency: 'USD', recipient: 'merchant' } as const
 // The test server's URL is built from its socket, so its origin is safe to derive here.
-const audience = (request: Request) => new URL(request.url).origin
 
 /** An in-process issuer implementing the email OTP endpoints and JWKS. */
 async function createIssuer() {
@@ -99,7 +98,11 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close()
 })
 
-async function createServer(identity: ReturnType<typeof EmailOtp.Server.verifier>) {
+/** Starts a paid route whose identity verifier is created once the server's origin is known. */
+async function createServer(
+  createIdentity: (audience: string) => ReturnType<typeof EmailOtp.Server.verifier>,
+) {
+  let identity!: ReturnType<typeof EmailOtp.Server.verifier>
   const mppx = Mppx.create({
     methods: [serverMethod],
     realm: 'localhost',
@@ -112,14 +115,16 @@ async function createServer(identity: ReturnType<typeof EmailOtp.Server.verifier
   })
   const server = await Http.createServer(((request, response) =>
     listener(request, response)) as RequestListener)
+  identity = createIdentity(new URL(server.url).origin)
   servers.push(server)
   return server
 }
 
 test('verifies an email with a one-time code, then pays, in one client call', async () => {
   const fake = await createIssuer()
-  const verifier = EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer })
-  const server = await createServer(verifier)
+  const server = await createServer((audience) =>
+    EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer }),
+  )
 
   const unverified = await fetch(server.url)
   expect(unverified.status).toBe(401)
@@ -156,7 +161,7 @@ test('verifies an email with a one-time code, then pays, in one client call', as
 
 test('accepts an attestation obtained beforehand, as with curl', async () => {
   const fake = await createIssuer()
-  const server = await createServer(
+  const server = await createServer((audience) =>
     EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer }),
   )
   const origin = new URL(server.url).origin
@@ -182,7 +187,7 @@ test('accepts an attestation obtained beforehand, as with curl', async () => {
 
 test('applies the allow policy with 403', async () => {
   const fake = await createIssuer()
-  const server = await createServer(
+  const server = await createServer((audience) =>
     EmailOtp.Server.verifier({
       allow: (email) => email.endsWith('@tempo.xyz'),
       audience,
@@ -215,7 +220,7 @@ test('applies the allow policy with 403', async () => {
 
 test('rejects an attestation bound to another origin', async () => {
   const fake = await createIssuer()
-  const server = await createServer(
+  const server = await createServer((audience) =>
     EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer }),
   )
   const { id } = await EmailOtp.Client.sendCode({
@@ -242,7 +247,7 @@ test('rejects an attestation bound to another origin', async () => {
 
 test('asks for the code again after a wrong one', async () => {
   const fake = await createIssuer()
-  const server = await createServer(
+  const server = await createServer((audience) =>
     EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer }),
   )
   const attempts: number[] = []
@@ -268,7 +273,7 @@ test('asks for the code again after a wrong one', async () => {
 
 test('does not send the email address to an issuer outside `issuers`', async () => {
   const fake = await createIssuer()
-  const server = await createServer(
+  const server = await createServer((audience) =>
     EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer }),
   )
   const client = ClientMppx.create({
@@ -290,7 +295,7 @@ test('does not send the email address to an issuer outside `issuers`', async () 
 
 test('does not store an attestation for another requirement from an issuer', async () => {
   const fake = await createIssuer()
-  const server = await createServer(
+  const server = await createServer((audience) =>
     EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer }),
   )
   const planted = await Attestation.sign(
@@ -369,16 +374,16 @@ test('requires issuers to acquire attestations', () => {
 
 test("accepts the server's own identity system through Identity.from, or email", async () => {
   const fake = await createIssuer()
-  const email = EmailOtp.Server.verifier({ audience, fetch: fake.fetch, issuer })
+  let email!: ReturnType<typeof EmailOtp.Server.verifier>
+  let either!: ReturnType<typeof Identity.anyOf>
   const apiKey = Identity.from({
     verify(request) {
       const key = request.headers.get('X-Api-Key')
       if (!key) return undefined
-      if (key !== 'key-1') throw new Identity.Rejection('Unknown API key.', { code: 403 })
+      if (key !== 'key-1') throw new Identity.Rejection('Unknown API key.', { status: 'forbidden' })
       return { customer: 'acme' }
     },
   })
-  const either = Identity.anyOf(email, apiKey)
   const mppx = Mppx.create({
     methods: [serverMethod],
     realm: 'localhost',
@@ -393,6 +398,12 @@ test("accepts the server's own identity system through Identity.from, or email",
   })
   const server = await Http.createServer(((request, response) =>
     listener(request, response)) as RequestListener)
+  email = EmailOtp.Server.verifier({
+    audience: new URL(server.url).origin,
+    fetch: fake.fetch,
+    issuer,
+  })
+  either = Identity.anyOf(email, apiKey)
   servers.push(server)
 
   const none = await fetch(server.url)

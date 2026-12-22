@@ -88,7 +88,7 @@ test.each([
       methods: [
         tempo.charge({
           account: merchant,
-          currency: defaults.tokens.usdc,
+          currencies: [defaults.tokens.usdc],
           getClient: () => client,
           machineTokenEnabled: true,
           store,

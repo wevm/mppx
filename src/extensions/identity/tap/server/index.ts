@@ -46,7 +46,6 @@ export function verifier(config: verifier.Config): Identity.Verifier<Types.Verif
     [Constants.tags.payment]: config.requiredComponents?.payment ?? [],
   }
   return {
-    stage: 'request',
     async verify(request) {
       const result = await HttpMessageSignature.verify(request, {
         clockSkew,

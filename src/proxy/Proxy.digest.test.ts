@@ -16,7 +16,7 @@ describe('digest routes', () => {
       },
     }),
     {
-      async verify() {
+      async broadcast() {
         return {
           method: 'mock',
           reference: 'ref',

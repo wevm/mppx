@@ -103,7 +103,7 @@ const scopeMethod = Method.toServer(
     },
   }),
   {
-    async verify() {
+    async broadcast() {
       return {
         method: 'mock',
         reference: 'tx-mock',
@@ -128,7 +128,7 @@ function createChargeHarness(feePayer: boolean) {
       tempo_server.charge({
         chainId: client.chain.id,
         getClient: () => client,
-        currency: asset,
+        currencies: [asset],
         account: accounts[0],
         ...(feePayer ? { feePayer: true } : {}),
       }),
@@ -231,7 +231,7 @@ describe('charge', () => {
       methods: [
         tempo_server.charge({
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           chainId: client.chain.id,
           getClient: () => client,
           recipient: accounts[0].address,

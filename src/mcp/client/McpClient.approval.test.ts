@@ -80,10 +80,10 @@ test.each([false, true])(
     )
     try {
       const wrapped = McpClient.wrap(client, { methods: [method] })
-      const approval = vi.fn(() => approved)
+      const approval = vi.fn(async () => (approved ? undefined : false))
       const result = wrapped.callTool({ name: 'paid' }, undefined, {
         context: { payer: 'selected' },
-        onPaymentRequired: approval,
+        onChallenge: approval,
       })
       if (approved) {
         await result

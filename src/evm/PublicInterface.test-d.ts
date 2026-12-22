@@ -78,12 +78,12 @@ describe('evm public interface', () => {
         serverEvm({
           authorization: { name: 'USD Coin', version: '2' },
           chainId: clientChains.base,
-          currency: usdc,
+          currencies: [usdc],
           recipient,
           x402: { facilitator },
         }),
         serverEvm({
-          currency: serverAssets.base.USDC,
+          currencies: [serverAssets.base.USDC],
           recipient,
           x402: { facilitator },
         }),

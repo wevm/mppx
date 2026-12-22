@@ -29,12 +29,6 @@ const MPPX_MCP_CLIENT_WRAPPER = Symbol.for('mppx.mcp.client.wrapper')
 const maxPaymentAttempts = 3
 
 /**
- * @deprecated Use `onChallenge`: return `false` to decline, or `undefined` to pay. Will be removed
- * in a later release.
- */
-export type OnPaymentRequired = (challenge: Challenge.Challenge) => boolean | Promise<boolean>
-
-/**
  * Called before paying a Challenge. Return a Credential to send it, `undefined` to pay with the
  * method's default Credential, or `false` to decline: nothing is paid and the call throws.
  * Matches `onChallenge` on `Mppx.create`.
@@ -120,25 +114,15 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
       resultSchema?: CallToolResultSchema,
       options?: wrap.CallToolOptions<methods>,
     ) => {
-      const { context, onChallenge, onPaymentRequired, ...requestOptions } =
+      const { context, onChallenge, ...requestOptions } =
         options ?? ({} as wrap.CallToolOptions<methods>)
-      // The first hook set wins, per-call before configured; `null` turns the hook off.
-      const hooks = [
-        { hook: onChallenge, legacy: false },
-        { hook: onPaymentRequired, legacy: true },
-        { hook: config.onChallenge, legacy: false },
-        { hook: config.onPaymentRequired, legacy: true },
-      ] as const
-      const selected = hooks.find(({ hook }) => hook !== undefined)
+      // The per-call hook wins over the configured one; `null` turns the hook off.
+      const hook = onChallenge !== undefined ? onChallenge : config.onChallenge
       return callTool(
         { ...params, _meta: { ...params._meta, [adapterPaymentMetaKey]: true } },
         {
           context,
-          onChallenge: !selected?.hook
-            ? undefined
-            : selected.legacy
-              ? fromApproval(selected.hook as OnPaymentRequired)
-              : (selected.hook as OnChallenge<any>),
+          onChallenge: (hook ?? undefined) as OnChallenge<any> | undefined,
           requestOptions: Object.keys(requestOptions).length
             ? (requestOptions as CallToolRequestOptions)
             : undefined,
@@ -159,13 +143,6 @@ export declare namespace wrap {
      * the method's default Credential, or `false` to decline: nothing is paid and the call throws.
      */
     onChallenge?: OnChallenge<methods> | undefined
-    /**
-     * Approval hook called before creating a payment credential.
-     *
-     * @deprecated Use `onChallenge`: return `false` to decline, or `undefined` to pay. Will be
-     * removed in a later release.
-     */
-    onPaymentRequired?: OnPaymentRequired
     /** Filters and sorts supported Challenges before Credential creation. */
     orderChallenges?: AcceptPayment.OrderChallenges<FlattenMethods<methods>> | undefined
     /** Client-declared supported payment methods, keyed by typed `method/intent` strings. */
@@ -206,12 +183,6 @@ export declare namespace wrap {
     context?: AnyContextForMethods<methods>
     /** Per-call `onChallenge`; overrides the configured hook. Pass `null` to bypass it. */
     onChallenge?: OnChallenge<methods> | null
-    /**
-     * Per-call approval hook; overrides the configured hook. Pass `null` to bypass it.
-     *
-     * @deprecated Use `onChallenge`. Will be removed in a later release.
-     */
-    onPaymentRequired?: OnPaymentRequired | null
   }
 }
 
@@ -259,11 +230,6 @@ async function createCredential(
     },
     { attempts: maxPaymentAttempts, onPending, signal },
   )
-}
-
-/** Runs a deprecated approval hook as `onChallenge`. @internal */
-function fromApproval(approve: OnPaymentRequired): OnChallenge<any> {
-  return async (challenge) => ((await approve(challenge)) ? undefined : false)
 }
 
 /**

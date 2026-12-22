@@ -33,8 +33,8 @@ test('accepts readonly addresses, requires missing handler parameters, rejects c
   expectTypeOf(mppx.charge({ amount: '1' })).toBeFunction()
   // @ts-expect-error Amount has not been configured.
   mppx.charge({})
-  // @ts-expect-error Single and multiple currency options are mutually exclusive.
-  tempo.common({ currency: defaults.usdc, currencies: [defaults.ousd] })
+  // @ts-expect-error `currency` was removed: use `currencies`.
+  tempo.common({ currency: defaults.usdc })
   // @ts-expect-error Definitions require decimals.
   tempo.common({ currencies: [{ addresses: { 4217: defaults.ousd }, currency: 'USD' }] })
   // @ts-expect-error No separate preference setting.
@@ -65,6 +65,6 @@ test('individual factories preserve handler defaults and intent-specific helpers
   >()
   expectTypeOf(mppx.tempo.subscription.renew).toBeFunction()
   expectTypeOf(tempo.session.charge).toBeFunction()
-  // @ts-expect-error Single and multiple currency options are mutually exclusive.
-  tempo.charge({ currency: defaults.usdc, currencies: [defaults.ousd] })
+  // @ts-expect-error `currency` was removed: use `currencies`.
+  tempo.charge({ currency: defaults.usdc })
 })

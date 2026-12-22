@@ -18,7 +18,7 @@ function fixture() {
       },
     }),
     {
-      async verify({ credential }) {
+      async broadcast({ credential }) {
         payments.push(credential.challenge.request.currency)
         if (credential.payload.token !== 'valid')
           throw new Errors.VerificationFailedError({ reason: 'Payment was declined' })
@@ -136,7 +136,7 @@ describe('MCP composition', () => {
       }),
       {
         stableBinding: ({ amount, currency, tag }) => ({ amount, currency, tag }),
-        async verify({ credential }) {
+        async broadcast({ credential }) {
           payments.push(credential.challenge.request.tag)
           return {
             method: 'test',
@@ -189,7 +189,7 @@ describe('MCP composition', () => {
           // Issues Challenges with a tag its configured offer leaves unset.
           ...(hook && { request: ({ request }) => ({ ...request, tag: 'pro' }) }),
           stableBinding: ({ amount, currency, tag }) => ({ amount, currency, tag }),
-          async verify() {
+          async broadcast() {
             payments.push(name)
             return {
               method: name,

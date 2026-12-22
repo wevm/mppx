@@ -1,6 +1,28 @@
-# Session settlement callbacks are deprecated
+# Removed deprecated APIs
 
-`tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure` are deprecated. Listen with `mppx.on('settlement.success')` and `mppx.on('settlement.failed')` on the server `Mppx` instead. The payloads are the same, plus `method`. The callbacks still work and will be removed in a later release.
+These deprecated APIs were removed. The sections below cover the larger migrations.
+
+| Removed                                                                                                                                | Use                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `currency` on `tempo()`, `tempo.charge()`, `tempo.session()`, `tempo.subscription()` and `evm()`                                       | `currencies: [currency]`, with `chainId` when the client targets a network other than Tempo mainnet or Moderato |
+| server `stripe.charge()`                                                                                                               | `stripe.spt()` or `stripe.create({ ... }).spt.charge()`                                                         |
+| server `mppx.verifyCredential()`                                                                                                       | `mppx.broadcastCredential()`                                                                                    |
+| `zoneCredentialGraceMs` on `tempo.charge()`                                                                                            | `credentialGraceMs`                                                                                             |
+| `feePayerPolicy.maxInFlightReservations`, `feePayerPolicy.maxInFlightTotalFee`                                                         | `sponsorBudget.maxInFlightReservations`, `sponsorBudget.maxInFlightTotalFee`                                    |
+| `settleScheduled` on `tempo.Ws.serve()`                                                                                                | `onChargeCommitted`                                                                                             |
+| `verifyCredentialPayload`, `VerifyCredentialPayloadParameters`, `VerifyCredentialActionParameters`                                     | `broadcastCredentialPayload`, `BroadcastCredentialPayloadParameters`, `BroadcastCredentialActionParameters`     |
+| `Tempo.SessionLegacy`                                                                                                                  | The TIP-1034 `Tempo.Session`                                                                                    |
+| `x402.Assets.ViemToken`                                                                                                                | `Token` from `viem/tokens`                                                                                      |
+| `Algorithms`, `Headers`, `SignatureAlgorithm`, `Signer`, `SigningKey`, `KeyResolver`, `SigningContext` from `mppx/extensions/identity` | The same names from `mppx/extensions/identity/http-signature`                                                   |
+| `EmailOtp.Constants.header`, `EmailOtp.Constants.requiredHeader`                                                                       | `Attestation.Constants.header`, `Attestation.Constants.requiredHeader`                                          |
+| A function `audience` on attestation, email OTP and World ID verifiers                                                                 | The server's origin as a string                                                                                 |
+| `Identity.Rejection`'s `code` option and property                                                                                      | `status: 'forbidden'` or `'unavailable'`                                                                        |
+| `code` on a `missing` or `invalid` identity outcome                                                                                    | `status: 'forbidden'` or `'unavailable'`                                                                        |
+| `stage` and `challenge` on identity verifiers, the `Identity.Stage` type                                                               | Omit them; use `identity: { payment }` for checks on the paid retry                                             |
+
+# Session settlement callbacks were removed
+
+`tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure` were removed. Listen with `mppx.on('settlement.success')` and `mppx.on('settlement.failed')` on the server `Mppx` instead. The payloads are the same, plus `method`.
 
 ```ts
 // Before
@@ -14,9 +36,9 @@ mppx.on('settlement.success', record)
 mppx.on('settlement.failed', alert)
 ```
 
-# MCP client: `onPaymentRequired` is deprecated
+# MCP client: `onPaymentRequired` was removed
 
-`McpClient.wrap` now takes `onChallenge`, with the same signature as on `Mppx.create`. `onPaymentRequired` still works and will be removed in a later release.
+`McpClient.wrap` takes `onChallenge`, with the same signature as on `Mppx.create`. `onPaymentRequired` and the `OnPaymentRequired` type were removed.
 
 ```ts
 // Before
@@ -34,9 +56,9 @@ McpClient.wrap(client, {
 
 The per-call option works the same way: pass `onChallenge` (or `null` to skip the configured hook) in `callTool`'s options.
 
-# `verify` is deprecated
+# `verify` was removed
 
-`Method.toServer`'s combined `verify` hook is deprecated and will be removed in a later release. Split it into `validate`, a check that doesn't move funds or change payment state, and `broadcast`, which completes the payment and returns its Receipt. `mppx` runs `validate` again right before `broadcast`, and `mppx.validateCredential()` can run it alone as a safe pre-check.
+`Method.toServer`'s combined `verify` hook and the `Method.VerifyFn` type were removed. Split it into `validate`, a check that doesn't move funds or change payment state, and `broadcast`, which completes the payment and returns its Receipt. `mppx` runs `validate` again right before `broadcast`, and `mppx.validateCredential()` can run it alone as a safe pre-check.
 
 ```ts
 // Before
@@ -74,9 +96,9 @@ If `validate` has nothing to check, omit it and implement only `broadcast`.
 
 # Lifecycle hooks: one pay decision, one way to listen
 
-These APIs are deprecated and will be removed in a later release. They still work.
+These APIs were removed.
 
-**Client: decide how to pay in `onChallenge` only.** Returning a Credential from a `challenge.received` event handler is deprecated; events become observe-only.
+**Client: decide how to pay in `onChallenge` only.** A Credential returned from a `challenge.received` event handler is ignored: events only observe.
 
 ```ts
 // Before
@@ -95,9 +117,9 @@ Mppx.create({
 })
 ```
 
-**Client and server: use `on(name)` to listen.** The `onX` shortcuts are deprecated.
+**Client and server: use `on(name)` to listen.** The `onX` shortcuts were removed.
 
-| Deprecated                           | Use                                |
+| Removed                              | Use                                |
 | ------------------------------------ | ---------------------------------- |
 | client `mppx.onChallengeReceived(h)` | `mppx.on('challenge.received', h)` |
 | client `mppx.onCredentialCreated(h)` | `mppx.on('credential.created', h)` |
@@ -107,7 +129,7 @@ Mppx.create({
 | server `mppx.onPaymentFailed(h)`     | `mppx.on('payment.failed', h)`     |
 | server `mppx.onPaymentSuccess(h)`    | `mppx.on('payment.success', h)`    |
 
-**Server: per-method `onPaymentSuccess` is deprecated.** Listen on the instance and filter by method.
+**Server: per-method `onPaymentSuccess` was removed.** Listen on the instance and filter by method.
 
 ```ts
 // Before
@@ -122,7 +144,7 @@ mppx.on('payment.success', async (context) => {
 })
 ```
 
-**Server: `rebuildChallengeOnFailure` is deprecated** with no replacement. No built-in method uses it; the retry Challenge will always be the original one.
+**Server: `rebuildChallengeOnFailure` was removed** with no replacement. The retry Challenge is always the original one.
 
 # Manual charges for billable streams
 

@@ -18,7 +18,7 @@ describe('x402 exact e2e', () => {
       methods: [
         tempo.charge({
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           chainId: client.chain.id,
           getClient: () => client,
           recipient: accounts[0].address,
@@ -388,7 +388,7 @@ describe('x402 exact e2e', () => {
       methods: [
         tempo.charge({
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           chainId: client.chain.id,
           getClient: () => client,
           recipient: accounts[0].address,

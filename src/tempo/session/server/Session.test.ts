@@ -30,9 +30,11 @@ import { Account as TempoAccount, Transaction } from 'viem/tempo'
 import { describe, expect, test, vi } from 'vp/test'
 import { WebSocket, WebSocketServer } from 'ws'
 import * as Http from '~test/Http.js'
+import { validateAndBroadcast } from '~test/Method.js'
 
 import { BadRequestError, VerificationFailedError } from '../../../Errors.js'
 import { payment as expressPayment } from '../../../middlewares/express.js'
+import * as MethodEvents from '../../../server/internal/methodEvents.js'
 import * as NodeRequest from '../../../server/Request.js'
 import * as Store from '../../../Store.js'
 import { charge as clientCharge } from '../../client/Charge.js'
@@ -50,6 +52,7 @@ import * as Types from '../precompile/Protocol.js'
 import * as Voucher from '../precompile/Voucher.js'
 import * as ChannelStore from './ChannelStore.js'
 import { charge, session, type ResolveSessionChannelId } from './Session.js'
+import type { OnSessionSettlement, OnSessionSettlementFailure } from './Settlement.js'
 import * as SponsorshipLimit from './SponsorshipLimit.js'
 import * as TempoWs from './Ws.js'
 
@@ -267,7 +270,7 @@ function makeRequest(
   }
 }
 
-type VerifyRequest = Parameters<NonNullable<ReturnType<typeof session>['verify']>>[0]['request']
+type VerifyRequest = Parameters<NonNullable<ReturnType<typeof session>['broadcast']>>[0]['request']
 
 function verifyRequest(
   channelId?: Hex,
@@ -612,7 +615,7 @@ describe('precompile server session unit guardrails', () => {
             state: { settled: 0n, deposit: 1_000n, closeRequestedAt: 0 },
           }),
       })
-      const verification = method.verify({
+      const verification = validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(payload.channelId),
           payload,
@@ -1303,7 +1306,7 @@ describe('precompile server session unit guardrails', () => {
     const payload = await createOpenPayload({ escrow: wrongTarget })
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: { challenge: makeChallenge(payload.channelId), payload },
         request: verifyRequest(payload.channelId),
       }),
@@ -1322,7 +1325,7 @@ describe('precompile server session unit guardrails', () => {
     const smuggled = { ...payload, transaction: tampered.transaction }
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(payload.channelId),
           payload: smuggled,
@@ -1341,7 +1344,7 @@ describe('precompile server session unit guardrails', () => {
     }
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(payload.channelId),
           payload: { ...payload, descriptor: badDescriptor },
@@ -1360,7 +1363,7 @@ describe('precompile server session unit guardrails', () => {
     }
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(payload.channelId),
           payload: badSignaturePayload,
@@ -1376,7 +1379,7 @@ describe('precompile server session unit guardrails', () => {
     const { descriptor: _descriptor, ...payloadWithoutDescriptor } = payload
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(payload.channelId),
           payload: payloadWithoutDescriptor,
@@ -1391,7 +1394,7 @@ describe('precompile server session unit guardrails', () => {
     const payload = await createOpenPayload()
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(payload.channelId),
           payload: { ...payload, cumulativeAmount: (1n << 96n).toString() },
@@ -1568,7 +1571,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -1607,7 +1610,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -1647,7 +1650,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -1682,7 +1685,7 @@ describe('precompile server session unit guardrails', () => {
       payee: payer.address,
     })
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -1693,7 +1696,7 @@ describe('precompile server session unit guardrails', () => {
       payee: payer.address,
     })
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -1720,7 +1723,7 @@ describe('precompile server session unit guardrails', () => {
         }),
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: openPayload,
@@ -1774,7 +1777,7 @@ describe('precompile server session unit guardrails', () => {
         }),
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: reopenPayload,
@@ -1816,7 +1819,7 @@ describe('precompile server session unit guardrails', () => {
         }),
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: openPayload,
@@ -1857,7 +1860,7 @@ describe('precompile server session unit guardrails', () => {
         }),
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(mixedCaseChannelId),
         payload: { ...openPayload, channelId: mixedCaseChannelId },
@@ -1896,7 +1899,7 @@ describe('precompile server session unit guardrails', () => {
         }),
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: openPayload,
@@ -1934,7 +1937,7 @@ describe('precompile server session unit guardrails', () => {
         }),
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: topUpPayload,
@@ -1988,7 +1991,7 @@ describe('precompile server session unit guardrails', () => {
     const topUpPayload = await createTopUpPayload(openPayload.descriptor, 500n)
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId),
           payload: topUpPayload,
@@ -2006,7 +2009,7 @@ describe('precompile server session unit guardrails', () => {
     const topUpPayload = await createTopUpPayload(badDescriptor, 500n)
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId),
           payload: { ...topUpPayload, channelId: openPayload.channelId },
@@ -2029,7 +2032,7 @@ describe('precompile server session unit guardrails', () => {
         Types.uint96(250n),
         chainId,
       )
-      const verification = method.verify({
+      const verification = validateAndBroadcast(method, {
         credential: {
           ...voucherCredential(voucher, openPayload.channelId),
           source: `did:pkh:eip155:${chainId}:${source}`,
@@ -2062,7 +2065,7 @@ describe('precompile server session unit guardrails', () => {
       chainId,
     )
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: voucherCredential(voucher, openPayload.channelId),
       request: verifyRequest(openPayload.channelId),
     })) as SessionReceipt
@@ -2098,7 +2101,7 @@ describe('precompile server session unit guardrails', () => {
       units: 2,
     })
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: voucherCredential(voucher, openPayload.channelId),
       request: verifyRequest(openPayload.channelId),
     })) as SessionReceipt
@@ -2128,7 +2131,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(voucher, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -2153,7 +2156,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(voucher, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -2190,7 +2193,7 @@ describe('precompile server session unit guardrails', () => {
     })
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(voucher, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -2210,7 +2213,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(
           {
             action: 'voucher',
@@ -2287,7 +2290,7 @@ describe('precompile server session unit guardrails', () => {
         tip20ChannelEscrow,
         chainId,
       )
-      return method.verify({
+      return validateAndBroadcast(method, {
         credential: voucherCredential(
           {
             action: 'voucher',
@@ -2359,7 +2362,7 @@ describe('precompile server session unit guardrails', () => {
             state: { settled: 0n, deposit: 1_000n, closeRequestedAt: 0 },
           }),
       })
-      await method.verify({
+      await validateAndBroadcast(method, {
         credential: { challenge: makeChallenge(openPayload.channelId), payload: openPayload },
         request: verifyRequest(openPayload.channelId),
       })
@@ -2458,7 +2461,7 @@ describe('precompile server session unit guardrails', () => {
           })
         },
       })
-      const result = await method.verify({
+      const result = await validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId),
           payload: openPayload,
@@ -2621,7 +2624,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(voucher, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -2686,7 +2689,9 @@ describe('precompile server session unit guardrails', () => {
               scheduledSettlementLease: { owner: 'other-worker', expiresAt: Date.now() + 60_000 },
             },
         )
-        await expect(method.verify(parameters)).rejects.toThrow(/pending close request/)
+        await expect(validateAndBroadcast(method, parameters)).rejects.toThrow(
+          /pending close request/,
+        )
         expect(calls.some(({ method }) => method.startsWith('eth_send'))).toBe(false)
         await store.updateChannel(
           openPayload.channelId,
@@ -2698,13 +2703,17 @@ describe('precompile server session unit guardrails', () => {
           .spyOn(Chain, 'settleOnChain')
           .mockRejectedValueOnce(new Error('submission unavailable'))
         try {
-          await expect(method.verify(parameters)).rejects.toThrow(/submission unavailable/)
+          await expect(validateAndBroadcast(method, parameters)).rejects.toThrow(
+            /submission unavailable/,
+          )
         } finally {
           failedSubmission.mockRestore()
         }
         expect((await store.getChannel(openPayload.channelId))?.closeRequestedAt).toBe(1n)
       }
-      await expect(method.verify(parameters)).rejects.toThrow(/pending close request/)
+      await expect(validateAndBroadcast(method, parameters)).rejects.toThrow(
+        /pending close request/,
+      )
       expect(await store.getChannel(openPayload.channelId)).toMatchObject({
         closeRequestedAt: 1n,
         onChainCloseRequestedAt: 1n,
@@ -2713,7 +2722,9 @@ describe('precompile server session unit guardrails', () => {
       })
       const sent = calls.filter(({ method }) => method.startsWith('eth_send')).length
       if (mode === 'reconcile') expect(sent).toBe(0)
-      await expect(method.verify(parameters)).rejects.toThrow(/pending close request/)
+      await expect(validateAndBroadcast(method, parameters)).rejects.toThrow(
+        /pending close request/,
+      )
       expect(calls.filter(({ method }) => method.startsWith('eth_send'))).toHaveLength(sent)
     },
   )
@@ -2743,7 +2754,7 @@ describe('precompile server session unit guardrails', () => {
     })
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(voucher, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -2762,7 +2773,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId),
           payload: voucher,
@@ -2859,7 +2870,7 @@ describe('precompile server session unit guardrails', () => {
         methods: [
           tempo_server.session({
             chainId,
-            currency: token,
+            currencies: [token],
             decimals: 0,
             recipient: payee,
             store: rawStore,
@@ -2926,7 +2937,7 @@ describe('precompile server session unit guardrails', () => {
           tempo_server.session({
             amount: '1',
             chainId,
-            currency: token,
+            currencies: [token],
             decimals: 0,
             recipient: payee,
             store: rawStore,
@@ -2965,7 +2976,7 @@ describe('precompile server session unit guardrails', () => {
             tempo_server.session({
               amount: '1',
               chainId,
-              currency: token,
+              currencies: [token],
               decimals: 0,
               recipient: payee,
               store: rawStore,
@@ -3343,7 +3354,7 @@ describe('precompile server session unit guardrails', () => {
             amount: '1',
             bootstrap: true,
             chainId,
-            currency: token,
+            currencies: [token],
             decimals: 0,
             getClient: () => createStateClient(payer),
             recipient: parameters.recipient ?? payee,
@@ -3570,8 +3581,8 @@ describe('precompile server session unit guardrails', () => {
         chunkDelayMs?: number
         explicitCharge?: bigint
         maxDeposit?: bigint
-        onSessionSettlement?: session.Parameters['onSessionSettlement']
-        onSessionSettlementFailure?: session.Parameters['onSessionSettlementFailure']
+        onSessionSettlement?: OnSessionSettlement
+        onSessionSettlementFailure?: OnSessionSettlementFailure
         settlementError?: Error | undefined
         settlementSchedule?: session.Parameters['settlementSchedule']
         unitType?: 'request' | 'token'
@@ -3591,11 +3602,9 @@ describe('precompile server session unit guardrails', () => {
           tempo_server.session({
             amount,
             chainId,
-            currency: token,
+            currencies: [token],
             decimals: 0,
             recipient: payer.address,
-            onSessionSettlement: options.onSessionSettlement,
-            onSessionSettlementFailure: options.onSessionSettlementFailure,
             settlementSchedule: options.settlementSchedule,
             sse: true,
             store: rawStore,
@@ -3640,6 +3649,9 @@ describe('precompile server session unit guardrails', () => {
         realm: 'api.example.com',
         secretKey: 'test-secret-key-test-secret-key-32',
       })
+      if (options.onSessionSettlement) mppx.on('settlement.success', options.onSessionSettlement)
+      if (options.onSessionSettlementFailure)
+        mppx.on('settlement.failed', options.onSessionSettlementFailure)
       const route = mppx.session({
         amount,
         decimals: 0,
@@ -4055,7 +4067,7 @@ describe('precompile server session unit guardrails', () => {
       options: {
         challengeTtlMs?: number
         maxDeposit?: bigint
-        onSessionSettlement?: session.Parameters['onSessionSettlement']
+        onSessionSettlement?: OnSessionSettlement
         settlementSchedule?: session.Parameters['settlementSchedule']
       } = {},
     ) {
@@ -4071,9 +4083,8 @@ describe('precompile server session unit guardrails', () => {
           tempo_server.session({
             amount: '1',
             chainId,
-            currency: token,
+            currencies: [token],
             decimals: 0,
-            onSessionSettlement: options.onSessionSettlement,
             recipient: payer.address,
             settlementSchedule: options.settlementSchedule,
             store: rawStore,
@@ -4110,6 +4121,7 @@ describe('precompile server session unit guardrails', () => {
         realm: 'api.example.com',
         secretKey: 'test-secret-key-test-secret-key-32',
       })
+      if (options.onSessionSettlement) payment.on('settlement.success', options.onSessionSettlement)
 
       const routeOptions = () => ({
         amount: '1',
@@ -4770,7 +4782,7 @@ describe('precompile server session unit guardrails', () => {
       getClient: () => createStateClient(payer),
     })
 
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: voucherCredential(lowerVoucher, openPayload.channelId),
       request: verifyRequest(openPayload.channelId),
     })
@@ -4781,7 +4793,7 @@ describe('precompile server session unit guardrails', () => {
   })
 
   async function createCloseRollbackHarness(
-    options: { onSessionSettlementFailure?: session.Parameters['onSessionSettlementFailure'] } = {},
+    options: { onSessionSettlementFailure?: OnSessionSettlementFailure } = {},
   ) {
     const rawStore = Store.memory()
     const store = channelStore(rawStore)
@@ -4793,12 +4805,13 @@ describe('precompile server session unit guardrails', () => {
       chainId,
       currency: token,
       decimals: 0,
-      onSessionSettlementFailure: options.onSessionSettlementFailure,
       recipient: payee,
       store: rawStore,
       unitType: 'request',
       getClient: () => createStateClient(payer),
     })
+    if (options.onSessionSettlementFailure)
+      onSettlementFailure(method, options.onSessionSettlementFailure)
     const payload = await ClientOps.createClosePayload(
       createSigningClient(),
       payer,
@@ -4810,7 +4823,7 @@ describe('precompile server session unit guardrails', () => {
       openPayload,
       store,
       verify: () =>
-        method.verify({
+        validateAndBroadcast(method, {
           credential: voucherCredential(payload, openPayload.channelId),
           request: verifyRequest(openPayload.channelId),
         }),
@@ -4891,7 +4904,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -5085,7 +5098,7 @@ describe('precompile server session unit guardrails', () => {
       return result
     }) as typeof store.updateChannel
 
-    const receipt = (await method.verify({
+    const receipt = (await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: {
@@ -5137,7 +5150,7 @@ describe('precompile server session unit guardrails', () => {
     })
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId),
           payload: {
@@ -5191,7 +5204,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -5225,7 +5238,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -5260,7 +5273,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequestWithFeePayer(openPayload.channelId, payer),
       }),
@@ -5295,7 +5308,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId, { operator: wrongPayer.address }),
           payload,
@@ -5330,7 +5343,7 @@ describe('precompile server session unit guardrails', () => {
     )
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: verifyRequest(openPayload.channelId),
       }),
@@ -5365,7 +5378,7 @@ describe('session settlement extensions', () => {
           account: payer,
           amount: '1',
           chainId,
-          currency: token,
+          currencies: [token],
           decimals: 0,
           getClient() {
             clientResolutions++
@@ -5860,14 +5873,14 @@ describe('onSessionSettlement', () => {
       store: rawStore,
       unitType: 'request',
       getClient: () => closeClient,
-      onSessionSettlement: (ctx) => {
-        events.push({
-          trigger: ctx.trigger,
-          txHash: ctx.txHash,
-          amount: ctx.amount,
-          delta: ctx.delta,
-        })
-      },
+    })
+    onSettlement(method, (ctx) => {
+      events.push({
+        trigger: ctx.trigger,
+        txHash: ctx.txHash,
+        amount: ctx.amount,
+        delta: ctx.delta,
+      })
     })
 
     await persistPrecompileChannel(channelStore(rawStore), openPayload, {
@@ -5896,7 +5909,7 @@ describe('onSessionSettlement', () => {
       chainId,
     )
 
-    await method.verify({
+    await validateAndBroadcast(method, {
       credential: {
         challenge: makeChallenge(openPayload.channelId),
         payload: {
@@ -6005,9 +6018,9 @@ describe('onSessionSettlement', () => {
         store: rawStore,
         unitType: 'request',
         getClient: () => closeClient,
-        onSessionSettlement: (ctx) => {
-          events.push({ trigger: ctx.trigger, amount: ctx.amount, delta: ctx.delta })
-        },
+      })
+      onSettlement(method, (ctx) => {
+        events.push({ trigger: ctx.trigger, amount: ctx.amount, delta: ctx.delta })
       })
 
       await persistPrecompileChannel(channelStore(rawStore), openPayload, {
@@ -6037,7 +6050,7 @@ describe('onSessionSettlement', () => {
         chainId,
       )
 
-      await method.verify({
+      await validateAndBroadcast(method, {
         credential: {
           challenge: makeChallenge(openPayload.channelId),
           payload: {
@@ -6114,15 +6127,12 @@ describe('onSessionSettlement', () => {
           account: payer,
           amount: '1',
           chainId,
-          currency: token,
+          currencies: [token],
           decimals: 0,
           getClient: () =>
             createSettleClient(openPayload.channelId, 500n, {
               broadcastError: new Error('broadcast failed'),
             }),
-          onSessionSettlementFailure: ({ chainId, channelId, error, trigger }) => {
-            failures.push({ chainId, channelId, message: (error as Error).message, trigger })
-          },
           recipient: payee,
           settlementSchedule: { units: 5 },
           store: rawStore,
@@ -6131,6 +6141,9 @@ describe('onSessionSettlement', () => {
       ],
       realm: 'api.example.com',
       secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    payment.on('settlement.failed', ({ chainId, channelId, error, trigger }) => {
+      failures.push({ chainId, channelId, message: (error as Error).message, trigger })
     })
     const channel = await store.getChannel(openPayload.channelId)
 
@@ -6165,13 +6178,10 @@ describe('onSessionSettlement', () => {
           account: payer,
           amount: '1',
           chainId,
-          currency: token,
+          currencies: [token],
           decimals: 0,
           getClient() {
             throw new Error('rpc url missing')
-          },
-          onSessionSettlementFailure: ({ error, trigger }) => {
-            failures.push({ message: (error as Error).message, trigger })
           },
           recipient: payee,
           settlementSchedule: { units: 5 },
@@ -6181,6 +6191,9 @@ describe('onSessionSettlement', () => {
       ],
       realm: 'api.example.com',
       secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    payment.on('settlement.failed', ({ error, trigger }) => {
+      failures.push({ message: (error as Error).message, trigger })
     })
     const channel = await store.getChannel(openPayload.channelId)
 
@@ -6449,7 +6462,7 @@ test.each(
           vi.setSystemTime(Date.now() + clockDelta)
           if (failure === 'withdrawn') {
             await expect(
-              method.verify({
+              validateAndBroadcast(method, {
                 credential: voucherCredential(rejectedVoucher, open.channelId),
                 request: verifyRequest(open.channelId),
               }),
@@ -6527,7 +6540,7 @@ describe('sponsorship limit', () => {
       chainId,
     )
     const close = () =>
-      method.verify({
+      validateAndBroadcast(method, {
         credential: voucherCredential(payload, openPayload.channelId),
         request: feePayer
           ? verifyRequestWithFeePayer(openPayload.channelId, payer)
@@ -6626,18 +6639,30 @@ describe('sponsorship limit', () => {
           state: { settled: 0n, deposit: 1_000n, closeRequestedAt: 0 },
         }),
     })
-    await method
-      .verify({
-        credential: {
-          challenge: makeChallenge(payload.channelId),
-          payload,
-          source: sourceFor(),
-        },
-        request: verifyRequestWithFeePayer(payload.channelId, payer),
-      })
-      .catch(() => {})
+    await validateAndBroadcast(method, {
+      credential: {
+        challenge: makeChallenge(payload.channelId),
+        payload,
+        source: sourceFor(),
+      },
+      request: verifyRequestWithFeePayer(payload.channelId, payer),
+    }).catch(() => {})
     const sends = rpcCalls.filter(({ method }) => method.startsWith('eth_send'))
     expect(sends.map(({ method }) => method)).toEqual(['eth_sendRawTransaction'])
     expect((sends[0]!.params as Hex[])[0]).toBe(payload.transaction)
   })
 })
+
+/** Calls `handler` with each settlement a session method confirms, without an `Mppx` instance. */
+function onSettlement(method: object, handler: OnSessionSettlement) {
+  MethodEvents.get(method)!.listen((name, payload) => {
+    if (name === 'settlement.success') return handler(payload as never)
+  })
+}
+
+/** Calls `handler` with each settlement failure a session method reports, without an `Mppx` instance. */
+function onSettlementFailure(method: object, handler: OnSessionSettlementFailure) {
+  MethodEvents.get(method)!.listen((name, payload) => {
+    if (name === 'settlement.failed') return handler(payload as never)
+  })
+}

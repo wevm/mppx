@@ -400,17 +400,11 @@ test('requires and obtains a phone attestation through Mppx', async () => {
       request: z.object({ amount: z.string(), currency: z.string(), recipient: z.string() }),
     },
   })
-  const phone = Attestation.Server.verifier({
-    audience: (request) => new URL(request.url).origin,
-    issuer,
-    keyResolver: ({ keyId: kid }) => (kid === keyId ? keys.publicKey : undefined),
-    type: 'phone',
-    validate: (claims) => (claims.sub.startsWith('+1') ? undefined : 'Only US numbers.'),
-  })
+  let phone!: ReturnType<typeof Attestation.Server.verifier>
   const mppx = Mppx.create({
     methods: [
       Method.toServer(method, {
-        async verify() {
+        async broadcast() {
           return Receipt.from({
             method: 'test',
             reference: 'test-payment',
@@ -437,6 +431,13 @@ test('requires and obtains a phone attestation through Mppx', async () => {
     listener(request, response)) as RequestListener)
   servers.push(server)
   const origin = new URL(server.url).origin
+  phone = Attestation.Server.verifier({
+    audience: origin,
+    issuer,
+    keyResolver: ({ keyId: kid }) => (kid === keyId ? keys.publicKey : undefined),
+    type: 'phone',
+    validate: (claims) => (claims.sub.startsWith('+1') ? undefined : 'Only US numbers.'),
+  })
 
   const missing = await fetch(server.url)
   expect(missing.status).toBe(401)
@@ -494,18 +495,11 @@ test('obtains one attestation for a route accepting any of two issuers through M
       request: z.object({ amount: z.string(), currency: z.string(), recipient: z.string() }),
     },
   })
-  const email = (from: string) =>
-    Attestation.Server.verifier({
-      audience: (request) => new URL(request.url).origin,
-      issuer: from,
-      keyResolver: ({ keyId: kid }) => (kid === keyId ? keys.publicKey : undefined),
-      type: 'email',
-    })
-  const either = Identity.anyOf(email(issuer), email(other))
+  let either!: ReturnType<typeof Identity.anyOf>
   const mppx = Mppx.create({
     methods: [
       Method.toServer(method, {
-        async verify() {
+        async broadcast() {
           return Receipt.from({
             method: 'test',
             reference: 'test-payment',
@@ -532,6 +526,14 @@ test('obtains one attestation for a route accepting any of two issuers through M
     listener(request, response)) as RequestListener)
   servers.push(server)
   const origin = new URL(server.url).origin
+  const email = (from: string) =>
+    Attestation.Server.verifier({
+      audience: origin,
+      issuer: from,
+      keyResolver: ({ keyId: kid }) => (kid === keyId ? keys.publicKey : undefined),
+      type: 'email',
+    })
+  either = Identity.anyOf(email(issuer), email(other))
 
   const missing = await fetch(server.url)
   expect(missing.status).toBe(401)

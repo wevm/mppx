@@ -33,7 +33,7 @@ describe('request bodies without a credential', () => {
             },
           }),
         }),
-        async verify() {
+        async broadcast() {
           throw new Error('not called')
         },
       },

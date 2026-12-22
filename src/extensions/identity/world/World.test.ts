@@ -25,7 +25,7 @@ const clientMethod = Method.toClient(method, {
   },
 })
 const serverMethod = Method.toServer(method, {
-  async verify() {
+  async broadcast() {
     return Receipt.from({
       method: 'test',
       reference: 'test-payment',
@@ -36,7 +36,6 @@ const serverMethod = Method.toServer(method, {
 })
 const charge = { amount: '1', currency: 'USD', recipient: 'merchant' } as const
 // The test server's URL is built from its socket, so its origin is safe to derive here.
-const audience = (request: Request) => new URL(request.url).origin
 
 type Answer = 'approve' | 'pending' | 'slow_down' | 'access_denied' | 'expired_token' | 503
 
@@ -112,7 +111,11 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close()
 })
 
-async function createServer(identity: ReturnType<typeof World.Server.verifier>) {
+/** Starts a paid route whose identity verifier is created once the server's origin is known. */
+async function createServer(
+  createIdentity: (audience: string) => ReturnType<typeof World.Server.verifier>,
+) {
+  let identity!: ReturnType<typeof World.Server.verifier>
   const mppx = Mppx.create({
     methods: [serverMethod],
     realm: 'localhost',
@@ -125,6 +128,7 @@ async function createServer(identity: ReturnType<typeof World.Server.verifier>) 
   })
   const server = await Http.createServer(((request, response) =>
     listener(request, response)) as RequestListener)
+  identity = createIdentity(new URL(server.url).origin)
   servers.push(server)
   return server
 }
@@ -150,7 +154,9 @@ function createClient(
 
 test('gets World ID approval through the issuer, then pays, in one client call', async () => {
   const fake = await createIssuer({ answers: ['pending', 503] })
-  const server = await createServer(World.Server.verifier({ audience, fetch: fake.fetch, issuer }))
+  const server = await createServer((audience) =>
+    World.Server.verifier({ audience, fetch: fake.fetch, issuer }),
+  )
 
   const unverified = await fetch(server.url)
   expect(unverified.status).toBe(401)
@@ -187,7 +193,9 @@ test('gets World ID approval through the issuer, then pays, in one client call',
 
 test('concurrent requests share one attempt', async () => {
   const fake = await createIssuer({ answers: ['pending', 'pending'] })
-  const server = await createServer(World.Server.verifier({ audience, fetch: fake.fetch, issuer }))
+  const server = await createServer((audience) =>
+    World.Server.verifier({ audience, fetch: fake.fetch, issuer }),
+  )
   let shown = 0
   const client = createClient(fake, server, () => {
     shown++
@@ -200,7 +208,9 @@ test('concurrent requests share one attempt', async () => {
 
 test('does not start another attempt right after one is denied', async () => {
   const fake = await createIssuer({ answers: ['access_denied'] })
-  const server = await createServer(World.Server.verifier({ audience, fetch: fake.fetch, issuer }))
+  const server = await createServer((audience) =>
+    World.Server.verifier({ audience, fetch: fake.fetch, issuer }),
+  )
   const client = createClient(fake, server)
   await expect(client.fetch(server.url)).rejects.toThrow('World ID was not approved.')
   await expect(client.fetch(server.url)).rejects.toThrow('World ID was not approved.')
@@ -209,7 +219,9 @@ test('does not start another attempt right after one is denied', async () => {
 
 test('stops without polling when verification declines', async () => {
   const fake = await createIssuer()
-  const server = await createServer(World.Server.verifier({ audience, fetch: fake.fetch, issuer }))
+  const server = await createServer((audience) =>
+    World.Server.verifier({ audience, fetch: fake.fetch, issuer }),
+  )
   const client = createClient(fake, server, () => false)
   expect((await client.fetch(server.url)).status).toBe(401)
   expect(fake.calls).toEqual([World.Constants.devicePath])
@@ -217,7 +229,7 @@ test('stops without polling when verification declines', async () => {
 
 test('rejects an authentication class the route does not accept with 403', async () => {
   const fake = await createIssuer({ acr: World.Constants.acr.selfie })
-  const server = await createServer(
+  const server = await createServer((audience) =>
     World.Server.verifier({
       acr: [World.Constants.acr.orb],
       audience,

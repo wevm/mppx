@@ -26,7 +26,7 @@ export function createApp(options: AppOptions) {
       tempo.charge({
         account: options.account,
         chainId: Chain.testnet.id,
-        currency,
+        currencies: [currency],
         feePayer: true,
         getClient: options.getTempoClient,
         recipient,

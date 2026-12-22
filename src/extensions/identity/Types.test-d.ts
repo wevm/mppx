@@ -1,7 +1,5 @@
 import { Attestation } from 'mppx/extensions/identity'
-import * as Signatures from 'mppx/extensions/identity'
-import type { Signer, SigningKey } from 'mppx/extensions/identity'
-import * as HttpSignature from 'mppx/extensions/identity/http-signature'
+import type { Signer, SigningKey } from 'mppx/extensions/identity/http-signature'
 import * as Tap from 'mppx/extensions/identity/tap'
 import * as WebBotAuth from 'mppx/extensions/identity/web-bot-auth'
 import * as World from 'mppx/extensions/identity/world'
@@ -59,14 +57,4 @@ test('types: the old shapes are rejected', () => {
   }
   void withoutPublicKey
   void encoded
-})
-
-test('types: the deprecated root exports match http-signature', () => {
-  expectTypeOf<SigningKey>().toEqualTypeOf<HttpSignature.SigningKey>()
-  expectTypeOf<Signer>().toEqualTypeOf<HttpSignature.Signer>()
-  expectTypeOf<Signatures.KeyResolver>().toEqualTypeOf<HttpSignature.KeyResolver>()
-  expectTypeOf<Signatures.SignatureAlgorithm>().toEqualTypeOf<HttpSignature.SignatureAlgorithm>()
-  expectTypeOf<Signatures.SigningContext>().toEqualTypeOf<HttpSignature.SigningContext>()
-  expectTypeOf(Signatures.Algorithms).toEqualTypeOf(HttpSignature.Algorithms)
-  expectTypeOf(Signatures.Headers).toEqualTypeOf(HttpSignature.Headers)
 })

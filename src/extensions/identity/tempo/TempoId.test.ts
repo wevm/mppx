@@ -23,7 +23,7 @@ const method = Method.from({
 })
 let settlements = 0
 const serverMethod = Method.toServer(method, {
-  async verify() {
+  async broadcast() {
     settlements++
     return Receipt.from({
       method: 'tempo',

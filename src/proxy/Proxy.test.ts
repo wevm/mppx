@@ -20,7 +20,8 @@ const mppx_server = Mppx_server.create({
   methods: [
     tempo_server({
       account: accounts[0],
-      currency: asset,
+      chainId: client.chain.id,
+      currencies: [asset],
       getClient: () => client,
       feePayer: true,
     }),
@@ -43,7 +44,7 @@ const scopeMethod = Method.toServer(
     },
   }),
   {
-    async verify() {
+    async broadcast() {
       return {
         method: 'mock',
         reference: 'tx-mock',
@@ -117,7 +118,7 @@ describe('create', () => {
     const handler = Mppx_server.create({
       methods: [
         Method.toServer(method, {
-          async verify() {
+          async broadcast() {
             return Receipt.from({
               method: 'mock',
               status: 'success',
@@ -130,13 +131,13 @@ describe('create', () => {
       realm: 'api.example.com',
       secretKey,
     })
-    handler.onChallengeCreated((context) => {
+    handler.on('challenge.created', (context) => {
       events.push(`challenge:${context.error?.name}`)
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       events.push(`payment:${context.receipt.reference}`)
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.error.name}`)
     })
     const proxy = ApiProxy.create({
@@ -702,7 +703,7 @@ describe('create', () => {
     const handler = Mppx_server.create({
       methods: [
         Method.toServer(alpha, {
-          async verify() {
+          async broadcast() {
             return Receipt.from({
               method: 'alpha',
               status: 'success',
@@ -715,7 +716,7 @@ describe('create', () => {
           },
         }),
         Method.toServer(beta, {
-          async verify() {
+          async broadcast() {
             return Receipt.from({
               method: 'beta',
               status: 'success',
@@ -781,7 +782,7 @@ describe('create', () => {
     const handler = Mppx_server.create({
       methods: [
         Method.toServer(method, {
-          async verify() {
+          async broadcast() {
             return Receipt.from({
               method: 'mock',
               status: 'success',
@@ -1020,7 +1021,7 @@ describe.runIf(isLocalnet)('plain HTTP session proxy', () => {
       methods: [
         tempo_server.session({
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           getClient: () => client,
           chainId: client.chain!.id,
         }),
@@ -1078,7 +1079,7 @@ describe.runIf(isLocalnet)('plain HTTP session proxy', () => {
       methods: [
         tempo_server.session({
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           getClient: () => client,
           chainId: client.chain!.id,
         }),

@@ -2,11 +2,13 @@ import * as Errors from '../../Errors.js'
 import * as EvmAssets from '../../evm/Assets.js'
 import { charge as evmCharge } from '../../evm/server/Charge.js'
 import type * as Method from '../../Method.js'
+import * as MethodEvents from '../../server/internal/methodEvents.js'
 import type * as Store from '../../Store.js'
 import * as tempoDefaults from '../../tempo/internal/defaults.js'
 import { charge as tempoCharge } from '../../tempo/server/Charge.js'
 import { fallbackStore } from '../../tempo/server/internal/fallback-store.js'
 import { session as tempoSession } from '../../tempo/session/server/Session.js'
+import type { SessionSettlementContext } from '../../tempo/session/server/Settlement.js'
 import * as z from '../../zod.js'
 import * as PaymentIntent from '../internal/payment-intent.js'
 import type { StripeClient } from '../internal/types.js'
@@ -358,14 +360,13 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
           onRecordError,
         )
       : tempoPaymentHandler
-    return withPaymentIntentInput(
-      tempoCharge({
+    return withPaymentIntentInput({
+      ...(tempoCharge({
         currency: tempoCurrency,
         recipient: recipient as `0x${string}`,
         ...(!livemode && { testnet: true }),
         ...(hostedTempoFeePayer && { feePayer: hostedTempoFeePayer }),
         canOffer: cryptoCanOffer,
-        onPaymentSuccess: handler,
         ...rest,
         store: replayStore(
           (rest as { chainId?: number }).chainId ??
@@ -373,8 +374,9 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
               ? tempoDefaults.chainId.testnet
               : undefined),
         ),
-      }) as Method.AnyServer,
-    )
+      }) as Method.AnyServer),
+      onPaymentSuccess: handler,
+    })
   }
 
   function makeTempoSession(
@@ -388,8 +390,8 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       throw new Error(
         'stripe.create() Tempo sessions must use the factory-level shared atomic `store`.',
       )
-    const { recipient, canOffer, onSessionSettlement, ...rest } = params
-    return tempoSession({
+    const { recipient, canOffer, ...rest } = params
+    const method = tempoSession({
       currency: tempoCurrency,
       recipient: recipient as `0x${string}`,
       ...(!livemode && { chainId: tempoDefaults.chainId.testnet }),
@@ -399,15 +401,18 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
       canOffer: canOffer
         ? async (context) => cryptoCanOffer(context) && (await canOffer(context))
         : cryptoCanOffer,
-      async onSessionSettlement(context) {
-        await tempoPaymentHandler({
-          intent: 'session',
-          receipt: { reference: context.txHash },
-          request: { amount: context.delta.toString() },
-        })
-        await onSessionSettlement?.(context)
-      },
     } as tempoSession.Parameters) as Method.AnyServer
+    // Records each confirmed settlement, whether or not an `Mppx` instance listens.
+    MethodEvents.get(method)?.listen(async (name, payload) => {
+      if (name !== 'settlement.success') return
+      const context = payload as SessionSettlementContext
+      await tempoPaymentHandler({
+        intent: 'session',
+        receipt: { reference: context.txHash },
+        request: { amount: context.delta.toString() },
+      })
+    })
+    return method
   }
 
   function makeBaseCharge(
@@ -432,16 +437,16 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
           onRecordError,
         )
       : basePaymentHandler
-    return withPaymentIntentInput(
-      evmCharge({
+    return withPaymentIntentInput({
+      ...(evmCharge({
         currency: livemode ? EvmAssets.base.USDC : EvmAssets.baseSepolia.USDC,
         recipient: recipient as `0x${string}`,
         x402: facilitator === x402?.facilitator ? x402 : { ...x402, facilitator },
         canOffer: cryptoCanOffer,
-        onPaymentSuccess: handler,
         ...rest,
-      }) as Method.AnyServer,
-    )
+      }) as Method.AnyServer),
+      onPaymentSuccess: handler,
+    })
   }
 
   const defaultMethodBuilders: Record<
@@ -578,9 +583,6 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
 export namespace stripe {
   export const spt = charge_
 
-  /** @deprecated Use `stripe.create({ ... }).spt.charge()` or `stripe.spt()` instead. */
-  export const charge = charge_
-
   export const create = stripe
 
   export const findOrCreateDepositAddress = _findOrCreateDepositAddress
@@ -694,7 +696,6 @@ function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
   const baseRespond = method.respond
   const baseBroadcast = method.broadcast
   const baseValidate = method.validate
-  const baseVerify = method.verify
 
   return {
     ...method,
@@ -731,21 +732,13 @@ function withPaymentIntentInput(method: Method.AnyServer): Method.AnyServer {
       respond: (context: Method.RespondContext<Method.AnyServer>) =>
         baseRespond(withoutPaymentIntentOptions(context)),
     }),
-    ...(baseBroadcast && {
-      async broadcast(context: Method.VerifyContext<Method.AnyServer>) {
-        await resolvePaymentIntentOptions(context)
-        return baseBroadcast(withoutPaymentIntentOptions(context))
-      },
-    }),
+    async broadcast(context: Method.VerifyContext<Method.AnyServer>) {
+      await resolvePaymentIntentOptions(context)
+      return baseBroadcast(withoutPaymentIntentOptions(context))
+    },
     ...(baseValidate && {
       validate: (context: Method.ValidateContext<Method.AnyServer>) =>
         baseValidate(withoutPaymentIntentOptions(context)),
-    }),
-    ...(baseVerify && {
-      async verify(context: Method.VerifyContext<Method.AnyServer>) {
-        await resolvePaymentIntentOptions(context)
-        return baseVerify(withoutPaymentIntentOptions(context))
-      },
     }),
   }
 }

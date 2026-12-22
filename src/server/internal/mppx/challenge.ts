@@ -101,30 +101,6 @@ function resolveRealmFromCapturedRequest(capturedRequest: Method.CapturedRequest
   return defaultRealm
 }
 
-/**
- * Longest wait, in milliseconds, for a `rebuildChallengeOnFailure` rebuild of the retry Challenge.
- * The failed-verify `402` and `payment.failed` wait on it, so a `request` hook that stays
- * pending can delay them by at most this long before the original Challenge is used.
- */
-const retryChallengeTimeoutMs = 2_000
-
-/** Resolves a retry Challenge rebuild, or `undefined` when it rejects or outlasts the bound. */
-export async function withRetryChallengeTimeout<value>(
-  promise: Promise<value>,
-): Promise<value | undefined> {
-  let timeout: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise.catch(() => undefined),
-      new Promise<undefined>((resolve) => {
-        timeout = setTimeout(() => resolve(undefined), retryChallengeTimeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
 export async function resolveRouteChallenge(parameters: {
   capturedRequest?: Method.CapturedRequest | undefined
   challengeNonce?: boolean | undefined
