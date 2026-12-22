@@ -614,7 +614,11 @@ export function charge<const parameters extends charge.Parameters>(
     )
 
     if (isFeePayerTx) {
-      FeePayer.assertAllowedFeeToken(transaction, context.allowedFeeTokens)
+      try {
+        FeePayer.assertAllowedFeeToken(transaction, context.allowedFeeTokens)
+      } catch (error) {
+        throw feePayerRejection(error)
+      }
     } else if (simulate) {
       await PaymentStage.run('simulateTempoTransaction', () =>
         viem_call(
@@ -1424,7 +1428,7 @@ export function charge<const parameters extends charge.Parameters>(
                 'mppx: replay claim cleanup failed; claims remain consumed until expiry',
               )
             if (broadcastAttempted) throw error
-            throw await explainMachineTokenFailure(error, {
+            throw await explainMachineTokenFailure(feePayerRejection(error), {
               amount,
               chainId: chainId ?? client.chain?.id,
               client,
@@ -1679,6 +1683,19 @@ export declare namespace charge {
 }
 
 type ChargeRequest = z.output<typeof Methods.charge.schema.request>
+
+/**
+ * Returns a fee payer's refusal to sponsor the transaction as a 402 `VerificationFailedError`,
+ * since the payer's transaction failed the sponsor's checks, and any other error unchanged.
+ */
+function feePayerRejection(error: unknown): unknown {
+  if (!(error instanceof FeePayer.FeePayerValidationError)) return error
+  return new VerificationFailedError({
+    cause: error,
+    details: error.details,
+    reason: `fee payer rejected the transaction (${error.reason})`,
+  })
+}
 
 /**
  * Explains why a MACH-route payment failed before broadcast. When the payer holds too little MACH,

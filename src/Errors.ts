@@ -278,13 +278,13 @@ export class VerificationFailedError extends PaymentError {
   readonly reason: string | undefined
 
   constructor(options: VerificationFailedError.Options = {}) {
-    const { details, fundingUrl, reason, retryAfter } = options
+    const { cause, details, fundingUrl, reason, retryAfter } = options
     super(
       withFundingUrl(
         reason ? `Payment verification failed: ${reason}.` : 'Payment verification failed.',
         fundingUrl,
       ),
-      { details, fundingUrl, retryAfter },
+      { cause, details, fundingUrl, retryAfter },
     )
     this.reason = reason
   }
@@ -292,6 +292,8 @@ export class VerificationFailedError extends PaymentError {
 
 export declare namespace VerificationFailedError {
   type Options = {
+    /** Underlying error, for server-side hooks and logging. Never serialized into Problem Details. */
+    cause?: unknown
     /** Safe method-specific diagnostic context. */
     details?: Record<string, unknown> | undefined
     /** Page where the payer can get the funds the payment lacked. */

@@ -644,7 +644,7 @@ export function isOutOfGasError(error: unknown): boolean {
 export const sponsoredSimulationGasBuffer = 10_000n
 
 // Installing a scoped access key writes its limits and permissions on first use.
-const defaultKeyAuthorizationMaxGas = 8_000_000n
+const defaultKeyAuthorizationMaxGas = 15_000_000n
 
 /**
  * maxTotalFee must be high enough to cover `transferWithMemo` and
@@ -1141,7 +1141,8 @@ export function prepareSponsoredTransaction(parameters: {
  * Read `reason` and `details`, never the message: `reason` is fixed text naming the failed
  * check, such as `fee-sponsored transaction feeToken is not allowed`, and `details` holds the
  * transaction fields it checked, such as `feeToken` or `gas`. This is not a `PaymentError`:
- * HTTP handlers answer with a generic 500 `InternalPaymentError`, whose `cause` is this error.
+ * the Tempo charge method answers with a 402 `VerificationFailedError` ("fee payer rejected
+ * the transaction"), whose `cause` is this error.
  */
 export class FeePayerValidationError extends MppxError {
   override readonly name = 'FeePayerValidationError'
