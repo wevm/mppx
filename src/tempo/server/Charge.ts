@@ -171,14 +171,15 @@ export function charge<const parameters extends charge.Parameters>(
   const sponsorBudgetConfig = sponsorBudget === false ? undefined : (sponsorBudget ?? {})
   const maxInFlightReservations =
     sponsorBudgetConfig?.maxInFlightReservations ?? legacyMaxInFlightReservations ?? 100
+  const configuredMaxInFlightTotalFee =
+    sponsorBudgetConfig?.maxInFlightTotalFee ?? legacyMaxInFlightTotalFee
+  // A policy that allows no sponsored fee derives a zero default, which only rules out sponsorship.
   const maxInFlightTotalFee =
-    sponsorBudgetConfig?.maxInFlightTotalFee ??
-    legacyMaxInFlightTotalFee ??
-    FeePayer.maxPolicyTotalFee(transactionFeePayerPolicy) * 10n
+    configuredMaxInFlightTotalFee ?? FeePayer.maxPolicyTotalFee(transactionFeePayerPolicy) * 10n
   if (sponsorBudgetConfig) {
     if (!Number.isSafeInteger(maxInFlightReservations) || maxInFlightReservations <= 0)
       throw new Error('`sponsorBudget.maxInFlightReservations` must be a positive safe integer.')
-    if (maxInFlightTotalFee <= 0n)
+    if (configuredMaxInFlightTotalFee !== undefined && configuredMaxInFlightTotalFee <= 0n)
       throw new Error('`sponsorBudget.maxInFlightTotalFee` must be greater than zero.')
   }
   // Aggregate exposure belongs to the actual sponsor, not a caller-specific replay namespace.

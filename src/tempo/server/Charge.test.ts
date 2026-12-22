@@ -676,6 +676,11 @@ describe('tempo', () => {
     test('allows aggregate exposure to be enforced externally', () => {
       expect(() => tempo_server.charge({ sponsorBudget: false })).not.toThrow()
     })
+
+    test('accepts a fee payer policy that allows no sponsored fee', () => {
+      expect(() => tempo_server.charge({ feePayerPolicy: { maxGas: 0n } })).not.toThrow()
+      expect(() => tempo_server.charge({ feePayerPolicy: { maxFeePerGas: 0n } })).not.toThrow()
+    })
   })
 
   test.each([
