@@ -1,5 +1,13 @@
 # mppx
 
+## 0.23.8
+
+### Patch Changes
+
+- 13f95cb: Moved the RFC 9421 HTTP message signature constants and types to `mppx/extensions/identity/http-signature`. Their exports from `mppx/extensions/identity` still work and are deprecated.
+- 079b70d: Moved the x402 negotiation internals into the x402 module.
+- 0950444: Removed the unused legacy session client internals.
+
 ## 0.23.7
 
 ### Patch Changes
