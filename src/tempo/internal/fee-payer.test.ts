@@ -2106,8 +2106,11 @@ describe('prepareSponsoredTransaction', () => {
 
     expect(prepare(transaction.gas)).toMatchObject({ keyAuthorization })
     expect(sponsoredSimulationGas(transaction)).toBe(4_932_387n)
-    expect(sponsoredPreflightGas({ ...transaction, gas: 8_000_000n })).toBe(8_000_000n)
-    expect(() => prepare(8_000_001n)).toThrow('gas exceeds sponsor policy')
+    // Mainnet Tempo ID key install: 9,735,096 estimated, 9,742,696 signed by the client.
+    expect(prepare(9_742_696n)).toMatchObject({ keyAuthorization })
+    expect(sponsoredPreflightGas({ ...transaction, gas: 15_000_000n })).toBe(15_000_000n)
+    expect(() => prepare(15_000_001n)).toThrow('gas exceeds sponsor policy')
+    expect(() => prepare(9_742_696n, 8_000_000n)).toThrow('gas exceeds sponsor policy')
     expect(() => prepare(transaction.gas, 2_000_000n)).toThrow('gas exceeds sponsor policy')
     expect(() => sponsoredSimulationGas({ ...transaction, keyAuthorization: undefined })).toThrow(
       'gas exceeds sponsor policy',

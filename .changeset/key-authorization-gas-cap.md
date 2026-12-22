@@ -1,0 +1,5 @@
+---
+'mppx': patch
+---
+
+Raised the default fee payer `maxGas` for transactions that carry a key authorization from 8,000,000 to 15,000,000, so a sponsor accepts the first payment from a Tempo ID access key (about 9.7M gas). An explicit `feePayerPolicy.maxGas` still replaces the default.

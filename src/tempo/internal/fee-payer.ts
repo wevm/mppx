@@ -643,8 +643,10 @@ export function isOutOfGasError(error: unknown): boolean {
  */
 export const sponsoredSimulationGasBuffer = 10_000n
 
-// Installing a scoped access key writes its limits and permissions on first use.
-const defaultKeyAuthorizationMaxGas = 8_000_000n
+// Installing a scoped access key writes its limits and permissions on first use, at about
+// 250,000 gas per storage slot. A Tempo ID key (2 limits, 4 targets, 8 selectors, 1 recipient)
+// estimates at 9,735,096 gas on mainnet.
+const defaultKeyAuthorizationMaxGas = 15_000_000n
 
 /**
  * maxTotalFee must be high enough to cover `transferWithMemo` and
