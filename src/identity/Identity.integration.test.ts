@@ -10,7 +10,7 @@ import {
   z,
 } from 'mppx'
 import { Mppx as ClientMppx } from 'mppx/client'
-import * as Signatures from 'mppx/extensions/identity'
+import * as Signatures from 'mppx/extensions/identity/http-signature'
 import * as Tap from 'mppx/extensions/identity/tap'
 import * as WebBotAuth from 'mppx/extensions/identity/web-bot-auth'
 import * as Identity from 'mppx/identity'

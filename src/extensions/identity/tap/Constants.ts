@@ -1,4 +1,4 @@
-import { Constants as HttpMessageSignature } from '../internal/HttpMessageSignature.js'
+import { Constants as HttpMessageSignature } from '../http-signature/internal/HttpMessageSignature.js'
 
 /** TAP values required for its RFC 9421 agent-recognition signature profile. */
 export const Constants = {

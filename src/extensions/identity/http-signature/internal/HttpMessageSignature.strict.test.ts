@@ -1,9 +1,9 @@
 import { expect, test } from 'vp/test'
 import { keyPair, remoteSigner } from '~test/Identity.js'
 
-import * as Store from '../../../Store.js'
-import * as Tap from '../tap/server/index.js'
-import * as WebBotAuth from '../web-bot-auth/server/index.js'
+import * as Store from '../../../../Store.js'
+import * as Tap from '../../tap/server/index.js'
+import * as WebBotAuth from '../../web-bot-auth/server/index.js'
 import * as HttpMessageSignature from './HttpMessageSignature.js'
 
 const emptySignature = Buffer.from(new Uint8Array(64)).toString('base64')

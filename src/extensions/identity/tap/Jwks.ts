@@ -1,6 +1,6 @@
 import { unwrapFetch, withoutPayment } from '../../../client/internal/Fetch.js'
-import { Algorithms } from '../Constants.js'
-import type { KeyResolver, SignatureAlgorithm } from '../Types.js'
+import { Algorithms } from '../http-signature/Constants.js'
+import type { KeyResolver, SignatureAlgorithm } from '../http-signature/Types.js'
 
 /** The JOSE `alg` (RFC 7518) that names each RFC 9421 algorithm in a JWK. */
 const joseAlgorithms = {

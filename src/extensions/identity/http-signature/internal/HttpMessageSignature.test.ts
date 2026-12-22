@@ -3,7 +3,7 @@ import * as vm from 'node:vm'
 import { describe, expect, test } from 'vp/test'
 import { keyPair, remoteSigner, rsaKeyPair } from '~test/Identity.js'
 
-import * as Store from '../../../Store.js'
+import * as Store from '../../../../Store.js'
 import { Algorithms, Headers } from '../Constants.js'
 import * as HttpMessageSignature from './HttpMessageSignature.js'
 

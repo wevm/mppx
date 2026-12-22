@@ -3,11 +3,11 @@ import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { isInnerList, parseDictionary } from 'structured-headers'
 import { describe, expect, test } from 'vp/test'
 
-import * as Store from '../../../Store.js'
-import * as TapClient from '../tap/client/index.js'
-import * as TapServer from '../tap/server/index.js'
-import * as WebBotAuth from '../web-bot-auth/client/index.js'
-import * as WebBotAuthServer from '../web-bot-auth/server/index.js'
+import * as Store from '../../../../Store.js'
+import * as TapClient from '../../tap/client/index.js'
+import * as TapServer from '../../tap/server/index.js'
+import * as WebBotAuth from '../../web-bot-auth/client/index.js'
+import * as WebBotAuthServer from '../../web-bot-auth/server/index.js'
 import * as HttpMessageSignature from './HttpMessageSignature.js'
 
 describe.each([

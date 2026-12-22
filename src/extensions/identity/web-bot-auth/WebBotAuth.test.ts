@@ -1,10 +1,10 @@
-import * as Signatures from 'mppx/extensions/identity'
+import * as Signatures from 'mppx/extensions/identity/http-signature'
 import * as WebBotAuth from 'mppx/extensions/identity/web-bot-auth'
 import * as Identity from 'mppx/identity'
 import { expect, test } from 'vp/test'
 import { jwkThumbprint, keyPair, remoteSigner, rsaKeyPair } from '~test/Identity.js'
 
-import * as HttpMessageSignature from '../internal/HttpMessageSignature.js'
+import * as HttpMessageSignature from '../http-signature/internal/HttpMessageSignature.js'
 
 test('emits and verifies a signed Signature-Agent member', async () => {
   const keys = await keyPair()

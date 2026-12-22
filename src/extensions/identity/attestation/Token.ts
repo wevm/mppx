@@ -1,9 +1,9 @@
 import { Base64 } from 'ox'
 
-import { Algorithms } from '../Constants.js'
-import * as JwkThumbprint from '../internal/JwkThumbprint.js'
-import * as Signer from '../internal/Signer.js'
-import type { SigningKey } from '../Types.js'
+import { Algorithms } from '../http-signature/Constants.js'
+import * as JwkThumbprint from '../http-signature/internal/JwkThumbprint.js'
+import * as Signer from '../http-signature/internal/Signer.js'
+import type { SigningKey } from '../http-signature/Types.js'
 import { Constants } from './Constants.js'
 import type * as Types from './Types.js'
 

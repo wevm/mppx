@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vp/test'
 import { keyPair } from '~test/Identity.js'
 
-import * as Store from '../../../Store.js'
+import * as Store from '../../../../Store.js'
 import * as HttpMessageSignature from './HttpMessageSignature.js'
 
 const url = 'https://merchant.example/checkout'

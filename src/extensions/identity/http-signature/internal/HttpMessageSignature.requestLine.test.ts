@@ -12,9 +12,9 @@ import { afterEach, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { keyPair } from '~test/Identity.js'
 
-import * as Replay from '../../../proxy/internal/Replay.js'
-import * as RequestLine from '../../../server/internal/requestLine.js'
-import * as ServerRequest from '../../../server/Request.js'
+import * as Replay from '../../../../proxy/internal/Replay.js'
+import * as RequestLine from '../../../../server/internal/requestLine.js'
+import * as ServerRequest from '../../../../server/Request.js'
 
 const secretKey = 'test-secret-key-test-secret-key-32'
 const realm = 'example.test'
