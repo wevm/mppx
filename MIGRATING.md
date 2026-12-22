@@ -98,7 +98,7 @@ If `validate` has nothing to check, omit it and implement only `broadcast`.
 
 These APIs were removed.
 
-**Client: decide how to pay in `onChallenge` only.** Events only observe: a `challenge.received` handler that returns a Credential makes the request throw before anything is paid.
+**Client: decide how to pay in `onChallenge` only.** Events only observe: a Credential returned from a `challenge.received` handler is not sent. A handler that calls the event's `createCredential()` still pays only once, since mppx sends that same Credential; one built any other way is dropped and mppx pays with its own.
 
 ```ts
 // Before

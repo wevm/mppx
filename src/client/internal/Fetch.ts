@@ -1301,20 +1301,10 @@ export function createEventDispatcher<
   const dispatcher: ClientEventDispatcher<methods, response> = {
     async emit(name, payload) {
       switch (name) {
-        case 'challenge.received': {
-          const returnedCredential = await emitObserveHandlers(
-            handlers['challenge.received'],
-            payload,
-          )
+        case 'challenge.received':
+          await emitObserveHandlers(handlers['challenge.received'], payload)
           await emitCatchall(handlers['*'], name, payload)
-          // Handlers no longer choose the Credential. Stop before paying with the default one
-          // rather than ignore a Credential a handler meant to send.
-          if (returnedCredential)
-            throw new Error(
-              'A `challenge.received` handler returned a Credential, which is no longer sent. Return it from `onChallenge` instead.',
-            )
           return
-        }
         case 'credential.created':
           await emitObserveHandlers(handlers['credential.created'], payload)
           await emitCatchall(handlers['*'], name, payload)
@@ -1345,18 +1335,14 @@ function hasEventObservers(dispatcher: ClientEventDispatcher, name: keyof Client
 async function emitObserveHandlers(
   handlers: ReadonlySet<(payload: never) => MaybePromise<unknown>>,
   payload: unknown,
-): Promise<boolean> {
-  // Whether a handler returned a Credential.
-  let returnedCredential = false
+): Promise<void> {
   for (const handler of handlers) {
     try {
-      const result = await handler(payload as never)
-      if (typeof result === 'string' && result !== '') returnedCredential = true
+      await handler(payload as never)
     } catch {
       // Client observation events must not alter payment flow.
     }
   }
-  return returnedCredential
 }
 
 async function emitCatchall<
