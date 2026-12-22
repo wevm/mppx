@@ -2142,6 +2142,8 @@ describe('prepareSponsoredTransaction', () => {
     expect(maxPolicyTotalFee()).toBe(375_000_000_000_000_000n)
     expect(maxPolicyTotalFee({ maxGas: 3_000_000n })).toBe(50_000_000_000_000_000n)
     expect(maxPolicyTotalFee({ maxTotalFee: 1_000n })).toBe(1_000n)
+    // 15M gas at 5 gwei: the per-gas ceiling binds before maxTotalFee.
+    expect(maxPolicyTotalFee({ maxFeePerGas: 5_000_000_000n })).toBe(75_000_000_000_000_000n)
   })
 
   test('error: rejects unknown top-level fields from the sponsored transaction', () => {

@@ -670,17 +670,20 @@ const policyByChainId = {
 } as const satisfies Record<defaults.ChainId, Policy>
 
 /**
- * Returns the largest per-transaction `maxTotalFee` the sponsor policy allows on any chain, so an
- * aggregate budget derived from it still holds that many maximum-budget transactions.
+ * Returns the largest total fee one sponsored transaction can declare under the policy on any
+ * chain (`maxTotalFee`, bounded by `maxGas * maxFeePerGas`), so an aggregate budget derived from
+ * it still holds that many maximum-budget transactions.
  */
 export function maxPolicyTotalFee(overrides: Partial<Policy> = {}): bigint {
-  return Object.keys(policyByChainId).reduce(
-    (maximum, chainId) => {
-      const { maxTotalFee } = getPolicy(Number(chainId), overrides, true)
-      return maxTotalFee > maximum ? maxTotalFee : maximum
-    },
-    getPolicy(0, overrides, true).maxTotalFee,
-  )
+  const totalFee = (chainId: number) => {
+    const { maxFeePerGas, maxGas, maxTotalFee } = getPolicy(chainId, overrides, true)
+    const gasBound = maxGas * maxFeePerGas
+    return gasBound < maxTotalFee ? gasBound : maxTotalFee
+  }
+  return Object.keys(policyByChainId).reduce((maximum, chainId) => {
+    const fee = totalFee(Number(chainId))
+    return fee > maximum ? fee : maximum
+  }, totalFee(0))
 }
 
 function getPolicy(
