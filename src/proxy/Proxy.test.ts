@@ -1,5 +1,6 @@
 import { Challenge, Credential, Method, PaymentRequest, Receipt, z } from 'mppx'
 import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
+import { validate } from 'mppx/discovery'
 import { Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
 import { afterEach, describe, expect, test } from 'vp/test'
 import { tempoNetwork } from '~test/config.js'
@@ -373,8 +374,9 @@ describe('create', () => {
     expect(body.paths['/api/v1/internal']).toBeUndefined()
     expect(body.paths['/api/v1/search'].get.parameters).toEqual(parameters)
     expect(body.paths['/api/v1/generate'].post['x-payment-info']).toEqual({
-      offers: [{ currency: asset, intent: 'charge', method: 'tempo' }],
+      offers: [{ amount: null, currency: asset, intent: 'charge', method: 'tempo' }],
     })
+    expect(validate(body).filter((issue) => issue.severity === 'error')).toEqual([])
     // A hidden route still serves requests.
     const res = await fetch(`${proxyServer.url}/api/v1/internal`)
     expect(res.status).toBe(200)
