@@ -1753,10 +1753,14 @@ function assertChallengePolicy(
   const { methodDetails, recipient } = request
 
   // Only a TIP-20 currency may be paid, as the Tempo charge spec requires.
-  if (!Charge_internal.isPayableCurrency(request))
-    throw new Error(
-      `Tempo charge currency is not a TIP-20 token address: ${AcceptPayment.printable(request.currency, 66)}.`,
-    )
+  if (!Charge_internal.isPayableCurrency(request)) {
+    // Selection discards this message, so only the start of the currency is read.
+    const currency =
+      typeof request.currency === 'string'
+        ? `: ${AcceptPayment.printable(request.currency.slice(0, 67), 66)}`
+        : ''
+    throw new Error(`Tempo charge currency is not a TIP-20 token address${currency}.`)
+  }
 
   // Chain pinning: reject a challenge whose chain ID conflicts with the pinned one.
   const challengeChainId = methodDetails?.chainId

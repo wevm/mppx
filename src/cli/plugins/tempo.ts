@@ -147,9 +147,9 @@ export function tempo() {
     // The charge client pays only a TIP-20 currency: prefer a later offer it can pay.
     canPay(challenge) {
       if (challenge.intent !== 'charge') return true
-      const { amount, currency } = challenge.request as { amount?: unknown; currency?: unknown }
-      if (typeof amount !== 'string' || typeof currency !== 'string') return true
-      return Charge_internal.isPayableCurrency({ amount, currency })
+      return Charge_internal.isPayableCurrency(
+        challenge.request as { amount: unknown; currency: unknown },
+      )
     },
 
     async setup({ challenge, options, methodOpts }) {

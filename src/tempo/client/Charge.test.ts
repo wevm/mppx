@@ -2837,6 +2837,32 @@ describe('TIP-20 currency', () => {
     },
   )
 
+  test('reads neither an amount nor a currency that is not a string', () => {
+    const { method } = setup()
+    const amount = { toString: vi.fn(() => '1') }
+    const currency = { toString: vi.fn(() => defaults.tokens.pathUsd) }
+    const challenge = createChallenge({ amount: '0.5' })
+    const offer = { ...challenge, request: { ...challenge.request, amount, currency } }
+    expect(method.canHandleChallenge!({ challenge: offer } as never)).toBe(false)
+    expect(method.rejectionReason!({ challenge: offer } as never)).toBe(
+      'Tempo charge currency is not a TIP-20 token address.',
+    )
+    expect(amount.toString).not.toHaveBeenCalled()
+    expect(currency.toString).not.toHaveBeenCalled()
+  })
+
+  test('names only the start of a long currency', () => {
+    const { method } = setup()
+    const challenge = createChallenge({ amount: '0.5' })
+    const offer = {
+      ...challenge,
+      request: { ...challenge.request, currency: `0x${'1'.repeat(1_000_000)}` },
+    }
+    expect(method.rejectionReason!({ challenge: offer } as never)).toBe(
+      `Tempo charge currency is not a TIP-20 token address: 0x${'1'.repeat(61)}....`,
+    )
+  })
+
   test('accepts a TIP-20 currency in any case', () => {
     const { method } = setup()
     const challenge = createChallenge({
