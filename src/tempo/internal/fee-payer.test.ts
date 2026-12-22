@@ -2094,20 +2094,40 @@ describe('prepareSponsoredTransaction', () => {
     }
 
     const transaction = { ...baseTransaction, keyAuthorization, gas: 4_922_387n } as any
-    const prepare = (gas: bigint, maxGas?: bigint) =>
+    const prepare = (
+      gas: bigint,
+      maxGas?: bigint,
+      maxFeePerGas = transaction.maxFeePerGas,
+      maxTotalFee?: bigint,
+    ) =>
       prepareSponsoredTransaction({
         account: sponsor,
         chainId: 42431,
         details,
         allowedFeeTokens: [bogus],
-        policy: maxGas === undefined ? {} : { maxGas },
-        transaction: { ...transaction, gas },
+        policy: {
+          ...(maxGas === undefined ? {} : { maxGas }),
+          ...(maxTotalFee === undefined ? {} : { maxTotalFee }),
+        },
+        transaction: { ...transaction, gas, maxFeePerGas },
       })
 
     expect(prepare(transaction.gas)).toMatchObject({ keyAuthorization })
     expect(sponsoredSimulationGas(transaction)).toBe(4_932_387n)
     // Mainnet Tempo ID key install: 9,735,096 estimated, 9,742,696 signed by the client.
     expect(prepare(9_742_696n)).toMatchObject({ keyAuthorization })
+    // The fee budget scales with the gas default: 15M gas at 25 gwei.
+    expect(prepare(9_742_696n, undefined, 24_000_000_000n)).toMatchObject({ keyAuthorization })
+    expect(prepare(15_000_000n, undefined, 25_000_000_000n)).toMatchObject({ keyAuthorization })
+    expect(() => prepare(15_000_000n, undefined, 25_000_000_001n)).toThrow(
+      'total fee budget exceeds sponsor policy',
+    )
+    expect(
+      sponsoredSimulationGas({ ...transaction, gas: 9_742_696n, maxFeePerGas: 24_000_000_000n }),
+    ).toBe(9_752_696n)
+    expect(() => prepare(9_742_696n, undefined, 24_000_000_000n, 50_000_000_000_000_000n)).toThrow(
+      'total fee budget exceeds sponsor policy',
+    )
     expect(sponsoredPreflightGas({ ...transaction, gas: 15_000_000n })).toBe(15_000_000n)
     expect(() => prepare(15_000_001n)).toThrow('gas exceeds sponsor policy')
     expect(() => prepare(9_742_696n, 8_000_000n)).toThrow('gas exceeds sponsor policy')

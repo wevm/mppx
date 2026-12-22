@@ -680,7 +680,12 @@ function getPolicy(
     maxGas: overrides.maxGas ?? (hasKeyAuthorization ? defaultKeyAuthorizationMaxGas : base.maxGas),
     maxFeePerGas: overrides.maxFeePerGas ?? base.maxFeePerGas,
     maxPriorityFeePerGas: overrides.maxPriorityFeePerGas ?? base.maxPriorityFeePerGas,
-    maxTotalFee: overrides.maxTotalFee ?? base.maxTotalFee,
+    // A key authorization's larger gas default keeps the base fee budget per unit of gas.
+    maxTotalFee:
+      overrides.maxTotalFee ??
+      (hasKeyAuthorization && overrides.maxGas === undefined
+        ? (base.maxTotalFee * defaultKeyAuthorizationMaxGas) / base.maxGas
+        : base.maxTotalFee),
     maxValidityWindowSeconds: overrides.maxValidityWindowSeconds ?? base.maxValidityWindowSeconds,
   }
 }
