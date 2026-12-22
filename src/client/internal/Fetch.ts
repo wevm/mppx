@@ -1,5 +1,6 @@
 import { Json } from 'ox'
 
+import * as BodyDigest from '../../BodyDigest.js'
 import * as Challenge from '../../Challenge.js'
 import * as Constants from '../../Constants.js'
 import * as Credential from '../../Credential.js'
@@ -7,6 +8,7 @@ import { PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
+import { normalize as normalizeBodyDigest } from '../../internal/bodyDigest.js'
 import { exactText } from '../../internal/exactText.js'
 import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
@@ -567,6 +569,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       | undefined
     // Set once payment-expired answers a sent Credential: from then on only it may be sent again.
     let resendOnly = false
+    // The digest of the body a paid retry sends, read once for every offer that binds one.
+    let requestDigest: Promise<string | undefined> | undefined
     // Set when a 402 answers a push payment the client or caller already broadcast.
     let pushedPayment: PaymentOutcomeUnknownError | undefined = getInitialBroadcastPayment(
       methods,
@@ -652,7 +656,29 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
             orderChallenges,
         )
-        const selected = orderedCandidates[0]
+        // A Challenge that binds another body's digest was issued for another request: skip it
+        // before any hook or Credential, so a later offer that matches is paid. The Challenge of
+        // the Credential sent last is not checked again, so that Credential can be sent again.
+        let selected: (typeof orderedCandidates)[number] | undefined
+        for (const candidate of orderedCandidates) {
+          const { digest } = candidate.challenge
+          if (
+            digest === undefined ||
+            (sentCredential !== undefined &&
+              sentCredential.method === candidate.method &&
+              sentCredential.key === retryKey(candidate.challenge))
+          ) {
+            selected = candidate
+            break
+          }
+          requestDigest ??= readRequestDigest(initialRequest.input, fetchInit as RequestInit)
+          const expected = await requestDigest
+          // A body that can't be read again isn't checked: it can't be sent again either.
+          if (expected === undefined || normalizeBodyDigest(digest) === expected) {
+            selected = candidate
+            break
+          }
+        }
         if (!selected) {
           await settleAttempt(preparedCredential, {
             challenges,
@@ -662,6 +688,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           // A post-payment 402 with no actionable challenge (e.g. rejected credential)
           // is the server's final answer, not a new challenge round.
           if (retry > 0) return response
+          if (orderedCandidates.length > 0)
+            throw new Error(
+              'Refusing to pay a Challenge whose digest does not match the request body.',
+            )
           throw new Error(
             Challenge.withSkippedChallenges(
               AcceptPayment.noMethodFoundMessage(challenges, methods, context),
@@ -1798,6 +1828,28 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
     current = current[MPPX_FETCH_WRAPPER] as WrappedFetch
   }
   return current as typeof globalThis.fetch
+}
+
+/**
+ * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Returns
+ * `undefined` when that body can't be read again, such as a stream.
+ */
+async function readRequestDigest(
+  input: RequestInfo | URL,
+  init: RequestInit,
+): Promise<string | undefined> {
+  try {
+    // `body: null` in `init` keeps the Request's body, as `fetch` does.
+    if (init.body != null) {
+      if (isSingleUseBody(init.body)) return undefined
+      return BodyDigest.compute(new Uint8Array(await new Response(init.body).arrayBuffer()))
+    }
+    if (!(input instanceof Request) || input.body === null) return BodyDigest.compute('')
+    if (input.bodyUsed) return undefined
+    return BodyDigest.compute(new Uint8Array(await input.clone().arrayBuffer()))
+  } catch {
+    return undefined
+  }
 }
 
 /** Whether `init` sends a stream body, which can't be sent again without buffering it. */
