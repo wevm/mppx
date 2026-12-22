@@ -16,7 +16,7 @@
     "mppx": "latest",
     "tsx": "^4.23.15",
     "typescript": "catalog:",
-    "viem": "2.58.10",
+    "viem": "2.58.13",
     "vite": "^8.3.0",
     "wrangler": "^4.157.0"
   }
