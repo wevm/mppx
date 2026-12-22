@@ -90,6 +90,42 @@ describe('Fetch.from: Challenge digest', () => {
     expect(paid()).toEqual(['Payment b'])
   })
 
+  test('checks a digest against a FormData upload larger than 1 MiB', async () => {
+    const form = () => {
+      const form = new FormData()
+      form.append('file', new Blob([new Uint8Array(1_100_000)]))
+      return form
+    }
+    const refused = setup([challengeHeader('a', BodyDigest.compute('{"op":"delete"}'))])
+    await expect(refused.fetch(url, { body: form(), method: 'POST' })).rejects.toThrow(
+      'Refusing to pay a Challenge whose digest does not match the request body.',
+    )
+    expect(refused.createCredential).not.toHaveBeenCalled()
+
+    // The server binds the digest of the multipart bytes it receives, as mppx routes do.
+    const sent: string[] = []
+    const fetch = Fetch.from({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init)
+        const auth = request.headers.get('authorization')
+        if (auth) return (sent.push(auth), new Response('OK'))
+        const digest = BodyDigest.compute(new Uint8Array(await request.arrayBuffer()))
+        const headers = { 'www-authenticate': challengeHeader('a', digest) }
+        return new Response(null, { headers, status: 402 })
+      }) as typeof globalThis.fetch,
+      methods: [
+        {
+          context: undefined,
+          createCredential: async () => 'Payment a',
+          intent: 'test',
+          name: 'test',
+        } as never,
+      ],
+    })
+    expect((await fetch(url, { body: form(), method: 'POST' })).status).toBe(200)
+    expect(sent).toEqual(['Payment a'])
+  })
+
   test('pays a Challenge that binds the body of a Request input', async () => {
     const { fetch, paid } = setup([challengeHeader('a', BodyDigest.compute(body))])
     const response = await fetch(new Request(url, { body, method: 'POST' }))

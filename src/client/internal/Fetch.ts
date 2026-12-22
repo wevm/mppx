@@ -677,7 +677,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             resolveRequestSignal(input, init),
           )
           const expected = await requestDigest
-          // A body that can't be read again isn't checked: it can't be sent again either.
+          // A body that isn't read isn't checked: the client returns the 402 for it unpaid.
           if (expected === undefined || normalizeBodyDigest(digest) === expected) {
             selected = candidate
             break
@@ -1186,7 +1186,11 @@ export declare namespace from {
       | 'never'
       | { origins: readonly string[] }
       | undefined
-    /** Custom fetch function to wrap. Defaults to `globalThis.fetch`. */
+    /**
+     * Custom fetch function to wrap. Defaults to `globalThis.fetch`. A Challenge's `digest` is
+     * checked against the request body passed to this function, so a function that re-encodes
+     * request bodies (such as compressing them) belongs in front of this wrapper, not inside it.
+     */
     fetch?: typeof globalThis.fetch
     /** Identity provers applied to every in-scope HTTP attempt. */
     identity?: IdentityClient.Client | undefined
@@ -1844,10 +1848,10 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
 }
 
 /**
- * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Strings are
- * hashed as they are. Returns `undefined` for any other body this client doesn't pay for, so it
- * isn't read: one larger than 1 MiB, a stream, or a Request body still uploading after the
- * inspection timeout or aborted.
+ * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Strings and
+ * buffers (including an encoded FormData) are hashed in place. Returns `undefined` for a body this
+ * client leaves unpaid, without reading it: a stream, a Blob larger than 1 MiB, or a Request body
+ * larger than 1 MiB, still uploading after the inspection timeout, aborted or already read.
  */
 async function readRequestDigest(
   input: RequestInfo | URL,
@@ -1861,14 +1865,9 @@ async function readRequestDigest(
       if (typeof body === 'string') return BodyDigest.compute(body)
       if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
         return BodyDigest.compute(body.toString())
-      if (isArrayBuffer(body) || ArrayBuffer.isView(body)) {
-        if (body.byteLength > maxInspectionBytes) return undefined
-        return BodyDigest.compute(
-          isArrayBuffer(body)
-            ? new Uint8Array(body)
-            : new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
-        )
-      }
+      if (isArrayBuffer(body)) return BodyDigest.compute(new Uint8Array(body))
+      if (ArrayBuffer.isView(body))
+        return BodyDigest.compute(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
       // A Blob: the native size getter checks the brand and throws for any other body.
       const size = Reflect.get(Blob.prototype, 'size', body)
       if (typeof size !== 'number' || size > maxInspectionBytes) return undefined
