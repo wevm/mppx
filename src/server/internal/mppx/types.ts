@@ -144,7 +144,7 @@ export type SettlementFailedContext<method extends Method.Method = Method.Method
   trigger: 'close' | 'scheduled'
 }>
 
-/** Context passed to `onChallengeCreated`. */
+/** Context passed to `challenge.created` handlers. */
 export type ChallengeContext<
   method extends Method.Method = Method.Method,
   transport extends Transport.AnyTransport = Transport.AnyTransport,
@@ -158,7 +158,7 @@ export type ChallengeContext<
   request: z.output<method['schema']['request']>
 }>
 
-/** Context passed to `onPaymentFailed`. */
+/** Context passed to `payment.failed` handlers. */
 export type PaymentFailedContext<
   method extends Method.Method = Method.Method,
   transport extends Transport.AnyTransport = Transport.AnyTransport,
@@ -181,7 +181,7 @@ export type PaymentFailedContext<
   submittedChallenge?: Challenge.Challenge | undefined
 }>
 
-/** Context passed to `onPaymentSuccess`. */
+/** Context passed to `payment.success` handlers. */
 export type PaymentSuccessContext<
   method extends Method.Method = Method.Method,
   transport extends Transport.AnyTransport = Transport.AnyTransport,
@@ -252,30 +252,6 @@ export type Mppx<
     name: name,
     handler: ServerEventHandler<FlattenMethods<methods>, transport, name>,
   ): Unsubscribe
-  /**
-   * Register a handler for issued payment challenges.
-   *
-   * @deprecated Use `mppx.on('challenge.created', handler)`. Will be removed in a later release.
-   */
-  onChallengeCreated(
-    handler: ServerEventHandler<FlattenMethods<methods>, transport, 'challenge.created'>,
-  ): Unsubscribe
-  /**
-   * Register a handler for failed submitted payment credentials.
-   *
-   * @deprecated Use `mppx.on('payment.failed', handler)`. Will be removed in a later release.
-   */
-  onPaymentFailed(
-    handler: ServerEventHandler<FlattenMethods<methods>, transport, 'payment.failed'>,
-  ): Unsubscribe
-  /**
-   * Register a handler for successful verified payments.
-   *
-   * @deprecated Use `mppx.on('payment.success', handler)`. Will be removed in a later release.
-   */
-  onPaymentSuccess(
-    handler: ServerEventHandler<FlattenMethods<methods>, transport, 'payment.success'>,
-  ): Unsubscribe
 } & (transport extends Transport.Http | Transport.Mcp | Transport.McpSdk
   ? {
       /**
@@ -297,8 +273,8 @@ export type Mppx<
        *
        * const mppx = Mppx.create({
        *   methods: [
-       *     tempo.charge({ currency: USDC, recipient: '0x...' }),
-       *     stripe.charge({
+       *     tempo.charge({ currencies: [USDC], recipient: '0x...' }),
+       *     stripe.spt({
        *       client: stripeClient,
        *       networkId: 'internal',
        *       currency: 'usd',
@@ -336,33 +312,6 @@ export type Mppx<
     challenge: ChallengeHandlers<FlattenMethods<methods>>
 
     /**
-     * Verify a credential string or object end-to-end: deserialize,
-     * HMAC-check, match to a registered method, validate payload schema,
-     * check expiry, and call the method's broadcast or legacy verify function.
-     *
-     * Method verification can broadcast payments and persist state. For example,
-     * subscription credentials may activate or renew a subscription. Failed
-     * standalone verification emits `payment.failed` once a credential challenge
-     * can be parsed; strings that cannot be deserialized have no challenge
-     * context to report.
-     *
-     * Requires a configured realm or trusted route context.
-     * @deprecated Use `broadcastCredential()` instead. This legacy name maps
-     * to the same mutating operation and does not provide validation-only
-     * semantics.
-     *
-     * @example
-     * ```ts
-     * const receipt = await mppx.verifyCredential('eyJjaGFsbGVuZ2...')
-     * const receipt = await mppx.verifyCredential(credential)
-     * const receipt = await mppx.verifyCredential(credential, { request: { amount: '1000' } })
-     * ```
-     */
-    verifyCredential(
-      credential: string | Credential.Credential,
-      options?: VerifyCredentialOptions | undefined,
-    ): Promise<Receipt.Receipt>
-    /**
      * Validate a credential without consuming or broadcasting it.
      * Requires a configured/explicit realm or a trusted captured request URL.
      *
@@ -378,8 +327,14 @@ export type Mppx<
      * Re-validates and broadcasts a credential, returning a receipt.
      * Requires a configured/explicit realm or a trusted captured request URL.
      *
-     * `verifyCredential()` is retained as a backwards-compatible alias for
-     * this mutating path.
+     * Broadcasting can settle payments and persist state. For example,
+     * subscription credentials may activate or renew a subscription. A failure
+     * emits `payment.failed` once a credential challenge can be parsed.
+     *
+     * @example
+     * ```ts
+     * const receipt = await mppx.broadcastCredential(credential, { request: { amount: '1000' } })
+     * ```
      */
     broadcastCredential(
       credential: string | Credential.Credential,

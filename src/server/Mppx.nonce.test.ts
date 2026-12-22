@@ -23,7 +23,7 @@ function setup() {
         request: z.object({ amount: z.string(), currency: z.string() }),
       },
     }),
-    { verify },
+    { broadcast: verify },
   )
   return { method, verify, mppx: Mppx.create({ methods: [method], realm, secretKey }) }
 }

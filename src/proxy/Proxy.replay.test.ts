@@ -284,7 +284,7 @@ describe('replay review fixes', () => {
           request: z.object({ amount: z.string() }),
         },
       }),
-      { verify },
+      { broadcast: verify },
     )
     const mppx = Mppx.create({
       methods: [method],

@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from 'vp/test'
 import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
 import type { AnyServer } from '../../Method.js'
+import * as MethodEvents from '../../server/internal/methodEvents.js'
 import * as Store from '../../Store.js'
 import * as TempoCharge from '../../tempo/server/Charge.js'
 import * as TempoSession from '../../tempo/session/server/Session.js'
@@ -768,56 +769,6 @@ describe('stripe.create() custom hook composition', () => {
     expect(broadcast).not.toHaveBeenCalled()
   })
 
-  test('resolves PaymentIntent options before a legacy verify hook', async () => {
-    const client = createMockStripeClient()
-    const calls: string[] = []
-    const verify = vi.fn(async () => {
-      calls.push('verify')
-      return {
-        method: 'solana',
-        reference: '0xsolhash',
-        status: 'success' as const,
-        timestamp: new Date().toISOString(),
-      }
-    })
-    const paymentIntentOptions = vi.fn(({ request }) => {
-      calls.push('resolve')
-      expect(request.amount).toBe('500000')
-      return { metadata: { order: 'order_123' } }
-    })
-    const mp = createStripe({
-      client,
-      networkId: 'test-profile',
-      livemode: false,
-      depositAddresses: { tempo: '0xtempoaddr', solana: 'SOLaddr' },
-    })
-    const methods = mp.defaultMethods().additional({
-      solana: (_address) =>
-        ({
-          name: 'solana',
-          intent: 'charge',
-          schema: {
-            credential: { payload: { parse: (x: unknown) => x } },
-            request: { parse: (x: unknown) => x },
-          },
-          verify,
-        }) as AnyServer,
-    })
-    const method = findMethod(methods, 'solana', 'charge')
-    const request = await method.request!({ request: { amount: '10000', paymentIntentOptions } })
-
-    await method.verify({
-      credential: {
-        challenge: { id: 'challenge_123', request: { amount: '500000' } },
-        payload: {},
-      },
-      request,
-    } as never)
-
-    expect(calls).toEqual(['resolve', 'verify'])
-    expect(request.paymentIntentOptions).toEqual({ metadata: { order: 'order_123' } })
-  })
-
   test('keeps PaymentIntent options out of custom rail lifecycle hooks', async () => {
     const client = createMockStripeClient()
     const parseStrictRequest = (request: Record<string, unknown>) => {
@@ -829,15 +780,6 @@ describe('stripe.create() custom hook composition', () => {
       return {} as never
     })
     const broadcast = vi.fn(async ({ request }: { request: Record<string, unknown> }) => {
-      parseStrictRequest(request)
-      return {
-        method: 'solana',
-        reference: '0xsolhash',
-        status: 'success' as const,
-        timestamp: new Date().toISOString(),
-      }
-    })
-    const verify = vi.fn(async ({ request }: { request: Record<string, unknown> }) => {
       parseStrictRequest(request)
       return {
         method: 'solana',
@@ -867,7 +809,6 @@ describe('stripe.create() custom hook composition', () => {
           broadcast,
           respond,
           validate,
-          verify,
         }) as AnyServer,
     })
     const method = findMethod(methods, 'solana', 'charge')
@@ -883,11 +824,9 @@ describe('stripe.create() custom hook composition', () => {
     const context = { credential, request } as never
     await method.validate!(context)
     const receipt = await method.broadcast!(context)
-    await method.verify(context)
     await method.respond!({ credential, receipt, request } as never)
     expect(validate).toHaveBeenCalledOnce()
     expect(broadcast).toHaveBeenCalledOnce()
-    expect(verify).toHaveBeenCalledOnce()
     expect(respond).toHaveBeenCalledOnce()
   })
 
@@ -1172,9 +1111,9 @@ describe('Stripe session settlement recording', () => {
     const mp = createStripe({ client, networkId: 'test-profile', livemode: true, store })
     const session = vi.spyOn(TempoSession, 'session')
     try {
-      mp.tempo.session({ recipient })
+      const method = mp.tempo.session({ recipient })
       expect(session.mock.calls.at(-1)![0]!.store).toBe(store)
-      await session.mock.calls.at(-1)![0]!.onSessionSettlement!(event)
+      await MethodEvents.get(method)!.emit('settlement.success', event)
       expect(client.paymentIntents.create).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           amount: 1,
@@ -1256,8 +1195,9 @@ describe('Stripe session settlement recording', () => {
     })
     const session = vi.spyOn(TempoSession, 'session')
     try {
-      mp.defaultMethods().additional({ tempo: { session: {} } })
-      await session.mock.calls.at(-1)![0]!.onSessionSettlement!(event)
+      const methods = mp.defaultMethods().additional({ tempo: { session: {} } })
+      const method = methods.find(({ intent }) => intent === 'session')!
+      await MethodEvents.get(method)!.emit('settlement.success', event)
       expect(client.paymentIntents.create).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           amount: 1,
@@ -1383,7 +1323,7 @@ describe('stripe.create() minimum amount', () => {
         },
       }),
       {
-        async verify() {
+        async broadcast() {
           return {
             method: 'solana',
             reference: 'ref',

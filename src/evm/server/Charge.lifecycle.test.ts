@@ -19,7 +19,6 @@ async function fixture(protocol: 'mpp' | 'x402') {
   const state = { valid: true, verifications: 0 }
   const method = evm.charge({
     currency: evm.assets.base.USDC,
-    onPaymentSuccess: ({ payer }) => void payers.push(payer),
     recipient,
     x402: {
       facilitator: {
@@ -35,7 +34,7 @@ async function fixture(protocol: 'mpp' | 'x402') {
     },
   })
   const server = Mppx.create({ methods: [method], realm, secretKey })
-  server.onPaymentSuccess(({ payer }) => void payers.push(payer))
+  server.on('payment.success', ({ payer }) => void payers.push(payer))
   const request = new Request('https://example.test/paid')
   const route = server.charge({ amount: '0.25', scope: 'job' })
   const offered = await route(request)
@@ -125,6 +124,6 @@ describe.each(['mpp', 'x402'] as const)('EVM validation lifecycle (%s)', (protoc
     expect(paid.status).toBe(200)
     await context.server.broadcastCredential(await context.credential(), context.routeOptions)
 
-    expect(context.payers).toEqual(Array(4).fill(account.address))
+    expect(context.payers).toEqual(Array(2).fill(account.address))
   })
 })

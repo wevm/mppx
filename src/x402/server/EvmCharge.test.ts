@@ -43,7 +43,7 @@ function createMppx(options?: { routeBinding?: 'required' | 'resource' | undefin
   const mppx = Mppx.create({
     methods: [
       evm({
-        currency: evm.assets.baseSepolia.USDC,
+        currencies: [evm.assets.baseSepolia.USDC],
         recipient,
         x402: {
           facilitator,
@@ -655,7 +655,7 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: depositAddress,
           x402: { facilitator, extra: { tempoSettlement: tempoPayout } },
         }),
@@ -687,7 +687,7 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: depositAddress,
           x402: { facilitator, extra: { routingHint: undefined, tempoSettlement: tempoPayout } },
         }),
@@ -711,7 +711,7 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { facilitator, extra: { name: 'Fake', version: '9', assetTransferMethod: 'x' } },
         }),
@@ -734,7 +734,7 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: await evm.facilitatorPayTo(facilitator, { network: 'eip155:84532' }),
           x402: { facilitator, extra: { tempoSettlement: tempoPayout } },
         }),
@@ -771,7 +771,7 @@ describe('x402 evm charge facilitator extra and payTo', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: depositAddress,
           x402: { facilitator, extra: { tempoSettlement: tempoPayout } },
         }),
@@ -779,7 +779,7 @@ describe('x402 evm charge facilitator extra and payTo', () => {
       secretKey,
     })
     const receipts: Receipt.Receipt[] = []
-    mppx.onPaymentSuccess(({ receipt }) => void receipts.push(receipt as Receipt.Receipt))
+    mppx.on('payment.success', ({ receipt }) => void receipts.push(receipt as Receipt.Receipt))
     const route = mppx.evm.charge({ amount: '0.25' })
 
     const challenged = await route(request('https://example.com/paid'))
@@ -802,7 +802,9 @@ describe('x402 evm charge facilitator extra and payTo', () => {
   test('PAYMENT-RESPONSE omits extensions when the facilitator returns none', async () => {
     const { facilitator } = createDepositFacilitator()
     const mppx = Mppx.create({
-      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      methods: [
+        evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
+      ],
       secretKey,
     })
     const route = mppx.evm.charge({ amount: '0.25' })
@@ -883,7 +885,7 @@ describe('x402 evm charge extensions', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           // A declared `mppx` extension can't replace the route binding.
           x402: { extensions: { bazaar, mppx: bazaar }, facilitator },
@@ -921,7 +923,9 @@ describe('x402 evm charge extensions', () => {
   test("the facilitator gets a third-party client's echoed extensions and resource", async () => {
     const { facilitator, payloads } = createRecordingFacilitator()
     const mppx = Mppx.create({
-      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      methods: [
+        evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
+      ],
       secretKey,
     })
     const route = mppx.evm.charge({ amount: '0.25' })
@@ -946,7 +950,9 @@ describe('x402 evm charge extensions', () => {
   test('a payload that echoes extensions without a resource reaches the facilitator with the route resource', async () => {
     const { facilitator, payloads } = createRecordingFacilitator()
     const mppx = Mppx.create({
-      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      methods: [
+        evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
+      ],
       secretKey,
     })
     const route = mppx.evm.charge({ amount: '0.25' })
@@ -973,7 +979,7 @@ describe('x402 evm charge extensions', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             extensions: { bazaar },
@@ -1015,7 +1021,9 @@ describe('x402 evm charge extensions', () => {
   test('the facilitator gets the resource without the request query string', async () => {
     const { facilitator, payloads } = createRecordingFacilitator()
     const mppx = Mppx.create({
-      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      methods: [
+        evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
+      ],
       secretKey,
     })
     const route = mppx.evm.charge({ amount: '0.25' })
@@ -1046,11 +1054,11 @@ describe('x402 evm charge extensions', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { extensions: { bazaar }, facilitator },
         }),
-        evm({ currency: evm.assets.base.USDC, recipient, x402: { facilitator } }),
+        evm({ currencies: [evm.assets.base.USDC], recipient, x402: { facilitator } }),
       ],
       secretKey,
     })
@@ -1073,12 +1081,12 @@ describe('x402 evm charge extensions', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { extensions: { bazaar }, facilitator },
         }),
         evm({
-          currency: evm.assets.base.USDC,
+          currencies: [evm.assets.base.USDC],
           recipient,
           x402: { extensions: { bazaar: { ...bazaar, schema: {} } }, facilitator },
         }),
@@ -1108,7 +1116,7 @@ describe('x402 evm charge Tempo facilitator recipient binding (nonce-v1)', () =>
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             extra: { tempoSettlement, tempoSettlementBinding: 'nonce-v1' },
@@ -1209,7 +1217,9 @@ describe('x402 evm charge facilitator rejections', () => {
     settle: () => Promise<x402_Types.SettleResponse>
   }) {
     const mppx = Mppx.create({
-      methods: [evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator } })],
+      methods: [
+        evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
+      ],
       secretKey,
     })
     const route = mppx.evm.charge({ amount: '0.25' })
@@ -1298,7 +1308,7 @@ describe('x402 evm charge facilitator network check', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           ...(options.settle && {
             settle: async () => ({ reference: `0x${'1'.repeat(64)}` }),
@@ -1400,7 +1410,7 @@ describe('x402 evm charge facilitator network check', () => {
           evm({
             authorization: { name: 'USDC', version: '2' },
             chainId: 84532,
-            currency: evm.assets.baseSepolia.USDC,
+            currencies: [evm.assets.baseSepolia.USDC],
             recipient,
             x402,
           }),
@@ -1573,7 +1583,7 @@ describe('x402 evm charge with settle: after-handler', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -1692,7 +1702,7 @@ describe('x402 evm charge with settle: after-handler', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { facilitator, maxTimeoutSeconds: 30 },
         }),
@@ -1727,7 +1737,7 @@ describe('x402 evm charge with settle: after-handler', () => {
     const custom = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           async settle() {
             return { reference: `0x${'00'.repeat(32)}` }
@@ -1761,7 +1771,7 @@ describe('x402 evm charge with settle: after-handler', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -1837,7 +1847,7 @@ describe('x402 evm charge with settle: after-handler', () => {
         },
       }),
       {
-        async verify() {
+        async broadcast() {
           return {
             method: 'custom',
             reference: 'ref',
@@ -1864,7 +1874,7 @@ describe('x402 evm charge with settle: after-handler', () => {
         },
       }),
       {
-        async verify() {
+        async broadcast() {
           return {
             method: 'custom',
             reference: 'ref',
@@ -1877,7 +1887,7 @@ describe('x402 evm charge with settle: after-handler', () => {
     const grouped = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { facilitator: createFacilitator().facilitator },
         }),

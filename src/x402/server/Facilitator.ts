@@ -134,7 +134,7 @@ export function http(url: string, options?: HttpOptions | undefined): Types.Faci
  * @example
  * ```ts
  * evm({
- *   currency: evm.assets.base.USDC,
+ *   currencies: [evm.assets.base.USDC],
  *   recipient: await x402.Facilitator.payTo(FACILITATOR_URL, { network: 'eip155:8453' }),
  *   x402: { facilitator: FACILITATOR_URL, extra: { tempoSettlement: '0x…' } },
  * })

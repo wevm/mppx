@@ -1,4 +1,4 @@
-import { usdc } from 'viem/tokens'
+import { type Token, usdc } from 'viem/tokens'
 import { describe, expect, test } from 'vp/test'
 
 import * as Assets from './Assets.js'
@@ -105,7 +105,7 @@ describe('x402 assets', () => {
         addresses: { 1: '0x1111111111111111111111111111111111111111' },
         decimals: 6,
       },
-    ) as unknown as Assets.ViemToken
+    ) as unknown as Token
 
     expect(() =>
       Assets.fromToken(tokenWithoutName, {

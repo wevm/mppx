@@ -967,6 +967,7 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
     if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
     throw new Error(
       `Credential for challenge ${credential.challenge.id} would be too large to send, so it was not paid.`,
+      { cause: error },
     )
   }
 }

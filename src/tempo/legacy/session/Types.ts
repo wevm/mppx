@@ -68,24 +68,3 @@ export type LegacyVoucher = SessionVoucher
 
 /** Legacy smart-contract-backed voucher with EIP-712 signature. */
 export type LegacySignedVoucher = SessionSignedVoucher
-
-/** @deprecated Use {@link LegacyVoucher}. */
-export type Voucher = LegacyVoucher
-
-/** @deprecated Use {@link LegacySignedVoucher}. */
-export type SignedVoucher = LegacySignedVoucher
-
-/** @deprecated Use {@link LegacyOpenCredentialPayload}. */
-export type OpenCredentialPayload = LegacyOpenCredentialPayload
-
-/** @deprecated Use {@link LegacyTopUpCredentialPayload}. */
-export type TopUpCredentialPayload = LegacyTopUpCredentialPayload
-
-/** @deprecated Use {@link LegacyVoucherCredentialPayload}. */
-export type VoucherCredentialPayload = LegacyVoucherCredentialPayload
-
-/** @deprecated Use {@link LegacyCloseCredentialPayload}. */
-export type CloseCredentialPayload = LegacyCloseCredentialPayload
-
-/** @deprecated Use {@link LegacySessionCredentialPayload}. */
-export type SessionCredentialPayload = LegacySessionCredentialPayload

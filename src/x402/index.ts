@@ -1,5 +1,3 @@
-/** @deprecated Use `assets` instead. */
-export * as Assets from './Assets.js'
 export * as Header from './internal/Header.js'
 export * as Siwx from './internal/Siwx.js'
 export * as Types from './internal/Types.js'

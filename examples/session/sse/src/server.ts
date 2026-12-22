@@ -49,7 +49,7 @@ function createMppx(env: Env) {
     methods: [
       tempo.session({
         account,
-        currency,
+        currencies: [currency],
         getClient: () => client,
         store: Store.durableObject(env.MPPX_STORE),
         chainId: Chain.testnet.id,

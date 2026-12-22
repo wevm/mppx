@@ -100,7 +100,6 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
   const {
     amount,
     canOffer,
-    onPaymentSuccess,
     currency,
     decimals,
     description,
@@ -391,17 +390,15 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       return (await canOffer?.(context)) ?? true
     },
 
-    onPaymentSuccess,
-
     stableBinding: chargeBinding,
 
-    async verify({ credential, envelope, request }) {
+    async broadcast({ credential, envelope, request }) {
       const { challenge } = credential
       const { paymentIntentOptions: paymentIntentOptionsInput, ...methodRequest } = request
       const resolvedRequest = (() => {
         const parsed = Methods.charge.schema.request.safeParse(methodRequest)
         if (parsed.success) return parsed.data
-        // verifyCredential() passes the HMAC-bound challenge request, which is
+        // broadcastCredential() passes the HMAC-bound challenge request, which is
         // already in canonical output form and should not be transformed again.
         return methodRequest as unknown as z.output<typeof Methods.charge.schema.request>
       })()

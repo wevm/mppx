@@ -21,7 +21,7 @@ test.each(['factory', 'payment'] as const)(
       methods: [
         tempo.charge({
           store: Store.memory(),
-          currency: '0x20c0000000000000000000000000000000000000',
+          currencies: ['0x20c0000000000000000000000000000000000000'],
           recipient: '0x0000000000000000000000000000000000000001',
         }),
       ],
@@ -100,7 +100,7 @@ test.each(['Agent-Signature', 'Signature-Input'])(
       methods: [
         tempo.charge({
           store: Store.memory(),
-          currency: '0x20c0000000000000000000000000000000000000',
+          currencies: ['0x20c0000000000000000000000000000000000000'],
           recipient: '0x0000000000000000000000000000000000000001',
         }),
       ],
@@ -265,7 +265,7 @@ test('Express fails a route with digest when no body parser provides the body', 
     methods: [
       tempo.charge({
         store: Store.memory(),
-        currency: '0x20c0000000000000000000000000000000000000',
+        currencies: ['0x20c0000000000000000000000000000000000000'],
         recipient: '0x0000000000000000000000000000000000000001',
       }),
     ],

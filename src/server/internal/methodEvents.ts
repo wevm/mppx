@@ -9,6 +9,11 @@ export type Dispatcher = {
 /** @internal Forwards a method's events to every `Mppx` instance it is configured on. */
 export type Emitter = {
   emit(name: Name, payload: object): Promise<void>
+  /**
+   * Calls `listener` with each event before it is forwarded, for as long as the method lives,
+   * whether or not an `Mppx` instance is configured with it. Listener errors are ignored.
+   */
+  listen(listener: (name: Name, payload: object) => unknown): void
   /** Number of live subscriptions. */
   size(): number
   subscribe(dispatcher: Dispatcher, method: Readonly<{ intent: string; name: string }>): void
@@ -26,12 +31,20 @@ export function create(): Emitter {
   // Held weakly so a method shared by short-lived `Mppx` instances does not keep them alive. A
   // collected instance's entry is removed when it is collected, so the set tracks live instances.
   const subscribers = new Set<Subscriber>()
+  const listeners = new Set<(name: Name, payload: object) => unknown>()
   const subscribed = new WeakSet<Dispatcher>()
   const registry = new FinalizationRegistry<Subscriber>((subscriber) => {
     subscribers.delete(subscriber)
   })
   return {
     async emit(name, payload) {
+      for (const listener of listeners) {
+        try {
+          await listener(name, payload)
+        } catch {
+          // Errors are isolated: listeners cannot break the flow that emitted the event.
+        }
+      }
       for (const subscriber of [...subscribers]) {
         const dispatcher = subscriber.dispatcher.deref()
         if (!dispatcher) {
@@ -44,6 +57,9 @@ export function create(): Emitter {
           Object.freeze({ ...payload, method: subscriber.method }) as never,
         )
       }
+    },
+    listen(listener) {
+      listeners.add(listener)
     },
     size() {
       return subscribers.size

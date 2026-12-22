@@ -35,7 +35,6 @@ export function charge(parameters: charge.NativeConfig): Method.AnyServer {
     {
       ...(config.x402.siwx ? { authorize: siwxAuthorize(config.x402.siwx) } : {}),
       canOffer: parameters.canOffer,
-      onPaymentSuccess: parameters.onPaymentSuccess,
       defaults: {
         chainId: config.chainId,
         currency: config.currency,

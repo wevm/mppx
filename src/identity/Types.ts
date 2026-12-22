@@ -3,14 +3,6 @@ import type * as Credential from '../Credential.js'
 import type { MaybePromise } from '../internal/types.js'
 
 /**
- * When a verifier runs on the server.
- *
- * @deprecated Every verifier runs at the `request` stage. Use `identity: { payment }` with an
- * {@link PaymentCheck} for checks on the paid retry.
- */
-export type Stage = 'request' | 'payment'
-
-/**
  * The fixed status of a rejected identity outcome. Each maps to one HTTP status code
  * (`Identity.Status.codes`), and the highest in `Identity.Status.precedence` decides
  * when several verifiers reject.
@@ -33,13 +25,6 @@ export type Verification<value = unknown> =
   | { readonly status: 'valid'; readonly value: value }
   | {
       readonly status: 'missing'
-      /**
-       * HTTP status of the rejection.
-       *
-       * @deprecated Return `status: 'forbidden'` or `'unavailable'` instead. Still honored when set:
-       * 403 maps to `forbidden`, 503 to `unavailable`, and any other code is sent as is.
-       */
-      readonly code?: number | undefined
       /** Headers returned to the client, such as a protocol challenge. */
       readonly headers?: HeadersInit | undefined
       /** Human-readable reason. */
@@ -47,13 +32,6 @@ export type Verification<value = unknown> =
     }
   | {
       readonly status: 'invalid'
-      /**
-       * HTTP status of the rejection.
-       *
-       * @deprecated Return `status: 'forbidden'` or `'unavailable'` instead. Still honored when set:
-       * 403 maps to `forbidden`, 503 to `unavailable`, and any other code is sent as is.
-       */
-      readonly code?: number | undefined
       /** Headers returned to the client, such as a protocol error object. */
       readonly headers?: HeadersInit | undefined
       /** Human-readable reason. */
@@ -82,19 +60,6 @@ export type ProtocolHeaders = {
 export type Verifier<value = unknown> = {
   /** Headers the protocol sends, such as a bearer proof, stripped by a proxy. */
   readonly headers?: ProtocolHeaders | undefined
-  /**
-   * When the verifier runs.
-   *
-   * @deprecated Omit it. `'request'` is accepted; `'payment'` throws: use `identity: { payment }`.
-   */
-  readonly stage?: Stage | undefined
-  /**
-   * @deprecated Ignored. Payment-stage verifiers were replaced by `identity: { payment }`, whose
-   * `requires` is sent in the 402's `Identity-Required` header.
-   */
-  readonly challenge?:
-    | ((request: Request, context: { readonly nonce: string }) => unknown)
-    | undefined
   /**
    * The verifier reads its credential from `Authorization`. A route that uses it needs a server
    * created with `requiresAuth: true`, so Payment Credentials travel in `Payment-Authorization`.

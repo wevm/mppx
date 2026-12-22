@@ -14,5 +14,3 @@ export * as Tap from './tap/index.js'
 export * as WebBotAuth from './web-bot-auth/index.js'
 /** World ID: agents approved by a World ID-verified human, through World IdP (OpenID Connect). */
 export * as World from './world/index.js'
-export * from './Constants.js'
-export type * from './Types.js'

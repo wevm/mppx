@@ -2,7 +2,6 @@ export * as Attribution from './Attribution.js'
 export * as Proof from './Proof.js'
 export * as Methods from './Methods.js'
 export * as Session from './session/index.js'
-export * as SessionLegacy from './legacy/index.js'
 export * as Subscription from './subscription/index.js'
 /** A fee payer refused to co-sign a fee-sponsored transaction; read its `reason` and `details`. */
 export { FeePayerValidationError } from './internal/fee-payer.js'

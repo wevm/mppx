@@ -407,7 +407,7 @@ describe('tempo.subscription', () => {
 
     const mppx = Mppx.create({ methods: [method], realm, secretKey })
     const onPaymentSuccess = vi.fn()
-    mppx.onPaymentSuccess(onPaymentSuccess)
+    mppx.on('payment.success', onPaymentSuccess)
     const challengeResult = await mppx.tempo.subscription({})(
       new Request('https://example.com/resource', {
         headers: { 'X-Subscription-Key': subscriptionKey },
@@ -870,7 +870,7 @@ describe('tempo.subscription', () => {
     expect((await subscriptions.getByKey(subscriptionKey))?.lastChargedPeriod).toBeGreaterThan(0)
   })
 
-  test('verifyCredential activates a subscription credential with a canonical challenge request', async () => {
+  test('broadcastCredential activates a subscription credential with a canonical challenge request', async () => {
     const store = Store.memory()
     const { client } = createBillingClient([hashActivate])
     const method = subscription({
@@ -894,7 +894,7 @@ describe('tempo.subscription', () => {
     if (!generatedAccessKey) throw new Error('expected generated access key')
     const credential = await createCredential(challenge, rootAccount.address, generatedAccessKey)
 
-    const receipt = await mppx.verifyCredential(credential)
+    const receipt = await mppx.broadcastCredential(credential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.reference).toBe(hashActivate)

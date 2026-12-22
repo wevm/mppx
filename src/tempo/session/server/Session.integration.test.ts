@@ -10,6 +10,7 @@ import {
 } from 'viem/tempo'
 import { describe, expect, test } from 'vp/test'
 import { tempoNetworkConfig } from '~test/config.js'
+import { validateAndBroadcast } from '~test/Method.js'
 import { accounts, asset, chain, client } from '~test/tempo/viem.js'
 
 import * as Store from '../../../Store.js'
@@ -118,7 +119,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
     })
     if (payload.action !== 'open') throw new Error('expected open payload')
 
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: {
         challenge: {
           id: 'chain-open-challenge',
@@ -166,7 +167,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
       token: asset,
     })
     if (openPayload.action !== 'open') throw new Error('expected open payload')
-    await method.verify({
+    await validateAndBroadcast(method, {
       credential: {
         challenge: {
           id: 'chain-topup-open',
@@ -184,7 +185,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
       uint96(700n),
       chain.id,
     )
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: {
         challenge: {
           id: 'chain-topup',
@@ -248,7 +249,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
     })
     const payload = await createVoucherPayload(client, payer, descriptor, uint96(300n), chain.id)
 
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: {
         challenge: {
           id: 'chain-challenge',
@@ -374,7 +375,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
     } as never
 
     const voucher = await createVoucherPayload(client, payer, descriptor, uint96(300n), chain.id)
-    await method.verify({
+    await validateAndBroadcast(method, {
       credential: { challenge, payload: voucher, source: sourceFor() },
       request: sessionRequest(channelId) as never,
     })
@@ -384,7 +385,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
     })
 
     const close = await createClosePayload(client, payer, descriptor, uint96(300n), chain.id)
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: { challenge, payload: close },
       request: sessionRequest(channelId) as never,
     })
@@ -504,7 +505,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
     })
     const payload = await createClosePayload(client, payer, descriptor, uint96(300n), chain.id)
 
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: {
         challenge: {
           id: 'chain-sponsored-close',
@@ -565,7 +566,7 @@ describe.runIf(isPrecompileTestnet)('precompile server session chain integration
     })
     const payload = await createClosePayload(client, payer, descriptor, uint96(300n), chain.id)
 
-    const receipt = await method.verify({
+    const receipt = await validateAndBroadcast(method, {
       credential: {
         challenge: {
           id: 'chain-close',
@@ -648,7 +649,7 @@ describe.runIf(isPrecompileTestnet)('sponsored session open with a fresh access 
     const base = sessionRequest(payload.channelId)
     const request = { ...base, methodDetails: { ...base.methodDetails, feePayer: true } }
     const verify = () =>
-      method.verify({
+      validateAndBroadcast(method, {
         credential: {
           challenge: {
             id: 'chain-sponsored-access-key-open',
@@ -703,7 +704,7 @@ describe.runIf(isPrecompileTestnet)('sponsored session open with a fresh access 
       uint96(300n),
       chain.id,
     )
-    const voucherReceipt = await method.verify({
+    const voucherReceipt = await validateAndBroadcast(method, {
       credential: {
         challenge: { ...challenge, id: 'chain-access-key-voucher' } as never,
         payload: voucher,
@@ -719,7 +720,7 @@ describe.runIf(isPrecompileTestnet)('sponsored session open with a fresh access 
     )
 
     const close = await createClosePayload(client, accessKey, descriptor, uint96(300n), chain.id)
-    const closeReceipt = await method.verify({
+    const closeReceipt = await validateAndBroadcast(method, {
       credential: {
         challenge: { ...challenge, id: 'chain-access-key-close' } as never,
         payload: close,

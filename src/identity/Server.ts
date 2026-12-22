@@ -33,7 +33,6 @@ type Rejected = Exclude<Types.Verification, { status: 'valid' }>
 export function anyOf(
   ...verifiers: readonly [Types.Verifier, Types.Verifier, ...Types.Verifier[]]
 ): Types.Verifier<AnyOfValue> {
-  for (const verifier of verifiers) assertRequestStage(verifier)
   const verifier: Types.Verifier<AnyOfValue> = Object.freeze({
     // A member that reads Authorization makes the whole set need requiresAuth.
     ...(verifiers.some((member) => member.authorization) ? { authorization: true } : {}),
@@ -96,7 +95,7 @@ function groupAlternatives(members: readonly Decision['headers'][]): Decision['h
 /** A rejected outcome reduced to its fixed status, the HTTP code it is sent with, headers and reason. */
 export type Decision = {
   readonly status: Types.RejectionStatus
-  /** HTTP status code: `Identity.Status.codes[status]`, unless a deprecated `code` overrides it. */
+  /** HTTP status code: `Identity.Status.codes[status]`. */
   readonly code: number
   readonly headers: readonly (readonly [name: string, value: string])[]
   readonly reason: string
@@ -134,24 +133,13 @@ export function decide(outcomes: readonly Rejected[]): Decision {
   })
 }
 
-/**
- * Maps a rejected outcome to its fixed status, honoring the deprecated `code`. Fails closed: an
- * unknown status is `invalid`, and a deprecated `code` that is not an HTTP error status is ignored.
- */
+/** Maps a rejected outcome to its fixed status. Fails closed: an unknown status is `invalid`. */
 function normalize(outcome: Rejected): Decision {
   const known = Object.hasOwn(Status.codes, outcome.status)
-  const raw = known && 'code' in outcome ? outcome.code : undefined
-  const code = Number.isInteger(raw) && raw! >= 400 && raw! <= 599 ? raw : undefined
-  const status: Types.RejectionStatus = !known
-    ? 'invalid'
-    : code === Status.codes.forbidden
-      ? 'forbidden'
-      : code === Status.codes.unavailable
-        ? 'unavailable'
-        : outcome.status
+  const status: Types.RejectionStatus = known ? outcome.status : 'invalid'
   return {
     status,
-    code: code ?? Status.codes[status],
+    code: Status.codes[status],
     headers: Object.freeze(
       [...new Headers(outcome.headers)].map(([name, value]) =>
         Object.freeze([name, value] as const),
@@ -163,18 +151,11 @@ function normalize(outcome: Rejected): Decision {
   }
 }
 
-/** Turns a decision back into a verification, keeping a non-default code. */
+/** Turns a decision back into a verification. */
 function toVerification(decision: Decision): Rejected {
   const headers = decision.headers.map(([name, value]): [string, string] => [name, value])
-  const { code, reason, status } = decision
-  if (status === 'forbidden' || status === 'unavailable')
-    return Object.freeze({ status, headers, reason })
-  return Object.freeze({
-    status,
-    ...(code !== Status.codes[status] && { code }),
-    headers,
-    reason,
-  })
+  const { reason, status } = decision
+  return Object.freeze({ status, headers, reason })
 }
 
 /**
@@ -473,14 +454,13 @@ export function headersOf(
 }
 
 /**
- * Parses a route's `identity` option. Throws a `TypeError` for a payment-stage or unknown-stage
- * verifier, and for payment requirements that cannot be serialized. @internal
+ * Parses a route's `identity` option. Throws a `TypeError` for payment requirements that cannot be
+ * serialized. @internal
  */
 export function route(identity: Types.Route | undefined): RouteConfig {
   const { payment = undefined, request = [] } = Array.isArray(identity)
     ? { request: identity as readonly Types.Verifier[] }
     : parseObject(identity)
-  for (const verifier of request) assertRequestStage(verifier)
   // Any value but undefined is a payment check, so a falsy malformed one cannot turn it off.
   if (payment !== undefined) {
     if (typeof payment !== 'object' || payment === null)
@@ -516,16 +496,4 @@ function parseObject(
   if (request !== undefined && !Array.isArray(request))
     throw new TypeError('Route identity request must be an array of verifiers.')
   return identity as Exclude<Types.Route, readonly Types.Verifier[]>
-}
-
-/** Throws unless a verifier runs at the request stage (the only one). */
-function assertRequestStage(verifier: Types.Verifier): void {
-  const stage = verifier.stage ?? 'request'
-  if (stage === 'payment')
-    throw new TypeError(
-      'Payment-stage identity verifiers were removed: pass a payment check as `identity: { payment }` instead.',
-    )
-  // An unknown stage would leave the verifier unchecked, so it is rejected (fail closed).
-  if (stage !== 'request')
-    throw new TypeError(`Unknown identity verifier stage "${String(stage)}".`)
 }

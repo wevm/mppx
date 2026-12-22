@@ -56,7 +56,7 @@ function createApp(env: Env) {
       tempo.subscription({
         amount: pricePerPeriod,
         chainId: Chain.testnet.id,
-        currency,
+        currencies: [currency],
         getClient: () => client,
         periodCount,
         periodUnit,

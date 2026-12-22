@@ -102,7 +102,6 @@ export function subscription<const parameters extends subscription.Parameters>(
     subscription.Extensions
   >(Methods.subscription, {
     canOffer: parameters.canOffer,
-    onPaymentSuccess: parameters.onPaymentSuccess,
     defaults: {
       amount,
       currency,
@@ -231,7 +230,7 @@ export function subscription<const parameters extends subscription.Parameters>(
 
     stableBinding: subscriptionBinding,
 
-    async verify({ credential, envelope, request }) {
+    async broadcast({ credential, envelope, request }) {
       const input = requestFromCaptured(envelope?.capturedRequest)
       const parsed = Methods.subscription.schema.request.safeParse(request)
       const parsedRequest = parsed.success ? parsed.data : (request as SubscriptionRequest)

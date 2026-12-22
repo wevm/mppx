@@ -278,7 +278,6 @@ describe('common currency offers', () => {
 
   test.each([
     { parameters: {}, currencies: [tokens.ousd, tokens.usdc] },
-    { parameters: { currency: tokens.usdc }, currencies: [tokens.usdc] },
     {
       parameters: { currencies: [tokens.usdc, tokens.ousd] },
       currencies: [tokens.usdc, tokens.ousd],
@@ -354,7 +353,7 @@ describe('common currency offers', () => {
   })
 
   test('keeps explicit single-currency configuration', () => {
-    const [charge, session] = tempo.common({ ...config, currency: tokens.usdc })
+    const [charge, session] = tempo.common({ ...config, currencies: [tokens.usdc] })
     expect(charge.intent).toBe('charge')
     expect(session.intent).toBe('session')
     expect(charge.defaults?.currency).toBe(tokens.usdc)
@@ -365,12 +364,6 @@ describe('common currency offers', () => {
     const mppx = Mppx.create({ methods: [tempo.common(config)], secretKey })
     expect(mppx.tempo.session.serveWebSocket).toBeTypeOf('function')
     expect(mppx.tempo.session.settleScheduled).toBeTypeOf('function')
-  })
-
-  test('rejects conflicting currency options at runtime', () => {
-    expect(() =>
-      tempo.common({ ...config, currency: tokens.usdc, currencies: [tokens.ousd] } as never),
-    ).toThrow('Specify either `currency` or `currencies`, not both.')
   })
 })
 
@@ -398,7 +391,6 @@ describe('individual intent currency offers', () => {
         expected: [tokens.usdc, tokens.ousd],
         chainId: 4217,
       },
-      { intent, parameters: { currency: tokens.usdc }, expected: [tokens.usdc], chainId: 4217 },
       { intent, parameters: { currencies: [tokens.ousd] }, expected: [tokens.ousd], chainId: 4217 },
     ]),
   ])(
@@ -458,23 +450,17 @@ describe('individual intent currency offers', () => {
     },
   )
 
-  test.each(['charge', 'session', 'subscription'] as const)(
-    '%s rejects conflicting or empty lists',
-    (intent) => {
-      const create = (parameters: object) => {
-        const factory = tempo[intent] as (parameters: never) => unknown
-        return factory({
-          ...config,
-          resolve: async () => ({ key: 'user:plan' }),
-          ...parameters,
-        } as never)
-      }
-      expect(() => create({ currency: tokens.usdc, currencies: [tokens.ousd] })).toThrow(
-        'Specify either',
-      )
-      expect(() => create({ currencies: [] })).toThrow('No accepted USD currencies')
-    },
-  )
+  test.each(['charge', 'session', 'subscription'] as const)('%s rejects empty lists', (intent) => {
+    const create = (parameters: object) => {
+      const factory = tempo[intent] as (parameters: never) => unknown
+      return factory({
+        ...config,
+        resolve: async () => ({ key: 'user:plan' }),
+        ...parameters,
+      } as never)
+    }
+    expect(() => create({ currencies: [] })).toThrow('No accepted USD currencies')
+  })
 })
 
 test.each([false, true])(

@@ -72,14 +72,14 @@ describe('composable method hooks', () => {
     const evmCanOffer = vi.fn(() => true)
     const [evmCharge] = evm({
       canOffer: evmCanOffer,
-      currency: evm.assets.base.USDC,
+      currencies: [evm.assets.base.USDC],
       recipient,
       settle: async () => ({ reference: '0x01' }),
     })
     expect(evmCharge.canOffer).toBe(evmCanOffer)
 
     const stripeCanOffer = vi.fn(() => true)
-    const stripeCharge = stripe.charge({
+    const stripeCharge = stripe.spt({
       canOffer: stripeCanOffer,
       client: {} as never,
       networkId: 'internal',
