@@ -671,7 +671,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             selected = candidate
             break
           }
-          requestDigest ??= readRequestDigest(initialRequest.input, fetchInit as RequestInit)
+          requestDigest ??= readRequestDigest(
+            initialRequest.input,
+            fetchInit as RequestInit,
+            resolveRequestSignal(input, init),
+          )
           const expected = await requestDigest
           // A body that can't be read again isn't checked: it can't be sent again either.
           if (expected === undefined || normalizeBodyDigest(digest) === expected) {
@@ -679,7 +683,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             break
           }
         }
-        if (!selected) {
+        if (!selected && orderedCandidates.length === 0) {
           await settleAttempt(preparedCredential, {
             challenges,
             response,
@@ -688,10 +692,6 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           // A post-payment 402 with no actionable challenge (e.g. rejected credential)
           // is the server's final answer, not a new challenge round.
           if (retry > 0) return response
-          if (orderedCandidates.length > 0)
-            throw new Error(
-              'Refusing to pay a Challenge whose digest does not match the request body.',
-            )
           throw new Error(
             Challenge.withSkippedChallenges(
               AcceptPayment.noMethodFoundMessage(challenges, methods, context),
@@ -707,6 +707,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
           outcomeUnknown = pushedPayment
           throw pushedPayment
+        }
+        // Every offer binds another body's digest.
+        if (!selected) {
+          await settleAttempt(preparedCredential, {
+            challenges,
+            response,
+            status: 'rejected',
+          })
+          // After a paid request, the 402 is the server's final answer, as above.
+          if (retry > 0) return response
+          throw new Error(
+            'Refusing to pay a Challenge whose digest does not match the request body.',
+          )
         }
         const resend =
           expired &&
@@ -1831,22 +1844,41 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
 }
 
 /**
- * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Returns
- * `undefined` when that body can't be read again, such as a stream.
+ * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Strings are
+ * hashed as they are. Returns `undefined` for any other body this client doesn't pay for, so it
+ * isn't read: one larger than 1 MiB, a stream, or a Request body still uploading after the
+ * inspection timeout or aborted.
  */
 async function readRequestDigest(
   input: RequestInfo | URL,
   init: RequestInit,
+  signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
   try {
+    const body = init.body
     // `body: null` in `init` keeps the Request's body, as `fetch` does.
-    if (init.body != null) {
-      if (isSingleUseBody(init.body)) return undefined
-      return BodyDigest.compute(new Uint8Array(await new Response(init.body).arrayBuffer()))
+    if (body != null) {
+      if (typeof body === 'string') return BodyDigest.compute(body)
+      if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
+        return BodyDigest.compute(body.toString())
+      if (isArrayBuffer(body) || ArrayBuffer.isView(body)) {
+        if (body.byteLength > maxInspectionBytes) return undefined
+        return BodyDigest.compute(
+          isArrayBuffer(body)
+            ? new Uint8Array(body)
+            : new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+        )
+      }
+      // A Blob: the native size getter checks the brand and throws for any other body.
+      const size = Reflect.get(Blob.prototype, 'size', body)
+      if (typeof size !== 'number' || size > maxInspectionBytes) return undefined
+      return BodyDigest.compute(new Uint8Array(await new Response(body as Blob).arrayBuffer()))
     }
     if (!(input instanceof Request) || input.body === null) return BodyDigest.compute('')
     if (input.bodyUsed) return undefined
-    return BodyDigest.compute(new Uint8Array(await input.clone().arrayBuffer()))
+    // A Request body may be a stream that never ends: read it bounded, as for inspection.
+    const bytes = await readBoundedBody(input.clone(), signal, true)
+    return bytes === undefined ? undefined : BodyDigest.compute(new Uint8Array(bytes))
   } catch {
     return undefined
   }

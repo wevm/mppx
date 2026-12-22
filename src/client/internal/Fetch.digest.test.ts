@@ -1,8 +1,9 @@
-import { BodyDigest, Challenge } from 'mppx'
+import { BodyDigest, Challenge, Errors } from 'mppx'
 import { Base64, Hash } from 'ox'
 import { describe, expect, test, vi } from 'vp/test'
 
 import * as Fetch from './Fetch.js'
+import * as MethodResponse from './MethodResponse.js'
 
 const body = '{"op":"read"}'
 const url = 'https://api.example.com/resource'
@@ -72,6 +73,23 @@ describe('Fetch.from: Challenge digest', () => {
     expect(paid()).toEqual(['Payment a'])
   })
 
+  test.each([
+    { name: 'bytes', body: () => new TextEncoder().encode(body) },
+    { name: 'an ArrayBuffer', body: () => new TextEncoder().encode(body).buffer },
+    { name: 'a Blob', body: () => new Blob([body]) },
+    { name: 'URLSearchParams', body: () => new URLSearchParams({ op: 'read' }) },
+  ])('checks a digest against $name', async ({ body: makeBody }) => {
+    const sent = makeBody()
+    const digest = BodyDigest.compute(new Uint8Array(await new Response(makeBody()).arrayBuffer()))
+    const { fetch, paid } = setup([
+      challengeHeader('a', BodyDigest.compute('{"op":"delete"}')),
+      challengeHeader('b', digest),
+    ])
+    const response = await fetch(url, { body: sent, method: 'POST' })
+    expect(response.status).toBe(200)
+    expect(paid()).toEqual(['Payment b'])
+  })
+
   test('pays a Challenge that binds the body of a Request input', async () => {
     const { fetch, paid } = setup([challengeHeader('a', BodyDigest.compute(body))])
     const response = await fetch(new Request(url, { body, method: 'POST' }))
@@ -115,5 +133,51 @@ describe('Fetch.from: Challenge digest', () => {
     expect(onChallenge).toHaveBeenCalledOnce()
     expect(createCredential).toHaveBeenCalledOnce()
     expect(paid()).toEqual(['Payment b'])
+  })
+
+  test('returns the 402 for a Request whose body is still uploading', async () => {
+    const { createCredential, fetch } = setup([challengeHeader('a', BodyDigest.compute(body))])
+    // A body that keeps streaming is read only until the inspection timeout.
+    const stream = new ReadableStream({
+      pull(controller) {
+        controller.enqueue(Uint8Array.of(1))
+      },
+    })
+    const request = new Request(url, {
+      body: stream,
+      duplex: 'half',
+      method: 'POST',
+    } as RequestInit)
+    let elapsed = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (elapsed += 500))
+    try {
+      expect((await fetch(request)).status).toBe(402)
+      expect(createCredential).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  test('reports a push payment when every later offer binds another body', async () => {
+    const createCredential = vi.fn(async () => 'Payment pushed')
+    const method = MethodResponse.registerBroadcastHash(
+      { context: undefined, createCredential, intent: 'test', name: 'test' } as never,
+      () => '0xhash',
+    )
+    let requests = 0
+    const baseFetch = vi.fn(async () => {
+      requests++
+      const challenge =
+        requests === 1
+          ? challengeHeader('a')
+          : challengeHeader('b', BodyDigest.compute('{"op":"delete"}'))
+      return new Response(null, { headers: { 'www-authenticate': challenge }, status: 402 })
+    })
+    const fetch = Fetch.from({ fetch: baseFetch as typeof globalThis.fetch, methods: [method] })
+    const error = await fetch(url, { body, method: 'POST' }).catch((error) => error)
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error).toMatchObject({ credential: 'Payment pushed', transactionHash: '0xhash' })
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(requests).toBe(2)
   })
 })
