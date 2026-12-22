@@ -1,3 +1,4 @@
+import type * as z from '../zod.js'
 import { DiscoveryDocument, PaymentInfo } from './Discovery.js'
 
 export type ValidationError = {
@@ -24,8 +25,8 @@ export function validate(doc: unknown): ValidationError[] {
     return errors
   }
 
-  const parsed = result.data
-  const paths = parsed.paths
+  // The parsed document normalizes shorthand to offers[0]. Report paths in the original document.
+  const { paths } = doc as z.input<typeof DiscoveryDocument>
   if (!paths) return errors
 
   for (const [pathKey, pathItem] of Object.entries(paths)) {
@@ -35,7 +36,7 @@ export function validate(doc: unknown): ValidationError[] {
 
       const opPath = `paths.${pathKey}.${method}`
       const rawPaymentInfo = op['x-payment-info']
-      if (!rawPaymentInfo) continue
+      if (rawPaymentInfo === undefined) continue
 
       const paymentResult = PaymentInfo.safeParse(rawPaymentInfo)
       if (!paymentResult.success) {
@@ -48,6 +49,19 @@ export function validate(doc: unknown): ValidationError[] {
           })
         }
         continue
+      }
+
+      const nested =
+        typeof rawPaymentInfo === 'object' && rawPaymentInfo !== null && 'offers' in rawPaymentInfo
+      for (const [index, offer] of paymentResult.data.offers.entries()) {
+        for (const field of ['method', 'intent', 'amount'] as const) {
+          if (offer[field] !== undefined) continue
+          errors.push({
+            message: `Payment offer requires ${field}`,
+            path: `${opPath}.x-payment-info${nested ? `.offers.${index}` : ''}.${field}`,
+            severity: 'error',
+          })
+        }
       }
 
       const responses = op.responses as Record<string, unknown> | undefined
