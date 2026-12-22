@@ -203,6 +203,17 @@ describe('Tempo charge currency', () => {
     ).toBe('a')
   })
 
+  test('refuses to set up a paid offer that is not in a TIP-20 currency', async () => {
+    const plugin = selectChallenge([tempoCharge('other', nonTip20)])!.plugin!
+    await expect(
+      plugin.setup({
+        challenge: tempoCharge('other', nonTip20),
+        methodOpts: {},
+        options: {},
+      } as never),
+    ).rejects.toThrow('Tempo charge currency is not a TIP-20 token address.')
+  })
+
   test('keeps a zero-amount proof in any currency', () => {
     expect(
       selectChallenge([tempoCharge('proof', nonTip20, '0'), tempoCharge('tip20', tip20)])?.challenge

@@ -1,9 +1,9 @@
 import type { CallToolResult, McpError } from '@modelcontextprotocol/sdk/types.js'
 
 import * as Credential from '../../Credential.js'
-import * as McpCredential from '../../internal/McpCredential.js'
 import * as core_Mcp from '../../Mcp.js'
 import * as Transport from '../Transport.js'
+import * as McpCore from './mcp.js'
 
 /**
  * MCP SDK tool handler "extra" parameter.
@@ -53,22 +53,11 @@ export function mcpSdk(): McpSdk {
     name: 'mcp-sdk',
 
     captureRequest() {
-      return {
-        // MCP tool invocations are application content requests even though
-        // they do not carry HTTP body headers on the transport boundary.
-        hasBody: true,
-        headers: new Headers(),
-        method: 'POST',
-        url: new URL('mcp://request/sdk'),
-      }
+      return McpCore.captureRequest('sdk')
     },
 
     getCredential(extra) {
-      const value = extra._meta?.[core_Mcp.credentialMetaKey]
-      if (value === undefined) return null
-      const parsed = McpCredential.parse(value)
-      if (!parsed) throw new Credential.InvalidCredentialEncodingError()
-      return parsed.value
+      return McpCore.getCredential(extra._meta)
     },
 
     async respondChallenge({ challenge, error }) {
@@ -84,19 +73,11 @@ export function mcpSdk(): McpSdk {
           throw err
         }
       }
-      return new McpErrorClass(core_Mcp.errorCode(error), error?.message ?? 'Payment Required', {
-        httpStatus: error?.status ?? 402,
-        challenges: [challenge],
-        ...(error && { problem: error.toProblemDetails(challenge.id) }),
-      })
+      const { code, message, data } = McpCore.challengeError({ challenge, error })
+      return new McpErrorClass(code, message, data)
     },
 
     respondReceipt({ receipt, response, challengeId }) {
-      const mcpReceipt: core_Mcp.Receipt = {
-        ...receipt,
-        challengeId,
-      }
-
       const normalizedResponse =
         response instanceof globalThis.Response
           ? ({ content: [] } as CallToolResult)
@@ -104,10 +85,7 @@ export function mcpSdk(): McpSdk {
 
       return {
         ...normalizedResponse,
-        _meta: {
-          ...normalizedResponse._meta,
-          [core_Mcp.receiptMetaKey]: mcpReceipt,
-        },
+        _meta: McpCore.withReceipt(normalizedResponse._meta, { challengeId, receipt }),
       }
     },
   })

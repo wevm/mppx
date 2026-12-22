@@ -153,6 +153,19 @@ export function tempo() {
     },
 
     async setup({ challenge, options, methodOpts }) {
+      // Every route below (including `tempo mpp sign`) pays only a TIP-20 currency, as the charge
+      // client does, so no Credential for another currency is ever sent and later resent.
+      if (
+        challenge.intent === 'charge' &&
+        !Charge_internal.isPayableCurrency(
+          challenge.request as { amount: unknown; currency: unknown },
+        )
+      )
+        throw new Errors.IncurError({
+          code: 'UNSUPPORTED_CURRENCY',
+          message: 'Tempo charge currency is not a TIP-20 token address.',
+          exitCode: 2,
+        })
       const accountName = resolveAccountName(options.account)
       const challengeRequest = challenge.request as Record<string, unknown>
       const currency = challengeRequest.currency as string | undefined

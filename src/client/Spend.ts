@@ -3,8 +3,8 @@ import type { Token as viem_Token } from 'viem/tokens'
 
 import type * as Challenge from '../Challenge.js'
 import * as Constants from '../Constants.js'
-import * as x402_Types from '../internal/x402/Types.js'
 import * as Receipt_ from '../Receipt.js'
+import * as x402_Types from '../x402/internal/Types.js'
 
 /** An amount in a reference currency, such as `{ value: '0.50', currency: 'USD' }`. */
 export type Money = Readonly<{
