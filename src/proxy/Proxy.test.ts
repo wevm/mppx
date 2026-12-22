@@ -1,12 +1,12 @@
 import { Challenge, Credential, Method, PaymentRequest, Receipt, z } from 'mppx'
 import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
-import { validate } from 'mppx/discovery'
 import { Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
 import { afterEach, describe, expect, test } from 'vp/test'
 import { tempoNetwork } from '~test/config.js'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
 
+import { validate } from '../discovery/Validate.js'
 import { sessionManager } from '../tempo/session/client/SessionManager.js'
 import { deserializeSessionReceipt } from '../tempo/session/precompile/Protocol.js'
 import * as ApiProxy from './Proxy.js'
