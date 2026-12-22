@@ -752,6 +752,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         if (previousCredential) {
           const settled = await settleAttempt(previousCredential, {
             challenges,
+            ...(!sameAttempt && { replaced: true }),
             response,
             status: sameAttempt ? 'pending' : 'rejected',
           })
@@ -772,6 +773,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // A Credential sent again is not checked against spending options a second time.
         let checkedCredential: Promise<string> | undefined =
           resend === undefined ? undefined : Promise.resolve(resend)
+        // A failure settling the sent attempt, rethrown after the hooks even if one caught it.
+        let replacedAttemptError: { error: unknown } | undefined
         const createCredential = memoizeCreateCredential(
           async (overrideContext?: AnyContextFor<methods>) => {
             if (overrideContext === undefined && canReusePrevious && previousCredential) {
@@ -779,7 +782,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               return previousCredential.promise
             }
             if (canReusePrevious && previousCredential) {
-              await settleAttempt(previousCredential, { status: 'rejected' })
+              try {
+                await settleAttempt(previousCredential, { replaced: true, status: 'rejected' })
+              } catch (error) {
+                replacedAttemptError = { error }
+                throw error
+              }
               preparedCredential = undefined
             }
 
@@ -883,6 +891,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                   createCredential,
                 })
               : undefined)
+          if (replacedAttemptError) throw replacedAttemptError.error
           // `onChallenge` declined the payment: pay nothing and hand back the 402.
           if (onChallengeCredential === false) {
             await spend.release()
@@ -893,7 +902,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           credential = onChallengeCredential ?? (await createCredential())
           prepared = preparedCredential
           if (prepared && (await prepared.promise.catch(() => undefined)) !== credential) {
-            await settleAttempt(prepared, { status: 'rejected' })
+            await settleAttempt(prepared, {
+              // A Credential already sent is replaced by the one sent next.
+              ...(prepared === sentCredential?.prepared && { replaced: true }),
+              status: 'rejected',
+            })
             preparedCredential = undefined
           }
           validateCredentialHeaderValue(credential)

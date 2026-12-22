@@ -6,6 +6,7 @@ import * as MethodResponse from '../../../client/internal/MethodResponse.js'
 import * as Constants from '../../../Constants.js'
 import * as Credential from '../../../Credential.js'
 import * as Currency from '../../../Currency.js'
+import * as Errors from '../../../Errors.js'
 import * as AcceptPayment from '../../../internal/AcceptPayment.js'
 import type { MaybePromise } from '../../../internal/types.js'
 import * as Method from '../../../Method.js'
@@ -450,6 +451,10 @@ export function session(parameters: session.Parameters = {}) {
               outcome.status === 'accepted' || acknowledgesOpen(outcome, challenge, opened)
             if (!accepted && outcome.status === 'pending') return false
             try {
+              // The signed open already reached the server, which can still submit it. Paying the
+              // replacement Challenge would sign a second open, so stop for the caller to reconcile.
+              if (!accepted && outcome.replaced)
+                throw new Errors.PaymentOutcomeUnknownError({ challenge, credential })
               if (accepted) {
                 const current = await store.get(resolved.key)
                 if (

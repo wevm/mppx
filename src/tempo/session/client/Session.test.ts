@@ -18,6 +18,7 @@ import * as MethodResponse from '../../../client/internal/MethodResponse.js'
 import * as Mppx from '../../../client/Mppx.js'
 import * as Constants from '../../../Constants.js'
 import * as Credential from '../../../Credential.js'
+import * as Errors from '../../../Errors.js'
 import * as z from '../../../zod.js'
 import { tempo } from '../../client/Methods.js'
 import * as AutoSwap from '../../internal/auto-swap.js'
@@ -481,23 +482,110 @@ describe('precompile client session', () => {
     }
   })
 
-  test('retries an open rejected by a replacement challenge', async () => {
+  test('does not open again when a replacement challenge leaves the open unacknowledged', async () => {
     const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
     const replacement = { ...challenge, id: 'replacement-id' }
     const channelStore = createChannelStore()
+    const credentials: string[] = []
+    const failed = vi.fn()
+    const eventDispatcher = Fetch.createEventDispatcher()
+    eventDispatcher.on('payment.failed', failed)
+    const fetch = Fetch.from({
+      eventDispatcher,
+      fetch: async (_input, init) => {
+        const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
+        if (!authorization) return paymentRequired(challenge)
+        credentials.push(authorization)
+        return paymentRequired(replacement)
+      },
+      methods: [makeSessionMethod(channelStore)],
+    })
+
+    const error = await fetch('https://example.com/resource').catch((error) => error)
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error.challenge.id).toBe(challenge.id)
+    expect(error.credential).toBe(credentials[0])
+    expect(credentials.map((credential) => deserialize(credential).action)).toEqual(['open'])
+    expect(failed).toHaveBeenCalledOnce()
+    expect(await channelStore.get(defaultChannelKey)).toBeUndefined()
+  })
+
+  test.each([
+    ['a Credential created with another context', 'context'],
+    ['another Credential', 'credential'],
+  ] as const)('does not drop an unacknowledged open for %s', async (_name, replacement) => {
+    const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
+    const channelStore = createChannelStore()
+    const credentials: string[] = []
+    let rounds = 0
+    const fetch = Fetch.from({
+      fetch: async (_input, init) => {
+        const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
+        if (!authorization) return paymentRequired(challenge)
+        credentials.push(authorization)
+        if (credentials.length === 1) return paymentRequired(challenge)
+        return new Response('paid')
+      },
+      methods: [makeSessionMethod(channelStore)],
+      onChallenge: async (_challenge, { createCredential }) => {
+        if (++rounds === 1) return undefined
+        if (replacement === 'context') return createCredential({ account } as never)
+        return Credential.serialize(
+          Credential.from({ challenge, payload: { action: 'voucher' } as never }),
+        )
+      },
+    })
+
+    const error = await fetch('https://example.com/resource').catch((error) => error)
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error.credential).toBe(credentials[0])
+    expect(credentials.map((credential) => deserialize(credential).action)).toEqual(['open'])
+    expect(await channelStore.get(defaultChannelKey)).toBeUndefined()
+  })
+
+  test('does not resend a dropped open after a listener catches the replacement error', async () => {
+    const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
+    const channelStore = createChannelStore()
+    const credentials: string[] = []
+    const eventDispatcher = Fetch.createEventDispatcher()
+    eventDispatcher.on('challenge.received', async ({ createCredential }) => {
+      if (credentials.length > 0) await createCredential({ account } as never).catch(() => {})
+    })
+    const fetch = Fetch.from({
+      eventDispatcher,
+      fetch: async (_input, init) => {
+        const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
+        if (!authorization) return paymentRequired(challenge)
+        credentials.push(authorization)
+        if (credentials.length === 1) return paymentRequired(challenge)
+        return new Response('paid')
+      },
+      methods: [makeSessionMethod(channelStore)],
+      onChallenge: async () => credentials[0],
+    })
+
+    const error = await fetch('https://example.com/resource').catch((error) => error)
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error.credential).toBe(credentials[0])
+    expect(credentials).toHaveLength(1)
+  })
+
+  test('continues with a voucher when a replacement challenge acknowledges the open', async () => {
+    const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
+    const channelStore = createChannelStore()
     const actions: Types.SessionCredentialPayload['action'][] = []
-    let paidRequests = 0
     const fetch = makeSessionFetch(async (_input, init) => {
       const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
       if (!authorization) return paymentRequired(challenge)
-      actions.push(deserialize(authorization).action)
-      if (++paidRequests === 1) return paymentRequired(replacement)
-      return new Response('rejected', { status: 500 })
+      const payload = deserialize(authorization)
+      actions.push(payload.action)
+      if (payload.action === 'open') return paymentRequired(withSnapshot(payload))
+      return new Response('paid')
     }, channelStore)
 
-    expect((await fetch('https://example.com/resource')).status).toBe(500)
-    expect(actions).toEqual(['open', 'open'])
-    expect(await channelStore.get(defaultChannelKey)).toBeUndefined()
+    expect(await (await fetch('https://example.com/resource')).text()).toBe('paid')
+    expect(actions).toEqual(['open', 'voucher'])
+    expect(await channelStore.get(defaultChannelKey)).toMatchObject({ opened: true })
   })
 
   test('retries an open after the paid request throws', async () => {
