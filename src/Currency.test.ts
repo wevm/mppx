@@ -78,5 +78,6 @@ describe('isToken and isResolvedToken', () => {
     expect(Currency.isToken(token)).toBe(false)
     expect(Currency.resolve(token as never, { chainId: 4217 })).toBeUndefined()
     expect(Currency.find([token as never], pathUsd, { chainId: 4217 })).toBeUndefined()
+    expect(Currency.find([token as never], pathUsd)).toBeUndefined()
   })
 })

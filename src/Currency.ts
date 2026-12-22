@@ -86,7 +86,9 @@ export function find(
         ? [resolve(currency, { chainId })]
         : isToken(currency)
           ? Object.keys(currency.addresses).map((id) => resolve(currency, { chainId: Number(id) }))
-          : [currency]
+          : isResolvedToken(currency)
+            ? [currency]
+            : []
     if (candidates.some((candidate) => candidate && matches(candidate.address)))
       return { currency, decimals: currency.decimals }
   }
