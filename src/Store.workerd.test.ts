@@ -279,9 +279,10 @@ describe('Store.durableObject replay shards in workerd', () => {
 
   test('clears expired claims with an alarm', { timeout: 20_000 }, async () => {
     const keys = Array.from({ length: 8 }, (_, i) => `alarm:${i}`)
-    // Long enough that no claim expires, and its alarm clears it, before all 8 are counted.
-    const expires = Date.now() + 2_000
-    for (const key of keys) await run({ op: 'claim', key, expires })
+    // Late enough that no claim expires, and its alarm clears it, before all 8 are counted.
+    // Staggered, so a shard holding two claims must set a follow-up alarm for the later one.
+    const start = Date.now() + 2_000
+    for (const [i, key] of keys.entries()) await run({ op: 'claim', key, expires: start + i * 250 })
     const remaining = async () =>
       (await run<string[][]>({ op: 'shards', shards: 4, version: 1 }))
         .flat()
