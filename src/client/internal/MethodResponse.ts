@@ -15,6 +15,8 @@ const decodedBroadcastHashes = new WeakMap<Method.AnyClient, DecodedTransactionH
 
 export type AttemptOutcome = {
   challenges?: readonly Challenge.Challenge[] | undefined
+  /** Set when the server answered with another Challenge, which the client pays next. */
+  replaced?: boolean | undefined
   response?: Response | undefined
   status: 'accepted' | 'pending' | 'rejected'
 }

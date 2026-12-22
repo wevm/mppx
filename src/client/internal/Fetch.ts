@@ -752,6 +752,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         if (previousCredential) {
           const settled = await settleAttempt(previousCredential, {
             challenges,
+            ...(!sameAttempt && { replaced: true }),
             response,
             status: sameAttempt ? 'pending' : 'rejected',
           })
