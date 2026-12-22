@@ -23,6 +23,7 @@ import { tempo as tempo_chain } from 'viem/tempo/chains'
 
 import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
+import { isProofAmount } from '../../client/internal/ProofRealm.js'
 import * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Credential from '../../Credential.js'
 import * as Currency from '../../Currency.js'
@@ -327,7 +328,7 @@ export function charge(parameters: charge.Parameters = {}) {
         })) ?? defaultAccount
 
       // Zero-amount: sign EIP-712 typed data instead of creating a transaction.
-      if (BigInt(amount) === 0n) {
+      if (isProofAmount(amount)) {
         const account = await resolveAccount({ kind: 'signPaymentProof' })
         const signature = await signTypedData(client, {
           account,
@@ -1751,6 +1752,10 @@ function assertChallengePolicy(
   fee?: bigint | undefined,
 ) {
   const { methodDetails, recipient } = request
+
+  // Selection, spending authorization and signing must agree on payable offers.
+  // Zero-amount proofs have no transfer and use the realm guard's classification.
+  if (!isProofAmount(request.amount)) Methods.parseChargeTransfer(request)
 
   // Chain pinning: reject a challenge whose chain ID conflicts with the pinned one.
   const challengeChainId = methodDetails?.chainId
