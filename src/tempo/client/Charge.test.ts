@@ -26,9 +26,9 @@ import { charge } from './Charge.js'
 const account = privateKeyToAccount(
   '0x0000000000000000000000000000000000000000000000000000000000000001',
 )
-const currency = '0x3333333333333333333333333333333333333333'
+const currency = '0x20c0000000000000000000003333333333333333'
 const recipient = '0x2222222222222222222222222222222222222222'
-const otherCurrency = '0x4444444444444444444444444444444444444444'
+const otherCurrency = '0x20c0000000000000000000004444444444444444'
 
 type ChargeRequest = ReturnType<typeof Methods.charge.schema.request.parse>
 
@@ -2793,5 +2793,104 @@ describe('pre-signing simulation', () => {
         }),
       ),
     ).rejects.toBeInstanceOf(Errors.InsufficientBalanceError)
+  })
+})
+
+describe('TIP-20 currency', () => {
+  const nonTip20Currency = '0x1111111111111111111111111111111111111111'
+
+  /** A charge method whose client fails, and counts, every RPC request. */
+  function setup(options: Partial<charge.Parameters> = {}) {
+    const rpc = vi.fn(async () => {
+      throw new Error('unexpected RPC request')
+    })
+    const client = createClient({
+      account,
+      chain: { ...tempoLocalnet, id: 42431 },
+      transport: custom({ request: rpc }),
+    })
+    return { method: charge({ account, getClient: () => client, ...options }), rpc }
+  }
+
+  test.each([
+    { name: 'pull', mode: 'pull', feePayer: false },
+    { name: 'push', mode: 'push', feePayer: false },
+    { name: 'sponsored pull', mode: 'pull', feePayer: true },
+  ] as const)(
+    'refuses a paid $name charge whose currency is not a TIP-20 token address',
+    async ({ feePayer, mode }) => {
+      const { method, rpc } = setup({ mode })
+      const challenge = createChallenge({
+        amount: '0.5',
+        chainId: 42431,
+        currency: nonTip20Currency,
+        feePayer,
+      })
+      expect(method.canHandleChallenge!({ challenge } as never)).toBe(false)
+      await expect(method.createCredential({ challenge, context: {} })).rejects.toThrow(
+        `Tempo charge currency is not a TIP-20 token address: ${nonTip20Currency}.`,
+      )
+      expect(rpc).not.toHaveBeenCalled()
+
+      const tip20 = createChallenge({ amount: '0.5', chainId: 42431, feePayer })
+      expect(method.canHandleChallenge!({ challenge: tip20 } as never)).toBe(true)
+    },
+  )
+
+  test('accepts a TIP-20 currency in any case', () => {
+    const { method } = setup()
+    const challenge = createChallenge({
+      amount: '0.5',
+      currency: currency.toUpperCase().replace('0X', '0x'),
+    })
+    expect(method.canHandleChallenge!({ challenge } as never)).toBe(true)
+  })
+
+  test('signs a zero-amount proof whatever its currency', async () => {
+    const { method, rpc } = setup()
+    const challenge = createChallenge({ chainId: 42431, currency: nonTip20Currency })
+    expect(method.canHandleChallenge!({ challenge } as never)).toBe(true)
+    const credential = await method.createCredential({ challenge, context: {} })
+    expect(Credential.deserialize(credential).payload).toMatchObject({ type: 'proof' })
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  test('selects a later offer in a TIP-20 currency', async () => {
+    const mppx = Mppx.create({ methods: [setup().method], polyfill: false })
+    const challenges = [
+      { ...createChallenge({ amount: '0.5', currency: nonTip20Currency }), id: 'offer-0' },
+      { ...createChallenge({ amount: '0.5' }), id: 'offer-1' },
+    ]
+    const prepared = await mppx.preparePayment(
+      new Response(null, {
+        headers: { 'WWW-Authenticate': challenges.map(Challenge.serialize).join(', ') },
+        status: 402,
+      }),
+    )
+    expect(prepared.challenge.id).toBe('offer-1')
+  })
+
+  test('refuses the offer before spending options authorize it', async () => {
+    const { method, rpc } = setup()
+    const authorize = vi.fn(async () => undefined)
+    const upstream = vi.fn(
+      async () =>
+        new Response(null, {
+          headers: {
+            'WWW-Authenticate': Challenge.serialize(
+              createChallenge({ amount: '0.5', chainId: 42431, currency: nonTip20Currency }),
+            ),
+          },
+          status: 402,
+        }),
+    )
+    const Fetch = await import('../../client/internal/Fetch.js')
+    const fetch = Fetch.from({ authorize, fetch: upstream as never, methods: [method] })
+    await expect(fetch('https://api.example.com/resource')).rejects.toThrow(
+      'No method found for challenges',
+    )
+    expect(authorize).not.toHaveBeenCalled()
+    expect(upstream).toHaveBeenCalledOnce()
+    expect(rpc).not.toHaveBeenCalled()
   })
 })

@@ -1737,6 +1737,9 @@ const knownTokenSymbols: Record<string, string> = {
   [defaults.tokens.usdc.toLowerCase()]: 'USDC.e',
 }
 
+/** Every TIP-20 token address starts with `0x20c0` followed by ten zero bytes. */
+const tip20AddressPattern = /^0x20c0{21}[0-9a-f]{16}$/i
+
 /**
  * Rejects a challenge whose chain, currency, recipients, or amount violate the client policy.
  * Runs during challenge selection and again before any client, account, or signing work.
@@ -1751,6 +1754,15 @@ function assertChallengePolicy(
   fee?: bigint | undefined,
 ) {
   const { methodDetails, recipient } = request
+
+  // A paid charge calls its currency to transfer it, at the payer's gas cost unless sponsored, so
+  // only a TIP-20 token, whose transfer cost the protocol fixes, may be that call target, as the
+  // Tempo charge spec requires. A zero-amount proof calls nothing. The amount isn't parsed here,
+  // so an oversized one costs nothing until a cap needs it.
+  if (!/^0*$/.test(request.amount) && !tip20AddressPattern.test(request.currency))
+    throw new Error(
+      `Tempo charge currency is not a TIP-20 token address: ${AcceptPayment.printable(request.currency, 66)}.`,
+    )
 
   // Chain pinning: reject a challenge whose chain ID conflicts with the pinned one.
   const challengeChainId = methodDetails?.chainId

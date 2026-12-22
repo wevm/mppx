@@ -854,7 +854,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -910,7 +910,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -957,7 +957,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -987,7 +987,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1054,7 +1054,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() - 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1158,7 +1158,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1220,7 +1220,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1317,7 +1317,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1349,7 +1349,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1380,7 +1380,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
@@ -1426,7 +1426,7 @@ describe('createCredential', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       request: {
         amount: '1000',
-        currency: '0x1234567890123456789012345678901234567890',
+        currency: asset,
         decimals: 6,
         recipient: '0x1234567890123456789012345678901234567890',
       },
