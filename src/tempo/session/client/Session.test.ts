@@ -543,6 +543,33 @@ describe('precompile client session', () => {
     expect(await channelStore.get(defaultChannelKey)).toBeUndefined()
   })
 
+  test('does not resend a dropped open after a listener catches the replacement error', async () => {
+    const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
+    const channelStore = createChannelStore()
+    const credentials: string[] = []
+    const eventDispatcher = Fetch.createEventDispatcher()
+    eventDispatcher.on('challenge.received', async ({ createCredential }) => {
+      if (credentials.length > 0) await createCredential({ account } as never).catch(() => {})
+    })
+    const fetch = Fetch.from({
+      eventDispatcher,
+      fetch: async (_input, init) => {
+        const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
+        if (!authorization) return paymentRequired(challenge)
+        credentials.push(authorization)
+        if (credentials.length === 1) return paymentRequired(challenge)
+        return new Response('paid')
+      },
+      methods: [makeSessionMethod(channelStore)],
+      onChallenge: async () => credentials[0],
+    })
+
+    const error = await fetch('https://example.com/resource').catch((error) => error)
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error.credential).toBe(credentials[0])
+    expect(credentials).toHaveLength(1)
+  })
+
   test('continues with a voucher when a replacement challenge acknowledges the open', async () => {
     const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
     const channelStore = createChannelStore()
