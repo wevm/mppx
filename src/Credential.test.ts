@@ -502,6 +502,21 @@ describe('authorization size limits', () => {
     expect(Credential.extractPaymentScheme(header)).toBe(header)
     expect(Credential.deserialize(header).challenge).toEqual(challenge)
   })
+  test('rejects a long space run before an embedded newline in linear time', () => {
+    const header = 'Payment' + ' '.repeat(60_000) + 'x\nx'
+    const start = performance.now()
+    expect(() => Credential.deserialize(header)).toThrow(Credential.MissingPaymentSchemeError)
+    expect(() => Credential.deserializeReceived(header)).toThrow(
+      Credential.MissingPaymentSchemeError,
+    )
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+  test('reads a received credential after a long space separator', () => {
+    const header = Credential.serialize(
+      Credential.from({ challenge, payload: { type: 'hash', hash: '0x1' } }),
+    ).replace('Payment ', 'Payment' + ' '.repeat(1_000))
+    expect(Credential.deserializeReceived(header).challenge).toEqual(challenge)
+  })
 })
 
 describe('Credential wire grammar', () => {

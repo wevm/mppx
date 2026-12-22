@@ -76,7 +76,9 @@ export function deserializeReceived<payload = unknown>(value: string): Credentia
 
 function parse<payload>(value: string, allowLegacy: boolean): Credential<payload> {
   if (value.length > maxAuthorizationLength) throw new InvalidCredentialEncodingError()
-  const prefixMatch = value.match(new RegExp(`^${Constants.Schemes.payment}\\s+(.+)$`, 'i'))
+  // The payload starts at a non-space character, so the separator matches in one way and a long
+  // run of spaces cannot make the match take quadratic time.
+  const prefixMatch = value.match(new RegExp(`^${Constants.Schemes.payment}\\s+(\\S.*)$`, 'i'))
   if (!prefixMatch?.[1]) throw new MissingPaymentSchemeError()
   try {
     const legacy = !/^Payment +[A-Za-z0-9_-]+$/i.test(value)
