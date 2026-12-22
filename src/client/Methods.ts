@@ -1,6 +1,5 @@
 export { evm } from '../evm/client/index.js'
 export { stripe } from '../stripe/client/index.js'
 export { subscription } from '../tempo/client/Subscription.js'
-export { session, tempo } from '../tempo/client/index.js'
-export { session as sessionMethod } from '../tempo/session/client/Session.js'
+export { tempo } from '../tempo/client/index.js'
 export { sessionManager } from '../tempo/session/client/SessionManager.js'

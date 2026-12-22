@@ -2,7 +2,7 @@ import * as http from 'node:http'
 
 import { Elysia } from 'elysia'
 import { Receipt } from 'mppx'
-import { Mppx as Mppx_client, session as sessionIntent, tempo as tempo_client } from 'mppx/client'
+import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, discovery, payment } from 'mppx/elysia'
 import { tempo as tempo_server } from 'mppx/server'
 import { Addresses } from 'viem/tempo'
@@ -400,7 +400,7 @@ describe('session', () => {
     const { fetch } = Mppx_client.create({
       polyfill: false,
       methods: [
-        sessionIntent({
+        tempo_client.session({
           account: accounts[2],
           maxDeposit: '10',
           getClient: () => client,

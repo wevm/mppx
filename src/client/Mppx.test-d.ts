@@ -12,18 +12,15 @@ import * as Methods from '../tempo/Methods.js'
 import * as z from '../zod.js'
 import type { ResolveAccount } from './index.js'
 import * as Fetch from './internal/Fetch.js'
-import { session, sessionManager, sessionMethod } from './Methods.js'
+import { sessionManager } from './Methods.js'
 import * as Mppx from './Mppx.js'
 import * as Transport from './Transport.js'
 
 describe('Mppx', () => {
-  test('exports low-level session method and explicit managed session helper', () => {
-    expectTypeOf(session({ account: {} as Account })).toMatchTypeOf<Method.AnyClient>()
-    expectTypeOf(session.manager({ account: {} as Account })).toHaveProperty('fetch')
+  test('exports session method and explicit managed session helper', () => {
     expectTypeOf(
       sessionManager({ account: {} as Account, resolveAccount: ({ account }) => account }),
     ).toHaveProperty('fetch')
-    expectTypeOf(sessionMethod({ account: {} as Account })).toMatchTypeOf<Method.AnyClient>()
     expectTypeOf(tempo.session({ account: {} as Account })).toMatchTypeOf<Method.AnyClient>()
     expectTypeOf(tempo.session.manager({ account: {} as Account })).toHaveProperty('fetch')
   })

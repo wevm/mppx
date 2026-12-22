@@ -1,6 +1,6 @@
 export { charge } from './Charge.js'
 export type { ChargeContext } from './Charge.js'
-export { session, tempo } from './Methods.js'
+export { tempo } from './Methods.js'
 export type {
   ResolveAccount,
   ResolveAccountCall,
@@ -15,7 +15,6 @@ export {
   type ChannelStore,
   type JsonChannelKv,
 } from '../session/client/ChannelStore.js'
-export { session as sessionMethod } from '../session/client/Session.js'
 export type {
   PaymentResponse,
   SessionManager,
