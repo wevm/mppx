@@ -510,6 +510,39 @@ describe('precompile client session', () => {
     expect(await channelStore.get(defaultChannelKey)).toBeUndefined()
   })
 
+  test.each([
+    ['a Credential created with another context', 'context'],
+    ['another Credential', 'credential'],
+  ] as const)('does not drop an unacknowledged open for %s', async (_name, replacement) => {
+    const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
+    const channelStore = createChannelStore()
+    const credentials: string[] = []
+    let rounds = 0
+    const fetch = Fetch.from({
+      fetch: async (_input, init) => {
+        const authorization = new Headers(init?.headers).get(Constants.Headers.authorization)
+        if (!authorization) return paymentRequired(challenge)
+        credentials.push(authorization)
+        if (credentials.length === 1) return paymentRequired(challenge)
+        return new Response('paid')
+      },
+      methods: [makeSessionMethod(channelStore)],
+      onChallenge: async (_challenge, { createCredential }) => {
+        if (++rounds === 1) return undefined
+        if (replacement === 'context') return createCredential({ account } as never)
+        return Credential.serialize(
+          Credential.from({ challenge, payload: { action: 'voucher' } as never }),
+        )
+      },
+    })
+
+    const error = await fetch('https://example.com/resource').catch((error) => error)
+    expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+    expect(error.credential).toBe(credentials[0])
+    expect(credentials.map((credential) => deserialize(credential).action)).toEqual(['open'])
+    expect(await channelStore.get(defaultChannelKey)).toBeUndefined()
+  })
+
   test('continues with a voucher when a replacement challenge acknowledges the open', async () => {
     const challenge = makeSessionChallenge({ suggestedDeposit: '1000' })
     const channelStore = createChannelStore()

@@ -780,7 +780,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               return previousCredential.promise
             }
             if (canReusePrevious && previousCredential) {
-              await settleAttempt(previousCredential, { status: 'rejected' })
+              await settleAttempt(previousCredential, { replaced: true, status: 'rejected' })
               preparedCredential = undefined
             }
 
@@ -894,7 +894,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           credential = onChallengeCredential ?? (await createCredential())
           prepared = preparedCredential
           if (prepared && (await prepared.promise.catch(() => undefined)) !== credential) {
-            await settleAttempt(prepared, { status: 'rejected' })
+            await settleAttempt(prepared, {
+              // A Credential already sent is replaced by the one sent next.
+              ...(prepared === sentCredential?.prepared && { replaced: true }),
+              status: 'rejected',
+            })
             preparedCredential = undefined
           }
           validateCredentialHeaderValue(credential)
