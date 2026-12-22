@@ -270,22 +270,23 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     throw new Error('Stripe hosted fee payer does not support Connect account routing.')
   if (store !== undefined && typeof store?.update !== 'function')
     throw new Error('stripe.create() requires a shared atomic `store` for replay protection.')
-  let tempoStore = store
+  let fallbackTempoStore: Store.AtomicStore | undefined
   /**
    * The Tempo replay store, resolved on first use so rails that don't need one never ask. Only a
    * test-mode method on Tempo testnet falls back to memory. Anything that can take real money
    * (live mode, or a test-mode method pointed at another chain) needs a shared store: a replica
    * the environment checks can't recognize would otherwise accept a Credential another replica
-   * already accepted.
+   * already accepted. The chain is checked on every call, so a fallback created for a testnet
+   * method is never reused for another chain.
    */
   const replayStore = (chainId: number | undefined) => {
-    if (tempoStore) return tempoStore
+    if (store) return store
     if (livemode || chainId !== tempoDefaults.chainId.testnet)
       throw new Error(
         `stripe.create() needs a shared atomic \`store\` for Tempo charges and sessions ${livemode ? 'in live mode' : `on chain ${chainId ?? 'from the client'}`}, such as \`Store.redis()\` or \`Store.postgres()\`. Pass \`store: Store.memory()\` to accept replay protection scoped to this instance.`,
       )
-    tempoStore = fallbackStore('stripe.create')
-    return tempoStore
+    fallbackTempoStore ??= fallbackStore('stripe.create')
+    return fallbackTempoStore
   }
   const tempoCurrency = (
     livemode ? tempoDefaults.tokens.usdc : tempoDefaults.tokens.pathUsd
