@@ -675,6 +675,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             initialRequest.input,
             fetchInit as RequestInit,
             resolveRequestSignal(input, init),
+            encodedMultipart,
           )
           const expected = await requestDigest
           // A body that isn't read isn't checked: the client returns the 402 for it unpaid.
@@ -1848,15 +1849,18 @@ export function unwrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.f
 }
 
 /**
- * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Strings and
- * buffers (including an encoded FormData) are hashed in place. Returns `undefined` for a body this
- * client leaves unpaid, without reading it: a stream, a Blob larger than 1 MiB, or a Request body
- * larger than 1 MiB, still uploading after the inspection timeout, aborted or already read.
+ * The digest of the body a paid retry sends: `init`'s body, else the input Request's. Strings,
+ * buffers and an encoded FormData of any size are hashed in place. Returns `undefined` for a body
+ * this client leaves unpaid, without reading it: a stream, a buffer or Blob larger than 1 MiB, or a
+ * Request body larger than 1 MiB, still uploading after the inspection timeout, aborted or already
+ * read.
  */
 async function readRequestDigest(
   input: RequestInfo | URL,
   init: RequestInit,
   signal: AbortSignal | undefined,
+  /** Whether `init.body` is an encoded FormData, which the client pays for at any size. */
+  multipart: boolean,
 ): Promise<string | undefined> {
   try {
     const body = init.body
@@ -1865,9 +1869,14 @@ async function readRequestDigest(
       if (typeof body === 'string') return BodyDigest.compute(body)
       if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
         return BodyDigest.compute(body.toString())
-      if (isArrayBuffer(body)) return BodyDigest.compute(new Uint8Array(body))
-      if (ArrayBuffer.isView(body))
-        return BodyDigest.compute(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
+      if (isArrayBuffer(body) || ArrayBuffer.isView(body)) {
+        if (!multipart && body.byteLength > maxInspectionBytes) return undefined
+        return BodyDigest.compute(
+          isArrayBuffer(body)
+            ? new Uint8Array(body)
+            : new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+        )
+      }
       // A Blob: the native size getter checks the brand and throws for any other body.
       const size = Reflect.get(Blob.prototype, 'size', body)
       if (typeof size !== 'number' || size > maxInspectionBytes) return undefined
