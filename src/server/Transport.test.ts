@@ -876,3 +876,43 @@ describe('mcp', () => {
     })
   })
 })
+
+describe('mcp and mcpSdk', () => {
+  const meta = { [Mcp.credentialMetaKey]: credential }
+  const mcpRequest: Mcp.JsonRpcRequest = { id: 1, method: 'tools/call', params: { _meta: meta } }
+
+  test('read the same credential from _meta', () => {
+    expect(Transport.mcpSdk().getCredential({ _meta: meta })).toEqual(
+      Transport.mcp().getCredential(mcpRequest),
+    )
+  })
+
+  test.each([undefined, new PaymentRequiredError(), new VerificationFailedError()])(
+    'issue the same challenge error (%s)',
+    async (error) => {
+      const sdk = await Transport.mcpSdk().respondChallenge({ challenge, error, input: {} })
+      const raw = await Transport.mcp().respondChallenge({ challenge, error, input: mcpRequest })
+
+      expect({ code: sdk.code, data: sdk.data }).toEqual({
+        code: raw.error?.code,
+        data: raw.error?.data,
+      })
+    },
+  )
+
+  test('attach the same receipt', () => {
+    const options = { challengeId: challenge.id, credential, receipt }
+    const sdk = Transport.mcpSdk().respondReceipt({
+      ...options,
+      input: {},
+      response: { content: [] },
+    })
+    const raw = Transport.mcp().respondReceipt({
+      ...options,
+      input: mcpRequest,
+      response: { id: 1, result: { content: [] } },
+    })
+
+    expect(sdk).toEqual(raw.result)
+  })
+})

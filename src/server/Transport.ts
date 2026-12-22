@@ -4,11 +4,11 @@ import * as Credential from '../Credential.js'
 import * as Errors from '../Errors.js'
 import * as Html from '../internal/html/config.js'
 import { serviceWorker } from '../internal/html/serviceWorker.gen.js'
-import * as McpCredential from '../internal/McpCredential.js'
 import type { Distribute, MaybePromise, UnionToIntersection } from '../internal/types.js'
 import * as core_Mcp from '../Mcp.js'
 import type * as Method from '../Method.js'
 import * as Receipt from '../Receipt.js'
+import * as McpCore from './internal/mcp.js'
 import * as Problem from './internal/problem.js'
 
 export { type McpSdk, mcpSdk } from './internal/mcpSdk.js'
@@ -308,57 +308,28 @@ export function mcp() {
     name: 'mcp',
 
     captureRequest(request) {
-      return {
-        // MCP tool invocations are application content requests even though
-        // they do not carry HTTP body headers on the transport boundary.
-        hasBody: true,
-        headers: new Headers(),
-        method: 'POST',
-        url: new URL(`mcp://request/${encodeURIComponent(request.method ?? 'unknown')}`),
-      }
+      return McpCore.captureRequest(encodeURIComponent(request.method ?? 'unknown'))
     },
 
     getCredential(request) {
-      const meta = request.params?._meta
-      const value = meta?.[core_Mcp.credentialMetaKey]
-      if (value === undefined) return null
-      const parsed = McpCredential.parse(value)
-      if (!parsed) throw new Credential.InvalidCredentialEncodingError()
-      return parsed.value
+      return McpCore.getCredential(request.params?._meta)
     },
 
     respondChallenge({ challenge, input, error }) {
       return {
         jsonrpc: '2.0',
         id: input.id,
-        error: {
-          code: core_Mcp.errorCode(error),
-          message: error?.message ?? 'Payment Required',
-          data: {
-            httpStatus: error?.status ?? 402,
-            challenges: [challenge],
-            ...(error && { problem: error.toProblemDetails(challenge.id) }),
-          },
-        },
+        error: McpCore.challengeError({ challenge, error }),
       }
     },
 
     respondReceipt({ receipt, response, challengeId }) {
       if ('error' in response) return response
-
-      const mcpReceipt: core_Mcp.Receipt = {
-        ...receipt,
-        challengeId,
-      }
-
       return {
         ...response,
         result: {
           ...response.result,
-          _meta: {
-            ...response.result._meta,
-            [core_Mcp.receiptMetaKey]: mcpReceipt,
-          },
+          _meta: McpCore.withReceipt(response.result._meta, { challengeId, receipt }),
         },
       }
     },
