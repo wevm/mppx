@@ -1,5 +1,16 @@
 # mppx
 
+## 0.23.9
+
+### Patch Changes
+
+- 5f90bef: Fixed `Currency.isToken` to return `false` when `addresses` is `null`, and `Currency.find` to skip values that are neither addresses, tokens nor resolved tokens, so `Currency.resolve` and `Currency.find` no longer throw a `TypeError` for such a value.
+- fea3c56: Raised the default fee payer `maxGas` for transactions that carry a key authorization from 8,000,000 to 15,000,000, and scaled their default `maxTotalFee` with it (from 5e16 to 3.75e17, the same budget per unit of gas), so a sponsor accepts the first payment from a Tempo ID access key (about 9.7M gas). The default `sponsorBudget.maxInFlightTotalFee` is now 10 times the largest per-transaction budget, so it still holds ten such transactions. An explicit `feePayerPolicy.maxGas` or `maxTotalFee` still replaces the defaults.
+- 3c96813: Fixed `Credential.deserialize` taking quadratic time on a long run of spaces after the `Payment` scheme.
+- 6e609de: Fixed automatic Tempo session payments signing a second channel open when an open the server did not acknowledge was followed by another Credential: a different Challenge, a Credential created with another context, or one returned by `onChallenge`. The client now throws `PaymentOutcomeUnknownError` with the open Credential so the caller can reconcile it.
+- 0b53353: Split the server `Mppx` module into internal files by responsibility. There is no API or behavior change.
+- 4d11ff3: Fixed `stripe.create()` without a `store` reusing the in-memory Tempo store created for a testnet method for a method on another chain. A Tempo method outside testnet now always requires the factory-level `store`.
+
 ## 0.23.8
 
 ### Patch Changes
