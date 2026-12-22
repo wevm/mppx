@@ -213,6 +213,75 @@ test('prepared charge: an aborted send still reports a payment broadcast before 
   expect(event.error.transactionHash).toBe(hash)
 })
 
+test('prepared charge: a 402 with a settled x402 PAYMENT-RESPONSE is reported', async () => {
+  const { failed, payment, send } = await setup()
+  const settled = btoa(
+    JSON.stringify({ network: 'eip155:8453', success: true, transaction: hash, payer: hash }),
+  )
+  const reply = new Response('original body', {
+    status: 402,
+    headers: { 'PAYMENT-RESPONSE': settled },
+  })
+  send.mockResolvedValueOnce(reply)
+  const response = await payment.pay()
+  expect(response).toBe(reply)
+  expect(await response.text()).toBe('original body')
+  expect(failed).toHaveBeenCalledOnce()
+  const event = failed.mock.calls[0]![0]
+  expect(event.error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(Spend.readReceipt(event.response)?.reference).toBe(hash)
+})
+
+test('prepared charge: a 402 after a broadcast payment is reported', async () => {
+  const { failed, payment, send } = await setup({ broadcast: true })
+  const reply = required('second')
+  send.mockResolvedValueOnce(reply)
+  expect(await payment.pay()).toBe(reply)
+  expect(failed).toHaveBeenCalledOnce()
+  const event = failed.mock.calls[0]![0]
+  expect(event.error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(event.error.transactionHash).toBe(hash)
+})
+
+test('prepared charge: a proof failure after a broadcast payment is reported', async () => {
+  const { failed, payment, send } = await setup({
+    broadcast: true,
+    identity: true,
+    rejectProof: true,
+  })
+  await expect(payment.pay()).rejects.toThrow('proof')
+  expect(send).toHaveBeenCalledOnce()
+  expect(failed).toHaveBeenCalledOnce()
+  const event = failed.mock.calls[0]![0]
+  expect(event.error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(event.error.transactionHash).toBe(hash)
+  expect(event.error.cause.message).toBe('proof')
+})
+
+test('prepared session: a failed response is returned unread', async () => {
+  const { client, failed, payment, send } = await setup()
+  client.onChallengeReceived(() =>
+    Credential.serialize({ challenge: { ...offer, intent: 'session' }, payload: {} }),
+  )
+  let pulled = false
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulled = true
+        controller.enqueue(new TextEncoder().encode('original body'))
+        controller.close()
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  const reply = new Response(body, { status: 503 })
+  send.mockResolvedValueOnce(reply)
+  const response = await payment.pay()
+  expect(response).toBe(reply)
+  expect(pulled).toBe(false)
+  expect(failed).not.toHaveBeenCalled()
+})
+
 test('a prepared charge reports the terms a same-ID Credential pays', async () => {
   const { client, failed, payment, send } = await setup()
   client.onChallengeReceived(() =>

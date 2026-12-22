@@ -77,9 +77,9 @@ let originalFetch: typeof globalThis.fetch | undefined
 /**
  * Returns the payment the client broadcast itself for `credential`, read through the selected
  * method or any installed method for the offer the credential pays. A credential a method can't
- * read may carry one, so it counts as broadcast, with an unknown hash.
+ * read may carry one, so it counts as broadcast, with an unknown hash. @internal
  */
-function getBroadcastPayment(
+export function getBroadcastPayment(
   methods: readonly Method.AnyClient[],
   selected: Method.AnyClient,
   credential: string,
