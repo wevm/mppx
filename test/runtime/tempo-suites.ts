@@ -24,8 +24,6 @@ export const tempoSuites: Record<string, number> = {
   'src/tempo/AccessKeyAuthorization.test.ts': 258,
   'src/tempo/internal/fee-token.test.ts': 2100,
   'src/tempo/legacy/AccessKeyAuthorization.test.ts': 1068,
-  'src/tempo/legacy/client/ChannelOps.test.ts': 456,
-  'src/tempo/legacy/client/Session.test.ts': 500,
   'src/tempo/legacy/session/Chain.test.ts': 9402,
   'src/tempo/server/Charge.test.ts': 35439,
   'src/tempo/session/precompile/Chain.integration.test.ts': 4289,
