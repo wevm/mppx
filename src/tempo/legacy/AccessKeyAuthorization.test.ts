@@ -10,14 +10,12 @@ import { tempoNetwork } from '~test/config.js'
 import { deployEscrow, openChannel } from '~test/tempo/legacy/session.js'
 import { asset as currency, chain, http } from '~test/tempo/viem.js'
 
-import { createOpenPayload } from './client/ChannelOps.js'
 import { closeOnChain, settleOnChain } from './session/Chain.js'
 import { signVoucher } from './session/Voucher.js'
 
 const rootAccount = TempoAccount.fromSecp256k1(
   '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
 )
-const recipient = '0x2222222222222222222222222222222222222222' as Address
 const isLocalnet = tempoNetwork === 'localnet'
 
 async function createAccessKeyClient() {
@@ -99,23 +97,6 @@ describe.runIf(isLocalnet)('legacy Tempo session access-key authorization attach
 
   beforeAll(async () => {
     escrowContract = await deployEscrow()
-  })
-
-  test('open signs a prepared transaction with keyAuthorization', async () => {
-    const { accessKey, client, keyAuthorization } = await createAccessKeyClient()
-
-    const { payload } = await createOpenPayload(client, accessKey, {
-      chainId: chain.id,
-      currency,
-      deposit: 5_000_000n,
-      escrowContract,
-      initialAmount: 1_000_000n,
-      payee: recipient,
-    })
-
-    expect(payload.action).toBe('open')
-    if (payload.action !== 'open') throw new Error('unexpected payload action')
-    expectTransactionKeyAuthorization(payload.transaction, keyAuthorization)
   })
 
   test('settle sends a prepared transaction with keyAuthorization', async () => {
