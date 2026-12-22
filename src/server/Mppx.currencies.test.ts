@@ -23,8 +23,7 @@ function fixture(currencies = ['A', 'B']) {
   return currencies.map((currency) =>
     Method.toServer<typeof definition, { currency: string }>(definition, {
       defaults: { currency },
-      onPaymentSuccess: vi.fn(),
-      verify: vi.fn(async () => ({
+      broadcast: vi.fn(async () => ({
         method: 'test',
         status: 'success' as const,
         reference: currency,
@@ -102,10 +101,8 @@ test('HTTP entry points preserve method instances and invoke only the selected c
       expect(
         (await route(new Request('https://example.com', { headers: { authorization } }))).status,
       ).toBe(200)
-      expect(methods[index]!.verify).toHaveBeenCalledTimes(1)
-      expect(methods[index]!.onPaymentSuccess).toHaveBeenCalledTimes(1)
-      expect(methods[1 - index]!.verify).not.toHaveBeenCalled()
-      expect(methods[1 - index]!.onPaymentSuccess).not.toHaveBeenCalled()
+      expect(methods[index]!.broadcast).toHaveBeenCalledTimes(1)
+      expect(methods[1 - index]!.broadcast).not.toHaveBeenCalled()
       vi.clearAllMocks()
     }
   }
@@ -119,11 +116,9 @@ test('standalone verification selects the matching configured currency', async (
   if (offered.status !== 402) throw new Error('Expected payment offers')
   const challenge = Challenge.fromResponseList(offered.challenge)[1]!
   const credential = Credential.from({ challenge, payload: { token: 'fixture' } })
-  const receipt = await server.verifyCredential(credential, { request: { amount: '1' } })
+  const receipt = await server.broadcastCredential(credential, { request: { amount: '1' } })
   expect(receipt.reference).toBe('B')
-  expect(methods[0]!.verify).not.toHaveBeenCalled()
-  expect(methods[0]!.onPaymentSuccess).not.toHaveBeenCalled()
-  expect(methods[1]!.onPaymentSuccess).toHaveBeenCalledTimes(1)
+  expect(methods[0]!.broadcast).not.toHaveBeenCalled()
 })
 
 test('grouped shorthand preserves aliases while named handlers keep their own offers', async () => {
@@ -173,10 +168,8 @@ test('MCP entry points offer both currencies and dispatch a selected credential 
     })
     const paid = await route({ _meta: { [Mcp.credentialMetaKey]: credential } })
     expect(paid.status).toBe(200)
-    expect(methods[0]!.verify).not.toHaveBeenCalled()
-    expect(methods[1]!.verify).toHaveBeenCalledTimes(1)
-    expect(methods[0]!.onPaymentSuccess).not.toHaveBeenCalled()
-    expect(methods[1]!.onPaymentSuccess).toHaveBeenCalledTimes(1)
+    expect(methods[0]!.broadcast).not.toHaveBeenCalled()
+    expect(methods[1]!.broadcast).toHaveBeenCalledTimes(1)
     vi.clearAllMocks()
   }
 })

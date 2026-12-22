@@ -101,16 +101,9 @@ export function configure<const intent extends Method.Method>(
     }
   }
 
-  // Preserve the legacy combined hook for direct method consumers.
-  const verify: Method.VerifyFn<intent> = async (parameters) => {
-    await validate(parameters)
-    return broadcast(parameters)
-  }
-
   return {
     ...method,
     broadcast,
-    verify,
     validate,
   } as configure.Adapter<intent>
 }

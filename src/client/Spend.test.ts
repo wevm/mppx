@@ -106,6 +106,9 @@ function x402Response(
   })
 }
 
+/** Helpers `onChallenge` receives. */
+type OnChallengeHelpers = { createCredential: (context?: unknown) => Promise<string> }
+
 function create(fetch: typeof globalThis.fetch, methods: Mppx.Methods, config = {}) {
   return Mppx.create({ fetch, methods, polyfill: false, ...config })
 }
@@ -503,22 +506,13 @@ describe('authorize', () => {
     const prepared = await mppx.prepareRequest(url, undefined, { requirePayment: true })
     expect((await prepared.payment.pay()).status).toBe(200)
     expect(budget.spent()).toEqual({ value: '0.3', currency: 'USD' })
-
-    // A credential a handler makes itself is counted instead of mppx's own.
-    const unsubscribe = mppx.onChallengeReceived(async ({ challenge }) =>
-      Credential.serialize({ challenge, payload: { signature: '0xother' } }),
-    )
-    const substituted = await mppx.prepareRequest(url, undefined, { requirePayment: true })
-    expect((await substituted.payment.pay()).status).toBe(200)
-    unsubscribe()
-    expect(budget.spent()).toEqual({ value: '0.6', currency: 'USD' })
     expect(budget.reserved()).toEqual({ value: '0', currency: 'USD' })
     expect(createCredential).toHaveBeenCalledTimes(1)
 
     await expect(
-      mppx.createCredential(paymentRequired(tempoChallenge('500000'))),
+      mppx.createCredential(paymentRequired(tempoChallenge('800000'))),
     ).rejects.toMatchObject({ limit: 'budget', reason: 'amount' })
-    expect(budget.remaining()).toEqual({ value: '0.4', currency: 'USD' })
+    expect(budget.remaining()).toEqual({ value: '0.7', currency: 'USD' })
   })
 })
 
@@ -555,26 +549,7 @@ describe('Budget', () => {
 })
 
 describe('funders', () => {
-  test('behavior: run once when a handler supplies the credential for a prepared request', async () => {
-    const fund = vi.fn(async () => {})
-    const budget = Budget.create({ total: { value: '1', currency: 'USD' } })
-    const { createCredential, method: tempo } = method('tempo')
-    const fetch = server(() => paymentRequired(tempoChallenge('300000')))
-    const mppx = create(fetch as never, [tempo], { authorize: budget, funders: [{ fund }] })
-    mppx.onChallengeReceived(async ({ challenge }) =>
-      Credential.serialize({ challenge, payload: { signature: '0xother' } }),
-    )
-
-    const prepared = await mppx.prepareRequest(url, undefined, { requirePayment: true })
-    expect((await prepared.payment.pay()).status).toBe(200)
-
-    expect(fund).toHaveBeenCalledTimes(1)
-    expect(createCredential).not.toHaveBeenCalled()
-    expect(budget.spent()).toEqual({ value: '0.3', currency: 'USD' })
-    expect(budget.reserved()).toEqual({ value: '0', currency: 'USD' })
-  })
-
-  test('behavior: run once when a handler replaces a credential mppx failed to create', async () => {
+  test('behavior: run once when onChallenge replaces a credential mppx failed to create', async () => {
     const fund = vi.fn(async () => {})
     const budget = Budget.create({ total: { value: '1', currency: 'USD' } })
     const failing = Method.toClient(
@@ -586,18 +561,19 @@ describe('funders', () => {
       },
     )
     const fetch = server(() => paymentRequired(tempoChallenge('300000')))
-    const mppx = create(fetch as never, [failing], { authorize: budget, funders: [{ fund }] })
-    mppx.onChallengeReceived(async ({ challenge, createCredential }) => {
-      await expect(createCredential()).rejects.toThrow('signing failed')
-      return Credential.serialize({ challenge, payload: { signature: '0xother' } })
+    const mppx = create(fetch as never, [failing], {
+      authorize: budget,
+      funders: [{ fund }],
+      async onChallenge(challenge: Challenge.Challenge, { createCredential }: OnChallengeHelpers) {
+        await expect(createCredential()).rejects.toThrow('signing failed')
+        return Credential.serialize({ challenge, payload: { signature: '0xother' } })
+      },
     })
 
     expect((await mppx.fetch(url)).status).toBe(200)
-    const prepared = await mppx.prepareRequest(url, undefined, { requirePayment: true })
-    expect((await prepared.payment.pay()).status).toBe(200)
 
-    expect(fund).toHaveBeenCalledTimes(2)
-    expect(budget.spent()).toEqual({ value: '0.6', currency: 'USD' })
+    expect(fund).toHaveBeenCalledTimes(1)
+    expect(budget.spent()).toEqual({ value: '0.3', currency: 'USD' })
     expect(budget.reserved()).toEqual({ value: '0', currency: 'USD' })
   })
 
@@ -655,34 +631,32 @@ describe('replacement credentials', () => {
       tempoChallenge('2000000', pathUsd, 'pricey'),
     )
   /** Returns a credential for the pricey offer, whichever one mppx selected. */
-  const pricey = async ({ challenges }: { challenges: readonly Challenge.Challenge[] }) =>
+  const pricey = async () =>
     Credential.serialize({
-      challenge: challenges.find((challenge) => challenge.id === 'pricey')!,
+      challenge: tempoChallenge('2000000', pathUsd, 'pricey'),
       payload: { signature: '0xother' },
     })
 
-  test('error: checks the offer a handler credential pays, not the selected one', async () => {
+  test('error: checks the offer an onChallenge credential pays, not the selected one', async () => {
     const { createCredential, method: tempo } = method('tempo')
     const fetch = server(offers)
-    const mppx = create(fetch as never, [tempo], { maxPayment: { value: '1.5', currency: 'USD' } })
     const selected: string[] = []
-    mppx.onChallengeReceived(async (payload) => {
-      selected.push(payload.challenge.id)
-      return pricey(payload)
+    const mppx = create(fetch as never, [tempo], {
+      maxPayment: { value: '1.5', currency: 'USD' },
+      async onChallenge(challenge: Challenge.Challenge) {
+        selected.push(challenge.id)
+        return pricey()
+      },
     })
 
     await expect(mppx.fetch(url)).rejects.toMatchObject({ limit: 'maxPayment', reason: 'amount' })
-    await expect(mppx.createCredential(offers())).rejects.toMatchObject({ reason: 'amount' })
-    const prepared = await mppx.prepareRequest(url, undefined, { requirePayment: true })
-    await expect(prepared.payment.pay()).rejects.toMatchObject({ reason: 'amount' })
-    expect(selected).toEqual(['cheap', 'cheap', 'cheap'])
+    expect(selected).toEqual(['cheap'])
     expect(createCredential).not.toHaveBeenCalled()
-    // Only the unpaid requests reached the server.
-    expect(fetch).toHaveBeenCalledTimes(2)
+    // Only the unpaid request reached the server.
+    expect(fetch).toHaveBeenCalledTimes(1)
 
-    // Without spending options, the handler's credential is sent as before.
-    const unlimited = create(server(offers) as never, [tempo])
-    unlimited.onChallengeReceived(pricey)
+    // Without spending options, the onChallenge credential is sent as before.
+    const unlimited = create(server(offers) as never, [tempo], { onChallenge: pricey })
     expect((await unlimited.fetch(url)).status).toBe(200)
   })
 
@@ -716,24 +690,21 @@ describe('replacement credentials', () => {
     expect(unlimited).toHaveBeenCalledTimes(2)
   })
 
-  test('behavior: authorizes and funds the offer a handler credential pays', async () => {
+  test('behavior: authorizes and funds the offer an onChallenge credential pays', async () => {
     const { method: tempo } = method('tempo')
     const fund = vi.fn(async (_requirement: Spend.Requirement) => {})
     const budget = Budget.create({ total: { value: '5', currency: 'USD' } })
     const mppx = create(server(offers) as never, [tempo], {
       authorize: budget,
       funders: [{ fund }],
+      onChallenge: pricey,
     })
-    mppx.onChallengeReceived(pricey)
 
     expect((await mppx.fetch(url)).status).toBe(200)
-    const prepared = await mppx.prepareRequest(url, undefined, { requirePayment: true })
-    expect((await prepared.payment.pay()).status).toBe(200)
 
-    // Both fetch and prepared requests defer funding until signing or handler replacement, so
-    // only the offer the handler's credential pays is funded.
-    expect(fund.mock.calls.map(([requirement]) => requirement.amount)).toEqual([2000000n, 2000000n])
-    expect(budget.spent()).toEqual({ value: '4', currency: 'USD' })
+    // Funding waits until signing or replacement, so only the offer the credential pays is funded.
+    expect(fund.mock.calls.map(([requirement]) => requirement.amount)).toEqual([2000000n])
+    expect(budget.spent()).toEqual({ value: '2', currency: 'USD' })
     expect(budget.reserved()).toEqual({ value: '0', currency: 'USD' })
   })
 })
@@ -811,7 +782,7 @@ describe('receipts', () => {
         .mockResolvedValue(new Response('replacement'))
       const client = create(send, [tempo], { authorize: budget })
       const failed = vi.fn()
-      client.onPaymentFailed(failed)
+      client.on('payment.failed', failed)
       const result = await client.fetch(url)
       expect(createCredential).toHaveBeenCalledOnce()
       expect(send).toHaveBeenCalledTimes(2)
@@ -858,7 +829,7 @@ describe('receipts', () => {
         .mockResolvedValue(new Response())
       const client = create(send, [tempo])
       const failed = vi.fn()
-      client.onPaymentFailed(failed)
+      client.on('payment.failed', failed)
       expect((await client.fetch(url, { headers: { [field]: credential } })).status).toBe(402)
       expect(send).toHaveBeenCalledOnce()
       expect(createCredential).not.toHaveBeenCalled()
@@ -877,7 +848,7 @@ describe('receipts', () => {
       .mockResolvedValue(new Response())
     const client = create(send, [tempo])
     const failed = vi.fn()
-    client.onPaymentFailed(failed)
+    client.on('payment.failed', failed)
     const result = await client.fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -912,7 +883,7 @@ describe('receipts', () => {
       .mockResolvedValue(new Response('ok'))
     const client = create(send, [tempo])
     const failed = vi.fn()
-    client.onPaymentFailed(failed)
+    client.on('payment.failed', failed)
     expect((await client.fetch(url)).status).toBe(200)
     expect(send).toHaveBeenCalledTimes(3)
     expect(failed).not.toHaveBeenCalled()
@@ -925,7 +896,7 @@ describe('receipts', () => {
     })
     const mppx = create(fetch as never, [tempo])
     const payloads: Pick<Fetch.PaymentResponsePayload, 'amount' | 'receipt' | 'requirement'>[] = []
-    mppx.onPaymentResponse(({ amount, receipt, requirement }) => {
+    mppx.on('payment.response', ({ amount, receipt, requirement }) => {
       payloads.push({ amount, receipt, requirement })
     })
 
@@ -944,16 +915,16 @@ describe('receipts', () => {
     })
   })
 
-  test('behavior: payment.response reports the offer a handler credential pays', async () => {
+  test('behavior: payment.response reports the offer an onChallenge credential pays', async () => {
     const { method: tempo } = method('tempo')
     const offers = () =>
       paymentRequired(
         tempoChallenge('1000000', pathUsd, 'cheap'),
         tempoChallenge('2000000', pathUsd, 'pricey'),
       )
-    const pricey = async ({ challenges }: { challenges: readonly Challenge.Challenge[] }) =>
+    const pricey = async () =>
       Credential.serialize({
-        challenge: challenges.find((challenge) => challenge.id === 'pricey')!,
+        challenge: tempoChallenge('2000000', pathUsd, 'pricey'),
         payload: { signature: '0xother' },
       })
     const forged = Credential.serialize({
@@ -966,10 +937,9 @@ describe('receipts', () => {
       // Without spending options a credential that pays no offer is sent, with no terms reported.
       [{}, async () => forged, undefined],
     ] as const) {
-      const mppx = create(server(offers) as never, [tempo], options)
-      mppx.onChallengeReceived(handler)
+      const mppx = create(server(offers) as never, [tempo], { ...options, onChallenge: handler })
       const payloads: Pick<Fetch.PaymentResponsePayload, 'amount' | 'requirement'>[] = []
-      mppx.onPaymentResponse(({ amount, requirement }) => {
+      mppx.on('payment.response', ({ amount, requirement }) => {
         payloads.push({ amount, requirement })
       })
 
@@ -987,7 +957,7 @@ describe('receipts', () => {
     const { method: tempo } = method('tempo')
     const mppx = create(server(() => paymentRequired(tempoChallenge('25'))) as never, [tempo])
     const serialized: string[] = []
-    mppx.onPaymentResponse((payload) => {
+    mppx.on('payment.response', (payload) => {
       serialized.push(JSON.stringify({ amount: payload.amount, requirement: payload.requirement }))
     })
     // The whole envelope, as a logger forwarding every event would.
@@ -1063,7 +1033,7 @@ describe('intents', () => {
       .mockResolvedValue(new Response('ok'))
     const client = create(send, [session])
     const failed = vi.fn()
-    client.onPaymentFailed(failed)
+    client.on('payment.failed', failed)
     expect((await client.fetch(url)).status).toBe(200)
     expect(send).toHaveBeenCalledTimes(3)
     expect(failed).not.toHaveBeenCalled()

@@ -281,7 +281,7 @@ function createChargeHarness(feePayer: boolean) {
       tempo_server.charge({
         chainId: client.chain.id,
         getClient: () => client,
-        currency: asset,
+        currencies: [asset],
         recipient: accounts[0].address,
         ...(feePayer ? { feePayer: true } : {}),
       }),

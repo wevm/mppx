@@ -93,10 +93,10 @@ describe('McpClient.wrap', () => {
     })
 
     expectTypeOf(wrapped.callTool).toBeCallableWith({ name: 'tool' }, undefined, {
-      onPaymentRequired: async (challenge) => challenge.intent === 'charge',
+      onChallenge: async (challenge) => (challenge.intent === 'charge' ? undefined : false),
     })
     expectTypeOf(wrapped.callTool).toBeCallableWith({ name: 'tool' }, undefined, {
-      onPaymentRequired: null,
+      onChallenge: null,
     })
   })
 
@@ -138,7 +138,7 @@ describe('McpClient.wrap.CallToolOptions', () => {
     type Options = McpClient.wrap.CallToolOptions
 
     expectTypeOf<Options>().toHaveProperty('context')
-    expectTypeOf<Options>().toHaveProperty('onPaymentRequired')
+    expectTypeOf<Options>().toHaveProperty('onChallenge')
     expectTypeOf<Options>().toHaveProperty('timeout')
   })
 })

@@ -61,7 +61,7 @@ describe('stripe.charge offer availability', () => {
     'filters $currency offers below the Stripe currency minimum',
     async ({ atMinimum, belowMinimum, currency, decimals, normalized }) => {
       const { client } = createMockStripeClient()
-      const stripeCharge = stripe.charge({
+      const stripeCharge = stripe.spt({
         client,
         networkId: 'internal',
         paymentMethodTypes: ['card'],
@@ -84,7 +84,7 @@ describe('stripe.charge offer availability', () => {
   test('composes constructor canOffer after the Stripe currency minimum', async () => {
     const { client } = createMockStripeClient()
     const offeredAmounts: string[] = []
-    const stripeCharge = stripe.charge({
+    const stripeCharge = stripe.spt({
       client,
       canOffer({ request }) {
         offeredAmounts.push(request.amount)
@@ -112,7 +112,7 @@ describe('stripe.charge offer availability', () => {
   test('lets constructor canOffer decide availability for an unknown currency', async () => {
     const { client } = createMockStripeClient()
     const canOffer = vi.fn(() => true)
-    const stripeCharge = stripe.charge({
+    const stripeCharge = stripe.spt({
       client,
       canOffer,
       networkId: 'internal',
@@ -136,7 +136,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -195,7 +195,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           metadata: { plan: 'pro' },
           networkId: 'internal',
@@ -287,7 +287,7 @@ describe('stripe.charge with client', () => {
     )
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           connect,
           networkId: 'internal',
@@ -345,7 +345,7 @@ describe('stripe.charge with client', () => {
   test('error: returns a resolver BadRequestError without creating a PaymentIntent', async () => {
     const { client, create } = createMockStripeClient()
     const server = Mppx.create({
-      methods: [stripe.charge({ client, networkId: 'internal', paymentMethodTypes: ['card'] })],
+      methods: [stripe.spt({ client, networkId: 'internal', paymentMethodTypes: ['card'] })],
       realm,
       secretKey,
     })
@@ -383,7 +383,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           connect({ request }) {
             expect(request.amount).toBe('100')
@@ -444,7 +444,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           connect: {
             applicationFeeAmount: 12,
             onBehalfOf: 'acct_merchant',
@@ -507,7 +507,7 @@ describe('stripe.charge with client', () => {
     const { client } = createMockStripeClient()
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -547,7 +547,7 @@ describe('stripe.charge with client', () => {
     const { client, create } = createMockStripeClient()
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -585,7 +585,7 @@ describe('stripe.charge with client', () => {
     const { client } = createMockStripeClient()
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -621,7 +621,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           connect: { stripeAccount: 'acct_connected' },
           networkId: 'internal',
@@ -683,7 +683,7 @@ describe('stripe.charge with client', () => {
 
       const server = Mppx.create({
         methods: [
-          stripe.charge({
+          stripe.spt({
             client,
             connect,
             networkId: 'internal',
@@ -719,7 +719,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -758,7 +758,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -813,7 +813,7 @@ describe('stripe.charge with client', () => {
         vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ error }, { status }))
       const server = Mppx.create({
         methods: [
-          stripe.charge({
+          stripe.spt({
             networkId: 'internal',
             paymentMethodTypes: ['card'],
             ...(mode === 'client' ? { client } : { secretKey }),
@@ -865,7 +865,7 @@ describe('stripe.charge with client', () => {
         )
       const handle = Mppx.create({
         methods: [
-          stripe.charge({
+          stripe.spt({
             networkId: 'internal',
             paymentMethodTypes: ['card'],
             ...(mode === 'client' ? { client } : { secretKey }),
@@ -898,7 +898,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -946,7 +946,7 @@ describe('stripe.charge with client', () => {
     const { client, create } = createMockStripeClient()
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -997,7 +997,7 @@ describe('stripe.charge with client', () => {
 
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -1043,7 +1043,7 @@ describe('stripe.charge failures', () => {
   async function pay(mode: 'client' | 'fetch', client?: StripeClient) {
     const server = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           networkId: 'internal',
           paymentMethodTypes: ['card'],
           ...(mode === 'client' ? { client: client! } : { secretKey }),
@@ -1329,7 +1329,7 @@ describe('stripe.charge unknown outcomes', () => {
     const route = (client = parameters.client) =>
       Mppx.create({
         methods: [
-          stripe.charge({
+          stripe.spt({
             networkId: 'internal',
             paymentMethodTypes: ['card'],
             ...(client ? { client } : { secretKey }),
@@ -1952,7 +1952,7 @@ describe('stripe.charge unknown outcomes', () => {
     let account = 'acct_first'
     const route = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client: { paymentIntents: { create, retrieve } } as unknown as StripeClient,
           connect: () => ({ stripeAccount: account }),
           networkId: 'internal',
@@ -1993,7 +1993,7 @@ describe('stripe.charge unknown outcomes', () => {
     }
     const route = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client: { paymentIntents } as unknown as StripeClient,
           connect: () => (state.account ? { stripeAccount: state.account } : undefined),
           networkId: 'internal',
@@ -2108,7 +2108,7 @@ describe('stripe.charge unknown outcomes', () => {
     const { client, create } = createMockStripeClient()
     create.mockRejectedValueOnce(connectionError()).mockRejectedValueOnce(connectionError())
     const route = Mppx.create({
-      methods: [stripe.charge({ client, networkId: 'internal', paymentMethodTypes: ['card'] })],
+      methods: [stripe.spt({ client, networkId: 'internal', paymentMethodTypes: ['card'] })],
       realm,
       secretKey,
     }).charge({
@@ -2334,7 +2334,7 @@ describe('stripe.charge challenge binding', () => {
     const { client, create } = createMockStripeClient()
     const handler = (networkId: string) =>
       Mppx.create({
-        methods: [stripe.charge({ client, networkId, paymentMethodTypes: ['card'] })],
+        methods: [stripe.spt({ client, networkId, paymentMethodTypes: ['card'] })],
         realm,
         secretKey,
       })
@@ -2397,7 +2397,7 @@ describe('stripe.charge challenge binding', () => {
     { name: 'with metadata first', offers: [{ plan: 'pro' }, undefined] },
   ])('settles each composed twin offer that differs only in metadata ($name)', async (cases) => {
     const create = vi.fn(async () => ({ id: 'pi_mock_123', status: 'succeeded' }))
-    const stripeCharge = stripe.charge({
+    const stripeCharge = stripe.spt({
       client: { paymentIntents: { create } },
       networkId: 'internal',
       paymentMethodTypes: ['card'],

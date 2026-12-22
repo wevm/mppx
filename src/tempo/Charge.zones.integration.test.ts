@@ -93,7 +93,7 @@ function service(parameters: { recipient: Address; zones?: number[] | true }) {
     methods: [
       tempo_server.charge({
         chainId: l1Chain.id,
-        currency: context.token,
+        currencies: [context.token],
         getClient: () => l1,
         recipient: parameters.recipient,
         zones: parameters.zones ?? [context.zoneId],

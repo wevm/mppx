@@ -17,7 +17,8 @@ const mppx_server = Mppx_server.create({
   methods: [
     tempo_server({
       account: accounts[0],
-      currency: asset,
+      chainId: client.chain.id,
+      currencies: [asset],
       getClient: () => client,
     }),
   ],

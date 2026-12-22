@@ -4,8 +4,8 @@ import { expectTypeOf, test } from 'vp/test'
 import type { StripeClient } from '../stripe/internal/types.js'
 
 test('accepts machine-token funding on global Tempo and charge configuration', () => {
-  expectTypeOf(tempo.charge({ machineTokenEnabled: true })[0]).toHaveProperty('verify')
-  expectTypeOf(tempo({ machineTokenEnabled: true })[0]).toHaveProperty('verify')
+  expectTypeOf(tempo.charge({ machineTokenEnabled: true })[0]).toHaveProperty('broadcast')
+  expectTypeOf(tempo({ machineTokenEnabled: true })[0]).toHaveProperty('broadcast')
 })
 
 test('all server method constructors expose typed canOffer hooks', () => {
@@ -49,7 +49,7 @@ test('all server method constructors expose typed canOffer hooks', () => {
     settle: async () => ({ reference: '0x01' }),
   })
 
-  stripe.charge({
+  stripe.spt({
     canOffer({ input, request }) {
       expectTypeOf(input).toEqualTypeOf<Request>()
       expectTypeOf(request.amount).toEqualTypeOf<string>()
@@ -68,12 +68,12 @@ test('provider convenience constructors forward canOffer', () => {
       expectTypeOf(request.methodDetails.chainId).toEqualTypeOf<number>()
       return true
     },
-    currency: evm.assets.base.USDC,
+    currencies: [evm.assets.base.USDC],
     recipient: '0x0000000000000000000000000000000000000001',
     settle: async () => ({ reference: '0x01' }),
   })
 
-  stripe.charge({
+  stripe.spt({
     canOffer({ request }) {
       expectTypeOf(request.methodDetails.networkId).toEqualTypeOf<string>()
       return true

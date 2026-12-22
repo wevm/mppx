@@ -221,26 +221,11 @@ export type ClientEventPayload<
     ? ClientEventMap<methods, response>[name]
     : never
 
-export type ClientEventResult<
-  methods extends readonly Method.AnyClient[],
-  name extends ClientEventName<methods> = ClientEventName<methods>,
-  _response = Response,
-> =
-  /**
-   * A `challenge.received` handler may return a Credential to send instead of paying with the
-   * method's default. Deprecated: returning a Credential from an event handler will be removed in a
-   * later release, and events become observe-only. Return the Credential from `onChallenge`
-   * instead.
-   */
-  name extends 'challenge.received' ? string | undefined | void : void
-
 export type ClientEventHandler<
   methods extends readonly Method.AnyClient[] = readonly Method.AnyClient[],
   name extends ClientEventName<methods> = ClientEventName<methods>,
   response = Response,
-> = (
-  payload: ClientEventPayload<methods, name, response>,
-) => MaybePromise<ClientEventResult<methods, name, response>>
+> = (payload: ClientEventPayload<methods, name, response>) => MaybePromise<void>
 
 export type Unsubscribe = () => void
 
@@ -313,7 +298,7 @@ export type ClientEventDispatcher<
   emit<name extends Exclude<ClientEventName<methods, response>, '*'>>(
     name: name,
     payload: ClientEventMap<methods, response>[name],
-  ): Promise<ClientEventResult<methods, name, response>>
+  ): Promise<void>
   on<name extends ClientEventName<methods, response>>(
     name: name,
     handler: ClientEventHandler<methods, name, response>,
@@ -869,10 +854,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // Whether the credential is the one mppx created for the selected offer.
         let ownCredential = false
         try {
-          // A Credential sent again goes as it is, without asking handlers or `onChallenge`.
-          const eventCredential =
-            resend ??
-            (await events.emit(
+          // A Credential sent again goes as it is, without notifying handlers or asking `onChallenge`.
+          if (resend === undefined)
+            await events.emit(
               'challenge.received',
               createChallengeReceivedPayload({
                 challenge: selectedChallenge,
@@ -883,9 +867,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                 method: selected.method,
                 response,
               }),
-            ))
+            )
           const onChallengeCredential =
-            eventCredential ??
+            resend ??
             (onChallenge
               ? await onChallenge(challenge, {
                   createCredential,
@@ -910,7 +894,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             preparedCredential = undefined
           }
           validateCredentialHeaderValue(credential)
-          // A credential an event handler or `onChallenge` made itself is checked against the
+          // A credential `onChallenge` made itself is checked against the
           // offer it pays before it is sent. For the selected offer it takes the reservation
           // already prepared, so funders run once.
           ownCredential =
@@ -1148,9 +1132,7 @@ export declare namespace from {
     /** Identity provers applied to every in-scope HTTP attempt. */
     identity?: IdentityClient.Client | undefined
     /**
-     * Advanced shared event dispatcher. `challenge.received` handlers run before `onChallenge`; the
-     * first non-empty credential returned by a handler skips `onChallenge`. Returning a credential
-     * from a handler is deprecated and will be removed in a later release: use `onChallenge`.
+     * Advanced shared event dispatcher. `challenge.received` handlers run before `onChallenge`.
      */
     eventDispatcher?: ClientEventDispatcher<methods, any> | undefined
     /** Maximum number of payment challenge retries after the initial response. @default 3 */
@@ -1287,10 +1269,8 @@ export function normalizeHeaders(headers: unknown): Record<string, string> {
 /**
  * Creates a typed client payment event dispatcher.
  *
- * `challenge.received` handlers run before `onChallenge`; the first non-empty
- * credential returned by a handler wins. Returning a credential from a handler is
- * deprecated and will be removed in a later release: use `onChallenge`. Observation handlers are isolated, so
- * thrown listener errors do not stop sibling listeners or payment flow.
+ * `challenge.received` handlers run before `onChallenge`. Handlers only observe: they are
+ * isolated, so thrown listener errors do not stop sibling listeners or payment flow.
  */
 export function createEventDispatcher<
   methods extends readonly Method.AnyClient[] = readonly Method.AnyClient[],
@@ -1321,33 +1301,22 @@ export function createEventDispatcher<
   const dispatcher: ClientEventDispatcher<methods, response> = {
     async emit(name, payload) {
       switch (name) {
-        case 'challenge.received': {
-          let credential: string | undefined
-          for (const handler of handlers['challenge.received']) {
-            const value = await emitChallengeReceived(
-              handler,
-              payload as ChallengeReceivedPayload<methods, response>,
-            )
-            if (typeof value === 'string' && value.length > 0) {
-              credential = value
-              break
-            }
-          }
+        case 'challenge.received':
+          await emitObserveHandlers(handlers['challenge.received'], payload)
           await emitCatchall(handlers['*'], name, payload)
-          return credential as ClientEventResult<methods, typeof name, response>
-        }
+          return
         case 'credential.created':
           await emitObserveHandlers(handlers['credential.created'], payload)
           await emitCatchall(handlers['*'], name, payload)
-          return undefined as ClientEventResult<methods, typeof name, response>
+          return
         case 'payment.failed':
           await emitObserveHandlers(handlers['payment.failed'], payload)
           await emitCatchall(handlers['*'], name, payload)
-          return undefined as ClientEventResult<methods, typeof name, response>
+          return
         case 'payment.response':
           await emitObserveHandlers(handlers['payment.response'], payload)
           await emitCatchall(handlers['*'], name, payload)
-          return undefined as ClientEventResult<methods, typeof name, response>
+          return
       }
     },
     on,
@@ -1361,18 +1330,6 @@ export function createEventDispatcher<
 
 function hasEventObservers(dispatcher: ClientEventDispatcher, name: keyof ClientEventMap): boolean {
   return eventObserverChecks.get(dispatcher)?.(name) ?? true
-}
-
-async function emitChallengeReceived<methods extends readonly Method.AnyClient[], response>(
-  handler: ClientEventHandler<methods, 'challenge.received', response>,
-  payload: ChallengeReceivedPayload<methods, response>,
-): Promise<string | undefined> {
-  try {
-    const credential = await handler(payload)
-    return typeof credential === 'string' ? credential : undefined
-  } catch {
-    return undefined
-  }
 }
 
 async function emitObserveHandlers(

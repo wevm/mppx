@@ -19,8 +19,8 @@ test('accepts readonly token lists and retains typed EVM handlers', () => {
   expectTypeOf(server.evm.charge({ amount: '1' })).toBeFunction()
   // @ts-expect-error The payment amount is required.
   server.evm.charge({})
-  // @ts-expect-error The currency fields are mutually exclusive.
-  evm({ currency: usdc, currencies: [ousd], recipient: '0x1234' })
+  // @ts-expect-error `currency` was removed: use `currencies`.
+  evm({ currency: usdc, recipient: '0x1234' })
   // @ts-expect-error EVM acceptance must be explicit.
   evm({ recipient: '0x1234' })
 })

@@ -53,7 +53,7 @@ function methods() {
         request: z.object({ amount: z.string(), currency: z.string() }),
       },
     }),
-    { verify: verify as never },
+    { broadcast: verify as never },
   )
   return { method, verify }
 }

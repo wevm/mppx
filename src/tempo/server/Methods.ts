@@ -19,14 +19,6 @@ import { fallbackStore } from './internal/fallback-store.js'
 import type * as Relay_ from './Relay.js'
 import { renew as renewSubscription_, subscription as subscription_ } from './Subscription.js'
 
-const sessionServer = Object.assign(session_, {
-  charge: sessionCharge_,
-  credit: sessionCredit_,
-  settle: settle_,
-  settleBatch: settleBatch_,
-  superviseCloses: superviseCloses_,
-})
-
 function createChargeMethod<const parameters extends SharedParameters>(
   parameters: parameters | undefined,
 ) {
@@ -34,20 +26,6 @@ function createChargeMethod<const parameters extends SharedParameters>(
   // forwards only the fields each method understands. Preserve the inferred
   // parameter type so configured request defaults remain visible to handlers.
   return charge_(parameters as NoExtraKeys<parameters, charge_.Parameters> | undefined)
-}
-
-function createSessionMethod<const parameters extends SharedParameters>(
-  parameters: parameters | undefined,
-) {
-  // These options apply only to charge, even when configured at the family level.
-  const {
-    allowedFeeTokens: _allowedFeeTokens,
-    machineTokenEnabled: _machineTokenEnabled,
-    ...sessionParameters
-  } = parameters ?? {}
-  return sessionServer(
-    sessionParameters as NoExtraKeys<parameters, session_.Parameters> | undefined,
-  )
 }
 
 /**
@@ -81,11 +59,6 @@ function createSessionMethod<const parameters extends SharedParameters>(
 export function tempo<const parameters extends tempo.Parameters>(
   parameters?: NoExtraKeys<parameters, tempo.Parameters>,
 ) {
-  if (parameters?.currency !== undefined) {
-    if (parameters.currencies !== undefined)
-      throw new Error('Specify either `currency` or `currencies`, not both.')
-    return [createChargeMethod(parameters), createSessionMethod(parameters)] as const
-  }
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = Currencies.resolve(parameters ?? {})
   const store = sharedStore(parameters)
@@ -117,19 +90,10 @@ export namespace tempo {
   /** An accepted address or USD token from `viem/tokens`, chain-indexed or resolved to one chain. */
   export type Currency = Currencies.Currency
   /** Shared charge/session configuration with mutually exclusive currency options. */
-  export type Parameters = Omit<SharedParameters, 'currency'> &
-    (
-      | {
-          /** @deprecated Use `currencies: [currency]` instead. */
-          currency?: string | undefined
-          currencies?: undefined
-        }
-      | {
-          currency?: undefined
-          /** Ordered accepted currencies. Replaces defaults; filters token definitions by chain and USD denomination. */
-          currencies: readonly Currency[]
-        }
-    )
+  export type Parameters = Omit<SharedParameters, 'currency'> & {
+    /** Ordered accepted currencies. Replaces defaults; filters token definitions by chain and USD denomination. */
+    currencies?: readonly Currency[] | undefined
+  }
   /** Tempo API relay configuration for server-side charges. */
   export type RelayOptions = charge_.RelayOptions
   /** Stable failure codes returned by Tempo API's MPP relay. */
@@ -173,30 +137,9 @@ export namespace tempo {
 }
 
 /** Currency selection shared by the public Tempo intent factories. */
-type CurrencyParameters<parameters> = Omit<parameters, 'currency'> &
-  (
-    | {
-        /** @deprecated Use `currencies: [currency]` instead. */
-        currency?: string | undefined
-        currencies?: undefined
-      }
-    | { currency?: undefined; currencies: readonly Currencies.Currency[] }
-  )
-
-/** Resolves the public factory configuration while preserving explicit legacy currencies. */
-function resolveCurrencies(parameters: {
-  currency?: string | undefined
+type CurrencyParameters<parameters> = Omit<parameters, 'currency'> & {
+  /** Ordered accepted currencies. Replaces defaults; filters token definitions by chain and USD denomination. */
   currencies?: readonly Currencies.Currency[] | undefined
-  chainId?: number | undefined
-  testnet?: boolean | undefined
-  decimals?: number | undefined
-}) {
-  if (parameters.currency !== undefined && parameters.currencies !== undefined)
-    throw new Error('Specify either `currency` or `currencies`, not both.')
-  return Currencies.resolve({
-    ...parameters,
-    ...(parameters.currency === undefined ? {} : { currencies: [parameters.currency] }),
-  })
 }
 
 /**
@@ -223,7 +166,7 @@ function chargeOffers<const parameters extends CurrencyParameters<charge_.Parame
   parameters?: NoExtraKeys<parameters, CurrencyParameters<charge_.Parameters>>,
 ) {
   const { currencies: _currencies, ...shared } = parameters ?? {}
-  const [first, ...rest] = resolveCurrencies(parameters ?? {})
+  const [first, ...rest] = Currencies.resolve(parameters ?? {})
   const store = sharedStore(parameters)
   const sponsorBudget = sharedSponsorBudget({ ...parameters, store })
   function create(currency: typeof first) {
@@ -242,7 +185,7 @@ function sessionOffers<const parameters extends CurrencyParameters<session_.Para
   parameters?: NoExtraKeys<parameters, CurrencyParameters<session_.Parameters>>,
 ) {
   const { currencies: _currencies, ...shared } = parameters ?? {}
-  const [first, ...rest] = resolveCurrencies(parameters ?? {})
+  const [first, ...rest] = Currencies.resolve(parameters ?? {})
   const store = parameters?.store ?? fallbackStore('tempo.session')
   const settlements = new Map<string, session_.Extensions['settleScheduled']>()
   const verifiers = new Map<string, (channelId: `0x${string}`) => Promise<void>>()
@@ -292,7 +235,7 @@ function subscriptionOffers<const parameters extends CurrencyParameters<subscrip
   parameters: NoExtraKeys<parameters, CurrencyParameters<subscription_.Parameters>>,
 ) {
   const { currencies: _currencies, ...shared } = parameters
-  const [first, ...rest] = resolveCurrencies(parameters)
+  const [first, ...rest] = Currencies.resolve(parameters)
   const store = parameters.store ?? fallbackStore('tempo.subscription')
   function create(currency: typeof first) {
     const configured = { ...shared, ...currency, store } as unknown as Omit<

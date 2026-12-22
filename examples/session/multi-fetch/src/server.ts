@@ -119,7 +119,7 @@ function createMppx(env: Env) {
       tempo.session({
         account,
         chainId: Chain.testnet.id,
-        currency,
+        currencies: [currency],
         feePayer: true,
         getClient: () => client,
         // `store` for channel state, and `resolveChannelId` to resume a payer's open channel.

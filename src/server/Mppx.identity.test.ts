@@ -42,7 +42,7 @@ test('unregistered method reference is rejected even with a matching wire key', 
   expect(() => mppx.compose([b, { amount: '1' }])).toThrow('No handler')
 })
 
-test.each(['broadcastCredential', 'verifyCredential', 'validateCredential'] as const)(
+test.each(['broadcastCredential', 'validateCredential'] as const)(
   '%s selects the later configured currency before dispatch',
   async (operation) => {
     const receipt = {
@@ -59,14 +59,12 @@ test.each(['broadcastCredential', 'verifyCredential', 'validateCredential'] as c
     const secondValidate = vi.fn(async () => ({}))
     const first = {
       ...makeCharge(currencies[0]),
-      verify: firstVerify,
       broadcast: firstVerify,
       validate: firstValidate,
       onPaymentSuccess: firstSuccess,
     }
     const second = {
       ...makeCharge(currencies[1]),
-      verify: secondVerify,
       broadcast: secondVerify,
       validate: secondValidate,
       onPaymentSuccess: secondSuccess,
@@ -141,18 +139,22 @@ test.each([false, true])(
     const secondVerify = vi.fn(async () => receipt)
     const firstSuccess = vi.fn()
     const secondSuccess = vi.fn()
-    const first = Method.toServer(definition, {
-      defaults: { ...(routeInput ? {} : { amount: '1' }), plan: 'first' },
-      stableBinding: (request) => ({ amount: request.amount, plan: request.methodDetails.plan }),
-      verify: firstVerify,
+    const first = {
+      ...Method.toServer(definition, {
+        defaults: { ...(routeInput ? {} : { amount: '1' }), plan: 'first' },
+        stableBinding: (request) => ({ amount: request.amount, plan: request.methodDetails.plan }),
+        broadcast: firstVerify,
+      }),
       onPaymentSuccess: firstSuccess,
-    })
-    const second = Method.toServer(definition, {
-      defaults: { ...(routeInput ? {} : { amount: '1' }), plan: 'second' },
-      stableBinding: (request) => ({ amount: request.amount, plan: request.methodDetails.plan }),
-      verify: secondVerify,
+    }
+    const second = {
+      ...Method.toServer(definition, {
+        defaults: { ...(routeInput ? {} : { amount: '1' }), plan: 'second' },
+        stableBinding: (request) => ({ amount: request.amount, plan: request.methodDetails.plan }),
+        broadcast: secondVerify,
+      }),
       onPaymentSuccess: secondSuccess,
-    })
+    }
     const mppx = Mppx.create({ ...config, methods: [first, second] })
     const offered = await mppx.compose([second, { amount: '1', plan: 'second' }])(
       new Request('https://example.test'),
@@ -200,23 +202,27 @@ test.each([
     if (flow === 'throwing hook') throw new Error('hook failed')
   })
   const bSuccess = vi.fn()
-  const a = Method.toServer(definition, {
-    ...(alias ? ({ alias: 'a' } as const) : {}),
-    defaults: { currency: 'A' },
-    authorize: async () => (flow === 'authorize' ? { receipt } : undefined),
-    verify: async () => receipt,
+  const a = {
+    ...Method.toServer(definition, {
+      ...(alias ? ({ alias: 'a' } as const) : {}),
+      defaults: { currency: 'A' },
+      authorize: async () => (flow === 'authorize' ? { receipt } : undefined),
+      broadcast: async () => receipt,
+    }),
     onPaymentSuccess: aSuccess,
-  })
-  const b = Method.toServer(definition, {
-    ...(alias ? ({ alias: 'b' } as const) : {}),
-    defaults: { currency: 'B' },
-    verify: async () => receipt,
+  }
+  const b = {
+    ...Method.toServer(definition, {
+      ...(alias ? ({ alias: 'b' } as const) : {}),
+      defaults: { currency: 'B' },
+      broadcast: async () => receipt,
+    }),
     onPaymentSuccess: bSuccess,
-  })
+  }
   const mppx = Mppx.create({ ...config, methods: [a, b] })
   const globalSuccess = vi.fn()
   const allEvents = vi.fn()
-  mppx.onPaymentSuccess(globalSuccess)
+  mppx.on('payment.success', globalSuccess)
   mppx.on('*', allEvents)
   const handler = mppx.compose([a, { amount: '1', currency: 'A' }])
   const initial = await handler(new Request('https://example.test'))

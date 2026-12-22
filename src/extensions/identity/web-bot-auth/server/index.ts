@@ -25,7 +25,6 @@ export function verifier(config: verifier.Config): Identity.Verifier<Types.Verif
   if (!Number.isInteger(maxAge) || maxAge <= 0)
     throw new RangeError('Web Bot Auth maxAge must be a positive integer.')
   return {
-    stage: 'request',
     async verify(request) {
       let signatureAgent: string | undefined
       const result = await HttpMessageSignature.verify(request, {

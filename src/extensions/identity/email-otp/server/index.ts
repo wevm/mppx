@@ -69,9 +69,9 @@ export declare namespace verifier {
     readonly allow?: ((email: string, request: Request) => MaybePromise<boolean>) | undefined
     /**
      * This server's public origin, such as `https://api.example`, which attestations must be
-     * bound to. The function form is deprecated: see `Attestation.Server.verifier.AudienceFunction`.
+     * bound to.
      */
-    readonly audience: string | Attestation.verifier.AudienceFunction
+    readonly audience: string
     /** Resolves issuer keys. Defaults to the issuer's JSON Web Key Set. */
     readonly keyResolver?: AttestationTypes.KeyResolver | undefined
     /** Fetch used for the default JSON Web Key Set resolver. */

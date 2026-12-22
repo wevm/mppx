@@ -21,7 +21,7 @@ describe('evm charge server', () => {
         evm({
           authorization: { name: 'USD Coin', version: '2' },
           chainId: 84532,
-          currency: usdc,
+          currencies: [usdc],
           recipient,
           x402: {
             facilitator: {
@@ -62,7 +62,7 @@ describe('evm charge server', () => {
 
   test('requires chain ID for viem token currency config', () => {
     expect(() =>
-      evm({
+      evm.charge({
         authorization: { name: 'USD Coin', version: '2' },
         currency: usdc,
         recipient,
@@ -73,7 +73,7 @@ describe('evm charge server', () => {
 
   test('rejects viem token currency unavailable on configured chain', () => {
     expect(() =>
-      evm({
+      evm.charge({
         authorization: { name: 'USD Coin', version: '2' },
         chainId: 999_999,
         currency: usdc,
@@ -87,7 +87,7 @@ describe('evm charge server', () => {
     expect(() =>
       evm({
         chainId: 84532,
-        currency: usdc,
+        currencies: [usdc],
         recipient,
         settle: async () => ({ reference: transaction }),
       }),
@@ -96,7 +96,7 @@ describe('evm charge server', () => {
 
   test('rejects known asset currency configured for a different chain', () => {
     expect(() =>
-      evm({
+      evm.charge({
         chainId: 8453,
         currency: evm.assets.baseSepolia.USDC,
         recipient,
@@ -109,7 +109,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.base.USDC,
+          currencies: [evm.assets.base.USDC],
           recipient,
           settle: async () => ({ reference: transaction }),
         }),
@@ -147,7 +147,7 @@ describe('evm charge server', () => {
 
     expect(() =>
       evm({
-        currency: permit2Asset,
+        currencies: [permit2Asset],
         recipient,
         settle: async () => ({ reference: transaction }),
       }),
@@ -161,7 +161,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -211,7 +211,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           settle: async () => ({
             extensions: { payout: { id: 'payout_1' } },
@@ -249,7 +249,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           settle: async () => ({
             extensions: { amount: 1n } as unknown as Record<string, unknown>,
@@ -291,7 +291,7 @@ describe('evm charge server', () => {
       const mppx = Mppx.create({
         methods: [
           evm({
-            currency: evm.assets.baseSepolia.USDC,
+            currencies: [evm.assets.baseSepolia.USDC],
             recipient,
             settle: async () => ({ extensions, reference: transaction }),
           }),
@@ -337,7 +337,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -382,7 +382,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { facilitator: 'https://facilitator.example', fetch },
         }),
@@ -431,7 +431,7 @@ describe('evm charge server', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {

@@ -53,7 +53,7 @@ const mockSession = Method.from({
 })
 
 const alphaMethod = Method.toServer(mockChargeA, {
-  async verify() {
+  async broadcast() {
     return {
       method: 'alpha',
       reference: 'tx',
@@ -64,7 +64,7 @@ const alphaMethod = Method.toServer(mockChargeA, {
 })
 
 const betaMethod = Method.toServer(mockChargeB, {
-  async verify() {
+  async broadcast() {
     return {
       method: 'beta',
       reference: 'tx',
@@ -75,7 +75,7 @@ const betaMethod = Method.toServer(mockChargeB, {
 })
 
 const tip1034SessionMethod = Method.toServer(mockSession, {
-  async verify() {
+  async broadcast() {
     return {
       method: 'tempo',
       reference: 'tx',
@@ -87,7 +87,7 @@ const tip1034SessionMethod = Method.toServer(mockSession, {
 
 const alternateSessionMethod = Method.toServer(mockSession, {
   alias: 'alternateSession',
-  async verify() {
+  async broadcast() {
     return {
       method: 'tempo',
       reference: 'tx',
@@ -104,7 +104,7 @@ describe('Mppx type tests', () => {
   test('method handlers expose method extensions', () => {
     const sessionMethod = tempo.session({
       amount: '1',
-      currency: '0x0000000000000000000000000000000000000001',
+      currencies: ['0x0000000000000000000000000000000000000001'],
       decimals: 6,
       getClient: () => null as never,
       recipient: '0x0000000000000000000000000000000000000002',
@@ -124,7 +124,6 @@ describe('Mppx type tests', () => {
     expectTypeOf<Options>().not.toHaveProperty('settleScheduled')
     type LowLevelOptions = Parameters<typeof tempo.Ws.serve>[0]
     expectTypeOf<LowLevelOptions>().toHaveProperty('onChargeCommitted')
-    expectTypeOf<LowLevelOptions>().toHaveProperty('settleScheduled')
   })
 
   test('compose exists on the instance and returns a handler', () => {
@@ -196,7 +195,7 @@ describe('Mppx type tests', () => {
         expectTypeOf(request.recipient).toEqualTypeOf<string>()
         return true
       },
-      async verify() {
+      async broadcast() {
         return {
           method: 'alpha',
           reference: 'tx',
@@ -229,7 +228,7 @@ describe('Mppx type tests', () => {
         request.methodDetails.sessionProtocol = 'changed'
         return true
       },
-      async verify() {
+      async broadcast() {
         return {
           method: 'tempo',
           reference: 'tx',
@@ -388,10 +387,9 @@ describe('Mppx type tests', () => {
     expectTypeOf<AwaitedChallenge>().toHaveProperty('request')
   })
 
-  test('verifyCredential exists and returns Promise<Receipt>', () => {
+  test('broadcastCredential exists and returns Promise<Receipt>', () => {
     const mppx = Mppx.create({ methods: [alphaMethod], realm, secretKey })
 
-    expectTypeOf(mppx.verifyCredential).toBeFunction()
     expectTypeOf(mppx.broadcastCredential).toBeFunction()
     expectTypeOf(mppx.validateCredential).toBeFunction()
   })
@@ -438,20 +436,20 @@ describe('Mppx type tests', () => {
       if (event.name === 'payment.success')
         expectTypeOf(event.payload.receipt.status).toEqualTypeOf<'success'>()
     })
-    mppx.onChallengeCreated((context) => {
+    mppx.on('challenge.created', (context) => {
       expectTypeOf(context.input).toEqualTypeOf<Request | undefined>()
       expectTypeOf(context.method.name).toEqualTypeOf<'alpha'>()
       expectTypeOf(context.request.amount).toEqualTypeOf<string>()
       expectTypeOf(context.error).toMatchTypeOf<Error | undefined>()
     })
-    mppx.onPaymentSuccess((context) => {
+    mppx.on('payment.success', (context) => {
       expectTypeOf(context.challenge.method).toEqualTypeOf<'alpha'>()
       expectTypeOf(context.credential?.payload.token).toEqualTypeOf<string | undefined>()
       expectTypeOf(context.envelope?.challenge.intent).toEqualTypeOf<'charge' | undefined>()
       expectTypeOf(context.receipt.status).toEqualTypeOf<'success'>()
       expectTypeOf(context.request.recipient).toEqualTypeOf<string>()
     })
-    mppx.onPaymentFailed((context) => {
+    mppx.on('payment.failed', (context) => {
       expectTypeOf(context.credential).toMatchTypeOf<unknown>()
       expectTypeOf(context.error).toMatchTypeOf<Error>()
       expectTypeOf(context.method.intent).toEqualTypeOf<'charge'>()
@@ -459,7 +457,7 @@ describe('Mppx type tests', () => {
     })
   })
 
-  test('handler options and verifyCredential accept scope', () => {
+  test('handler options and broadcastCredential accept scope', () => {
     const mppx = Mppx.create({ methods: [alphaMethod], realm, secretKey })
 
     expectTypeOf(
@@ -472,7 +470,7 @@ describe('Mppx type tests', () => {
       }),
     ).toBeFunction()
 
-    expectTypeOf(mppx.verifyCredential('credential', { scope: 'GET /premium' })).toMatchTypeOf<
+    expectTypeOf(mppx.broadcastCredential('credential', { scope: 'GET /premium' })).toMatchTypeOf<
       Promise<unknown>
     >()
   })
@@ -480,7 +478,7 @@ describe('Mppx type tests', () => {
   test('tempo subscription accepts ergonomic date and period inputs', () => {
     const method = tempo.subscription({
       amount: '10',
-      currency: '0x20c0000000000000000000000000000000000001',
+      currencies: ['0x20c0000000000000000000000000000000000001'],
       periodCount: 1,
       periodUnit: 'day',
       recipient: '0x1234567890abcdef1234567890abcdef12345678',

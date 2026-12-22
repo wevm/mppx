@@ -92,7 +92,7 @@ const method = Method.from({
   },
 })
 const serverMethod = Method.toServer(method, {
-  async verify() {
+  async broadcast() {
     return Receipt.from({
       method: 'tempo',
       reference: 'ref',

@@ -4,6 +4,7 @@ import { createClient, custom, encodeAbiParameters, encodeEventTopics, type Hex 
 import { tempoModerato } from 'viem/chains'
 import { Abis } from 'viem/tempo'
 import { describe, expect, test } from 'vp/test'
+import { validateAndBroadcast } from '~test/Method.js'
 
 import * as Attribution from '../Attribution.js'
 
@@ -72,7 +73,7 @@ function setup(getMemos: () => readonly Hex[]) {
     methods: [
       tempo.charge({
         account: merchant,
-        currency,
+        currencies: [currency],
         getClient: () => client,
         store: Store.memory(),
         testnet: true,
@@ -112,7 +113,7 @@ async function verify(getMemos: (challenge: Challenge.Challenge) => Hex[]) {
   vi.mocked(Attribution.encode).mockClear()
   vi.mocked(Attribution.verifyChallengeBinding).mockClear()
   vi.mocked(Attribution.verifyServer).mockClear()
-  const result = await server.verifyCredential(hashCredential(c)).catch((error: Error) => error)
+  const result = await server.broadcastCredential(hashCredential(c)).catch((error: Error) => error)
   // Matched memos are compared with the binding hashed up front, not hashed again.
   expect(Attribution.verifyChallengeBinding).not.toHaveBeenCalled()
   expect(Attribution.verifyServer).not.toHaveBeenCalled()
@@ -159,7 +160,7 @@ describe('tempo.charge credential request bounds', () => {
     })
     const [method] = tempo.charge({
       account: merchant,
-      currency,
+      currencies: [currency],
       getClient: () => client,
       store: Store.memory(),
       testnet: true,
@@ -181,9 +182,9 @@ describe('tempo.charge credential request bounds', () => {
       request,
     })
     const credential = Credential.from({ challenge, payload: { hash, type: 'hash' } })
-    const result = await method
-      .verify({ credential, request } as never)
-      .catch((error: Error) => error)
+    const result = await validateAndBroadcast(method, { credential, request } as never).catch(
+      (error: Error) => error,
+    )
     return { result, rpcCalls }
   }
 

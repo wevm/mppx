@@ -31,7 +31,6 @@ import type {
   Methods,
   Mppx,
   SelectOffers,
-  ServerEventHandler,
   ServerMethodDescriptor,
   VerifyCredentialOptions,
 } from './internal/mppx/types.js'
@@ -82,14 +81,10 @@ const reservedMppxKeyValues = [
   'compose',
   'methods',
   'on',
-  'onChallengeCreated',
-  'onPaymentFailed',
-  'onPaymentSuccess',
   'realm',
   'broadcastCredential',
   'transport',
   'validateCredential',
-  'verifyCredential',
 ] as const
 
 /** Public instance keys that payment method names and shorthand intents cannot shadow. */
@@ -209,7 +204,6 @@ export function create<
       realm,
       events: serverEvents as never,
       preflight: mi.preflight as never,
-      rebuildChallengeOnFailure: mi.rebuildChallengeOnFailure,
       request: mi.request as never,
       requireHttps,
       respond: mi.respond as never,
@@ -219,7 +213,6 @@ export function create<
       stableBinding: mi.stableBinding as never,
       transport: (mi.transport ?? transport) as never,
       validate: mi.validate as never,
-      verify: mi.verify as never,
     })
     const wireKey = `${mi.name}/${mi.intent}`
     const aliasKey = mi.alias ? `${mi.name}/${mi.alias}` : undefined
@@ -552,15 +545,14 @@ export function create<
     let receipt: Receipt.Receipt
     let validation: Method.Validation | undefined
     try {
-      if (mi.broadcast && mi.validate)
+      if (mi.validate)
         validation = await mi.validate({
           credential: parsedCredential,
           envelope,
           operation: 'broadcast',
           request,
         } as never)
-      const broadcast = mi.broadcast ?? mi.verify
-      receipt = await broadcast({ credential: parsedCredential, envelope, request } as never)
+      receipt = await mi.broadcast({ credential: parsedCredential, envelope, request } as never)
     } catch (e) {
       const error =
         e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
@@ -592,8 +584,6 @@ export function create<
 
     return receipt
   }
-
-  const verifyCredentialFn = broadcastCredentialFn
 
   function composeFn(
     ...entries: readonly [
@@ -647,37 +637,15 @@ export function create<
     )
   }
 
-  function onChallengeCreated(
-    handler: ServerEventHandler<FlattenMethods<methods>, transport, 'challenge.created'>,
-  ) {
-    return serverEvents.on('challenge.created', handler)
-  }
-
-  function onPaymentFailed(
-    handler: ServerEventHandler<FlattenMethods<methods>, transport, 'payment.failed'>,
-  ) {
-    return serverEvents.on('payment.failed', handler)
-  }
-
-  function onPaymentSuccess(
-    handler: ServerEventHandler<FlattenMethods<methods>, transport, 'payment.success'>,
-  ) {
-    return serverEvents.on('payment.success', handler)
-  }
-
   return {
     methods,
     challenge: challengeHandlers,
     compose: composeFn,
     on: serverEvents.on,
-    onChallengeCreated,
-    onPaymentFailed,
-    onPaymentSuccess,
     realm: realm as string | undefined,
     broadcastCredential: broadcastCredentialFn,
     transport,
     validateCredential: validateCredentialFn,
-    verifyCredential: verifyCredentialFn,
     ...handlers,
   } as never
 }

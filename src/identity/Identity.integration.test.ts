@@ -36,7 +36,7 @@ const clientMethod = Method.toClient(method, {
 
 let settlements = 0
 const serverMethod = Method.toServer(method, {
-  async verify({ credential }) {
+  async broadcast({ credential }) {
     if (credential.payload.token !== 'paid') throw new Error('Payment credential is invalid.')
     settlements++
     return Receipt.from({
@@ -512,7 +512,7 @@ test('does not authorize without a credential until the payment check is valid',
         timestamp: new Date().toISOString(),
       }),
     }),
-    async verify() {
+    async broadcast() {
       throw new Error('unreachable')
     },
   })
@@ -698,7 +698,7 @@ test('payment check: its challenge headers cover every Challenge of a composed 4
 
   // Offers negotiated away take the proof request with them.
   const other = Method.toServer(Method.from({ ...method, name: 'other' }), {
-    async verify() {
+    async broadcast() {
       throw new Error('unreachable')
     },
   })
@@ -817,7 +817,7 @@ test('never reports a rejected identity as a successful payment', async () => {
 
 test('does not forward requirements for an offer removed by Accept-Payment', async () => {
   const other = Method.toServer(Method.from({ ...method, name: 'other' }), {
-    async verify() {
+    async broadcast() {
       throw new Error('unreachable')
     },
   })
@@ -924,13 +924,6 @@ test('rejects identity shapes that would skip the checks', async () => {
   ).toThrow('must have a verify function')
 })
 
-test('rejects a payment-stage verifier, pointing to the payment check', () => {
-  const legacy: Identity.Verifier = { stage: 'payment', verify: () => ({ status: 'missing' }) }
-  expect(() => createPayments().charge({ ...charge, identity: [legacy] })).toThrow(
-    'pass a payment check as `identity: { payment }` instead',
-  )
-})
-
 test('an identity rejection from one offer does not hide the other offers', async () => {
   const mppx = createPayments()
   const keys = await signatureKeys()
@@ -957,7 +950,7 @@ test('an identity rejection from one offer does not hide the other offers', asyn
 test('rejects a payment check on methods with a preflight hook', () => {
   const preflighted = Method.toServer(method, {
     preflight: () => undefined,
-    async verify() {
+    async broadcast() {
       throw new Error('unreachable')
     },
   })
@@ -1005,7 +998,7 @@ test('rejects a top-level server identity option instead of ignoring it', () => 
 test('rejects a payment check on routes with the HTML checkout', () => {
   const checkout = Method.toServer(method, {
     html: {} as never,
-    async verify() {
+    async broadcast() {
       throw new Error('unreachable')
     },
   })
