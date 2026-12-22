@@ -149,6 +149,29 @@ describe('maxPayment', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  test.each([
+    { name: 'amount', reason: 'amount', refused: tempoChallenge('2000000', pathUsd, 'over') },
+    { name: 'asset', reason: 'asset', refused: tempoChallenge('1', unknownToken, 'unlisted') },
+  ])(
+    'error: refuses the first offer over the limit rather than paying a later one ($name)',
+    async ({ reason, refused }) => {
+      const { createCredential, method: tempo } = method('tempo')
+      const fetch = server(() =>
+        paymentRequired(refused, tempoChallenge('1000000', pathUsd, 'within')),
+      )
+      const mppx = create(fetch as never, [tempo], {
+        maxPayment: [{ amount: 1_000_000n, asset: pathUsd, network: 'eip155:4217' }],
+      })
+
+      const error = await mppx.fetch(url).catch((error) => error)
+
+      expect(error).toBeInstanceOf(Errors.PaymentLimitExceededError)
+      expect(error).toMatchObject({ limit: 'maxPayment', reason })
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    },
+  )
+
   test('error: fails closed for a USD limit on a token the client does not configure', async () => {
     const { createCredential, method: tempo } = method('tempo')
     // The server's own currency and decimals claims are never trusted.
