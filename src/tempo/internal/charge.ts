@@ -12,6 +12,19 @@ export type Transfer = {
   recipient: Address
 }
 
+/** Every TIP-20 token address starts with `0x20c0` followed by ten zero bytes. */
+const tip20AddressPattern = /^0x20c0{21}[0-9a-f]{16}$/i
+
+/**
+ * Whether a charge's currency is one a client may pay. A paid charge calls its currency to transfer
+ * it, at the payer's gas cost unless sponsored, so only a TIP-20 token, whose transfer cost the
+ * protocol fixes, may be that call target, as the Tempo charge spec requires. A zero-amount proof
+ * calls nothing. The amount is compared as text, so an oversized one is not parsed.
+ */
+export function isPayableCurrency(request: { amount: string; currency: string }): boolean {
+  return /^0*$/.test(request.amount) || tip20AddressPattern.test(request.currency)
+}
+
 export function getTransfers(request: {
   amount: string
   methodDetails?: { memo?: string | undefined; splits?: readonly Split[] | undefined }

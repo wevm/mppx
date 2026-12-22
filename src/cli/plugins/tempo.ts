@@ -15,6 +15,7 @@ import { normalizeHeaders } from '../../client/internal/Fetch.js'
 import * as Constants from '../../Constants.js'
 import * as Credential from '../../Credential.js'
 import { tempo as tempoMethods } from '../../tempo/client/index.js'
+import * as Charge_internal from '../../tempo/internal/charge.js'
 import * as MachineTokenCharge from '../../tempo/internal/machine-token-charge.js'
 import { tip20ChannelEscrow } from '../../tempo/session/precompile/Protocol.js'
 import type {
@@ -141,6 +142,14 @@ export function tempo() {
     method: 'tempo',
     supports(challenge) {
       return challenge.method === 'tempo' && ['charge', 'session'].includes(challenge.intent)
+    },
+
+    // The charge client pays only a TIP-20 currency: prefer a later offer it can pay.
+    canPay(challenge) {
+      if (challenge.intent !== 'charge') return true
+      const { amount, currency } = challenge.request as { amount?: unknown; currency?: unknown }
+      if (typeof amount !== 'string' || typeof currency !== 'string') return true
+      return Charge_internal.isPayableCurrency({ amount, currency })
     },
 
     async setup({ challenge, options, methodOpts }) {
