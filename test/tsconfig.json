@@ -46,9 +46,7 @@
       "mppx/stripe/server": ["../src/stripe/server/index.ts"],
       "mppx/stripe/server/spt": ["../src/stripe/server/spt.ts"],
       "mppx/mcp/client": ["../src/mcp/client/index.ts"],
-      "mppx/mcp/server": ["../src/mcp/server/index.ts"],
-      "mppx/mcp-sdk/client": ["../src/mcp/client/index.ts"],
-      "mppx/mcp-sdk/server": ["../src/mcp/server/index.ts"]
+      "mppx/mcp/server": ["../src/mcp/server/index.ts"]
     }
   },
   "include": ["env.d.ts", "./**/*.ts", "../src/**/*.test.ts", "../src/**/*.test-d.ts"]

@@ -1,11 +1,6 @@
 import express from 'express'
 import { Receipt } from 'mppx'
-import {
-  evm as evm_client,
-  Mppx as Mppx_client,
-  session as sessionIntent,
-  tempo as tempo_client,
-} from 'mppx/client'
+import { evm as evm_client, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, discovery, payment } from 'mppx/express'
 import { evm as evm_server, Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
 import { paymentRequiredHeader, paymentSignatureHeader, type PaymentPayload } from 'mppx/x402'
@@ -231,7 +226,7 @@ describe('session', () => {
     const { fetch } = Mppx_client.create({
       polyfill: false,
       methods: [
-        sessionIntent({
+        tempo_client.session({
           account: accounts[2],
           maxDeposit: '10',
           getClient: () => client,
