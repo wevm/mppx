@@ -3,7 +3,12 @@ import { Json } from 'ox'
 import * as Challenge from '../../Challenge.js'
 import * as Constants from '../../Constants.js'
 import * as Credential from '../../Credential.js'
-import { PaymentOutcomeUnknownError } from '../../Errors.js'
+import {
+  InsufficientBalanceError,
+  PaymentLimitExceededError,
+  PaymentOutcomeUnknownError,
+  SpendingLimitExceededError,
+} from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as IdentityClient from '../../identity/Client.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
@@ -15,6 +20,7 @@ import type * as Method from '../../Method.js'
 import type * as z from '../../zod.js'
 import * as Spend from '../Spend.js'
 import * as Transport from '../Transport.js'
+import * as FundsMoved from './FundsMoved.js'
 import * as MethodChallenge from './MethodChallenge.js'
 import * as MethodResponse from './MethodResponse.js'
 import * as PendingSettlement from './PendingSettlement.js'
@@ -616,13 +622,25 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       if (charge) return finishCharge(charge.challenge, charge.credential)
     }
 
+    // Equivalent offers from the same 402 to try after the selected one failed before signing.
+    let fallback:
+      | {
+          challenges: readonly Challenge.Challenge[]
+          candidates: readonly AcceptPayment.ChallengeCandidate<methods[number]>[]
+        }
+      | undefined
     try {
       for (let retry = 0; retry < maxPaymentRetries; retry++) {
-        challenges = await transport.getChallenges(response, transportRequest as never)
-        const answersCredential = retry > 0 || initialCredentialSent
+        const current = fallback
+        fallback = undefined
+        challenges =
+          current?.challenges ??
+          (await transport.getChallenges(response, transportRequest as never))
+        // A fallback round reuses the same 402, which answers no new credential.
+        const answersCredential = !current && (retry > 0 || initialCredentialSent)
         // Read once: the checks below share it, and the body has no size limit.
         const problemType =
-          answersCredential || sentCredential !== undefined
+          !current && (answersCredential || sentCredential !== undefined)
             ? await responseProblemType(response, transportRequest as RequestInit | undefined)
             : undefined
         // invalid-challenge answering a sent credential can mean it was already settled
@@ -641,17 +659,18 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           sentCredential !== undefined && (resendOnly || problemType === paymentExpiredType)
         if (expired) resendOnly = true
 
-        const candidates = AcceptPayment.selectChallengeCandidates(
-          challenges,
-          methods,
-          paymentPreferences.entries,
-          context,
-        )
-        const orderedCandidates = await resolveChallengeOrder(
-          candidates,
-          (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
-            orderChallenges,
-        )
+        const orderedCandidates =
+          current?.candidates ??
+          (await resolveChallengeOrder(
+            AcceptPayment.selectChallengeCandidates(
+              challenges,
+              methods,
+              paymentPreferences.entries,
+              context,
+            ),
+            (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
+              orderChallenges,
+          ))
         const selected = orderedCandidates[0]
         if (!selected) {
           await settleAttempt(preparedCredential, {
@@ -907,6 +926,22 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         } catch (error) {
           // A no-op once a credential committed it.
           await spend.release()
+          // Caller hooks may have approved or funded this exact offer, so only automatic payments
+          // move on, and only when nothing was signed.
+          if (
+            !onChallenge &&
+            !hasEventObservers(events, 'challenge.received') &&
+            !spendConfig.authorize &&
+            !spendConfig.funders?.length &&
+            isUnpayable(error)
+          ) {
+            const candidates = equivalentOffers(orderedCandidates)
+            if (candidates.length) {
+              fallback = { challenges, candidates }
+              retry-- // Same 402, so not a payment retry.
+              continue
+            }
+          }
           throw error
         }
         const effectiveContext = preparedCredential ? preparedCredential.context : context
@@ -1893,6 +1928,40 @@ function resolvePaymentPreferences<methods extends readonly Method.AnyClient[]>(
     // defaults instead of throwing from the wrapper.
     return acceptPayment
   }
+}
+
+/** Whether the error refused an offer before anything was signed or sent. */
+function isUnpayable(error: unknown): boolean {
+  if (error instanceof PaymentLimitExceededError) return true
+  return (
+    (error instanceof InsufficientBalanceError || error instanceof SpendingLimitExceededError) &&
+    FundsMoved.isNotMoved(error) &&
+    !FundsMoved.has(error)
+  )
+}
+
+/**
+ * Unexpired offers after the first that match it in everything but currency, in the caller's
+ * order. Offers in the first offer's currency are dropped, so each currency is tried once.
+ */
+function equivalentOffers<candidate extends AcceptPayment.ChallengeCandidate>(
+  ordered: readonly candidate[],
+): candidate[] {
+  const [first, ...rest] = ordered
+  const currency = first?.challenge.request.currency
+  if (!first || typeof currency !== 'string') return []
+  return rest.filter(
+    ({ challenge, method }) =>
+      method === first.method &&
+      typeof challenge.request.currency === 'string' &&
+      challenge.request.currency.toLowerCase() !== currency.toLowerCase() &&
+      !(challenge.expires && !(Date.parse(challenge.expires) > Date.now())) &&
+      // Ignores issuance-only fields, such as the per-offer nonce mppx servers add to `opaque`.
+      Challenge.isSamePayment(first.challenge, {
+        ...challenge,
+        request: { ...challenge.request, currency },
+      }),
+  )
 }
 
 async function resolveChallengeOrder<methods extends readonly Method.AnyClient[]>(

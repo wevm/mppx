@@ -615,7 +615,15 @@ export function charge(parameters: charge.Parameters = {}) {
           nonceKey: 'expiring',
           validBefore,
         } as never),
-      )
+      ).catch((error: unknown) => {
+        // Nothing is signed yet, so fetch can try an equivalent offer in another currency.
+        if (
+          error instanceof Errors.InsufficientBalanceError ||
+          error instanceof Errors.SpendingLimitExceededError
+        )
+          FundsMoved.markNotMoved(error)
+        throw error
+      })
       // Estimate before enabling fee-payer mode so Tempo includes sender
       // signature and access-key verification costs in the gas budget.
       prepared.gas = (prepared.gas ?? 0n) + 5_000n
