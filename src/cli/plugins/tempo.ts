@@ -15,6 +15,7 @@ import { normalizeHeaders } from '../../client/internal/Fetch.js'
 import * as Constants from '../../Constants.js'
 import * as Credential from '../../Credential.js'
 import { tempo as tempoMethods } from '../../tempo/client/index.js'
+import * as Charge_internal from '../../tempo/internal/charge.js'
 import * as MachineTokenCharge from '../../tempo/internal/machine-token-charge.js'
 import { tip20ChannelEscrow } from '../../tempo/session/precompile/Protocol.js'
 import type {
@@ -143,7 +144,28 @@ export function tempo() {
       return challenge.method === 'tempo' && ['charge', 'session'].includes(challenge.intent)
     },
 
+    // The charge client pays only a TIP-20 currency: prefer a later offer it can pay.
+    canPay(challenge) {
+      if (challenge.intent !== 'charge') return true
+      return Charge_internal.isPayableCurrency(
+        challenge.request as { amount: unknown; currency: unknown },
+      )
+    },
+
     async setup({ challenge, options, methodOpts }) {
+      // Every route below (including `tempo mpp sign`) pays only a TIP-20 currency, as the charge
+      // client does, so no Credential for another currency is ever sent and later resent.
+      if (
+        challenge.intent === 'charge' &&
+        !Charge_internal.isPayableCurrency(
+          challenge.request as { amount: unknown; currency: unknown },
+        )
+      )
+        throw new Errors.IncurError({
+          code: 'UNSUPPORTED_CURRENCY',
+          message: 'Tempo charge currency is not a TIP-20 token address.',
+          exitCode: 2,
+        })
       const accountName = resolveAccountName(options.account)
       const challengeRequest = challenge.request as Record<string, unknown>
       const currency = challengeRequest.currency as string | undefined
