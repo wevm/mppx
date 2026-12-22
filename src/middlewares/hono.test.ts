@@ -1,12 +1,7 @@
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { Challenge, Credential, Method, PaymentRequest, Receipt, z } from 'mppx'
-import {
-  evm as evm_client,
-  Mppx as Mppx_client,
-  session as sessionIntent,
-  tempo as tempo_client,
-} from 'mppx/client'
+import { evm as evm_client, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, discovery, payment } from 'mppx/hono'
 import { evm as evm_server, Mppx as ServerMppx, tempo as tempo_server } from 'mppx/server'
 import {
@@ -412,7 +407,7 @@ describe('session', () => {
     const { fetch } = Mppx_client.create({
       polyfill: false,
       methods: [
-        sessionIntent({
+        tempo_client.session({
           account: accounts[2],
           maxDeposit: '10',
           getClient: () => client,

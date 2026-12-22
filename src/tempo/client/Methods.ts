@@ -5,9 +5,6 @@ import { subscription as subscription_ } from './Subscription.js'
 
 const sessionClient = Object.assign(sessionMethod_, { manager: session_ })
 
-/** Creates a TIP-1034 client method, with explicit managed lifecycle helpers attached. */
-export { sessionClient as session }
-
 /**
  * Creates the common Tempo `charge` and `session` client methods from shared parameters.
  *

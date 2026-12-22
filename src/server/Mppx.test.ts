@@ -11,11 +11,7 @@ import {
   Receipt,
   z,
 } from 'mppx'
-import {
-  Mppx as Mppx_client,
-  session as tempo_session_client,
-  tempo as tempo_client,
-} from 'mppx/client'
+import { Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Types as evm_Types } from 'mppx/evm'
 import { evm, Mppx, stripe, Store, Transport, tempo } from 'mppx/server'
 import { Header as x402_Header, Types as x402_Types, type PaymentPayload } from 'mppx/x402'
@@ -7478,7 +7474,7 @@ describe('verifyCredential', () => {
     const clientMppx = Mppx_client.create({
       polyfill: false,
       methods: [
-        tempo_session_client({
+        tempo_client.session({
           account: accounts[1],
           maxDeposit: '10',
           getClient: () => client,
@@ -7540,7 +7536,7 @@ describe('verifyCredential', () => {
     const clientMppx = Mppx_client.create({
       polyfill: false,
       methods: [
-        tempo_session_client({
+        tempo_client.session({
           account: accounts[1],
           maxDeposit: '10',
           getClient: () => client,
