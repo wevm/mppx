@@ -174,7 +174,7 @@ export function charge<const parameters extends charge.Parameters>(
   const maxInFlightTotalFee =
     sponsorBudgetConfig?.maxInFlightTotalFee ??
     legacyMaxInFlightTotalFee ??
-    (feePayerPolicy?.maxTotalFee ?? 50_000_000_000_000_000n) * 10n
+    FeePayer.maxPolicyTotalFee(transactionFeePayerPolicy) * 10n
   if (sponsorBudgetConfig) {
     if (!Number.isSafeInteger(maxInFlightReservations) || maxInFlightReservations <= 0)
       throw new Error('`sponsorBudget.maxInFlightReservations` must be a positive safe integer.')
@@ -1668,7 +1668,7 @@ export declare namespace charge {
   type SponsorBudgetConfig = {
     /** Maximum number of sponsored transactions awaiting a terminal receipt. @default 100 */
     maxInFlightReservations?: number | undefined
-    /** Maximum aggregate declared fee exposure. @default `feePayerPolicy.maxTotalFee * 10` */
+    /** Maximum aggregate declared fee exposure. @default 10 times the largest per-transaction `maxTotalFee` the fee payer policy allows */
     maxInFlightTotalFee?: bigint | undefined
     /** Atomic store shared by every process using the sponsor. Defaults to `store`, under the same production rule. */
     store?: Store.AtomicStore | undefined

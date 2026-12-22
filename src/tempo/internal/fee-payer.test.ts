@@ -22,6 +22,7 @@ import {
   prepareSponsoredTransaction,
   signFeePayerSimulation,
   simulationTransaction,
+  maxPolicyTotalFee,
   sponsoredPreflightGas,
   sponsoredSimulationGas,
   sponsoredSimulationGasBuffer,
@@ -2135,6 +2136,12 @@ describe('prepareSponsoredTransaction', () => {
     expect(() => sponsoredSimulationGas({ ...transaction, keyAuthorization: undefined })).toThrow(
       'gas exceeds sponsor policy',
     )
+  })
+
+  test('maxPolicyTotalFee is the largest per-transaction fee budget the policy allows', () => {
+    expect(maxPolicyTotalFee()).toBe(375_000_000_000_000_000n)
+    expect(maxPolicyTotalFee({ maxGas: 3_000_000n })).toBe(50_000_000_000_000_000n)
+    expect(maxPolicyTotalFee({ maxTotalFee: 1_000n })).toBe(1_000n)
   })
 
   test('error: rejects unknown top-level fields from the sponsored transaction', () => {
