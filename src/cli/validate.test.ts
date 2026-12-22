@@ -41,6 +41,8 @@ vi.doMock('viem/tempo', async () => {
     Actions: {
       ...actual.Actions,
       faucet: { ...actual.Actions.faucet, fund: vi.fn(async () => []) },
+      // The payment step reads the payer's fee-token preference: none.
+      fee: { ...actual.Actions.fee, getUserToken: vi.fn(async () => null) },
       token: {
         ...actual.Actions.token,
         getBalance: getBalanceMock,
