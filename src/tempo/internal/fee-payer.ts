@@ -643,8 +643,10 @@ export function isOutOfGasError(error: unknown): boolean {
  */
 export const sponsoredSimulationGasBuffer = 10_000n
 
-// Installing a scoped access key writes its limits and permissions on first use.
-const defaultKeyAuthorizationMaxGas = 8_000_000n
+// Installing a scoped access key writes its limits and permissions on first use, at about
+// 250,000 gas per storage slot. A Tempo ID key (2 limits, 4 targets, 8 selectors, 1 recipient)
+// estimates at 9,735,096 gas on mainnet.
+const defaultKeyAuthorizationMaxGas = 15_000_000n
 
 /**
  * maxTotalFee must be high enough to cover `transferWithMemo` and
@@ -667,6 +669,23 @@ const policyByChainId = {
   },
 } as const satisfies Record<defaults.ChainId, Policy>
 
+/**
+ * Returns the largest total fee one sponsored transaction can declare under the policy on any
+ * chain (`maxTotalFee`, bounded by `maxGas * maxFeePerGas`), so an aggregate budget derived from
+ * it still holds that many maximum-budget transactions.
+ */
+export function maxPolicyTotalFee(overrides: Partial<Policy> = {}): bigint {
+  const totalFee = (chainId: number) => {
+    const { maxFeePerGas, maxGas, maxTotalFee } = getPolicy(chainId, overrides, true)
+    const gasBound = maxGas * maxFeePerGas
+    return gasBound < maxTotalFee ? gasBound : maxTotalFee
+  }
+  return Object.keys(policyByChainId).reduce((maximum, chainId) => {
+    const fee = totalFee(Number(chainId))
+    return fee > maximum ? fee : maximum
+  }, totalFee(0))
+}
+
 function getPolicy(
   chainId: number,
   overrides: Partial<Policy> = {},
@@ -678,7 +697,12 @@ function getPolicy(
     maxGas: overrides.maxGas ?? (hasKeyAuthorization ? defaultKeyAuthorizationMaxGas : base.maxGas),
     maxFeePerGas: overrides.maxFeePerGas ?? base.maxFeePerGas,
     maxPriorityFeePerGas: overrides.maxPriorityFeePerGas ?? base.maxPriorityFeePerGas,
-    maxTotalFee: overrides.maxTotalFee ?? base.maxTotalFee,
+    // A key authorization's larger gas default keeps the base fee budget per unit of gas.
+    maxTotalFee:
+      overrides.maxTotalFee ??
+      (hasKeyAuthorization && overrides.maxGas === undefined
+        ? (base.maxTotalFee * defaultKeyAuthorizationMaxGas) / base.maxGas
+        : base.maxTotalFee),
     maxValidityWindowSeconds: overrides.maxValidityWindowSeconds ?? base.maxValidityWindowSeconds,
   }
 }
