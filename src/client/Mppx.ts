@@ -721,7 +721,11 @@ export declare namespace create {
       : never
     /** Controls when `Accept-Payment` is injected. */
     acceptPaymentPolicy?: Fetch.from.Config['acceptPaymentPolicy'] | undefined
-    /** Custom fetch function to wrap. Defaults to `globalThis.fetch`. */
+    /**
+     * Custom fetch function to wrap. Defaults to `globalThis.fetch`. A Challenge's `digest` is
+     * checked against the request body passed to this function, so a function that re-encodes
+     * request bodies (such as compressing them) belongs in front of this wrapper, not inside it.
+     */
     fetch?: typeof globalThis.fetch
     /**
      * Called when a 402 challenge is received and no event handler supplies a credential, before
