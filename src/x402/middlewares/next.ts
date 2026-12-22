@@ -2,7 +2,7 @@ import type { RouteConfig, RoutesConfig, x402ResourceServer } from '@x402/core/s
 import { NextAdapter, paymentProxyFromHTTPServer, withX402FromHTTPServer } from '@x402/next'
 import { type NextRequest, NextResponse } from 'next/server.js'
 
-import * as Negotiator from '../../integrations/x402/Negotiator.js'
+import * as Negotiator from '../negotiation/Negotiator.js'
 
 type RouteHandler<arguments_ extends unknown[] = []> = (
   request: NextRequest,

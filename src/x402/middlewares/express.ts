@@ -7,8 +7,8 @@ import type {
   Response as ExpressResponse,
 } from 'express'
 
-import * as Negotiator from '../../integrations/x402/Negotiator.js'
 import * as ExpressAdapter_ from '../../middlewares/internal/express.js'
+import * as Negotiator from '../negotiation/Negotiator.js'
 
 /** Express-specific configuration for {@link mpp}. */
 export type Config = Omit<Negotiator.Config, 'routes' | 'server'>

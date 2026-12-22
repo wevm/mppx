@@ -17,7 +17,7 @@ import { describe, expect, test } from 'vp/test'
  */
 const src = path.resolve(import.meta.dirname)
 
-const methods = ['tempo', 'stripe', 'evm', 'x402', 'integrations']
+const methods = ['tempo', 'stripe', 'evm', 'x402']
 const adapters = ['cli', 'middlewares', 'proxy', 'mcp', 'validation', 'extensions']
 
 const forbidden: Record<string, readonly string[]> = {

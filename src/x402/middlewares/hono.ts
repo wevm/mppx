@@ -2,7 +2,7 @@ import type { RoutesConfig, x402ResourceServer } from '@x402/core/server'
 import { HonoAdapter, paymentMiddlewareFromHTTPServer } from '@x402/hono'
 import type { MiddlewareHandler } from 'hono'
 
-import * as Negotiator from '../../integrations/x402/Negotiator.js'
+import * as Negotiator from '../negotiation/Negotiator.js'
 
 /** Hono-specific configuration for {@link mpp}. */
 export type Config = Omit<Negotiator.Config, 'routes' | 'server'>
