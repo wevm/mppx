@@ -935,6 +935,43 @@ describe('createCredential', () => {
     ])
   })
 
+  test('behavior: a challenge.received handler that returns a Credential stops payment', async () => {
+    const createCredential = vi.fn(async ({ challenge }) =>
+      Credential.serialize({
+        challenge,
+        payload: { signature: '0xsignature', type: 'transaction' },
+      }),
+    )
+    const method = Method.toClient(Methods.charge, { createCredential })
+    const mppx = Mppx.create({
+      polyfill: false,
+      methods: [method],
+    })
+    // A handler written for the earlier API, which sent the Credential it returned.
+    mppx.on('challenge.received', (() => 'Payment handler-credential') as never)
+
+    const challenge = Challenge.fromMethod(Methods.charge, {
+      realm,
+      secretKey,
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      request: {
+        amount: '1000',
+        currency: '0x1234567890123456789012345678901234567890',
+        decimals: 6,
+        recipient: '0x1234567890123456789012345678901234567890',
+      },
+    })
+    const response = new Response(null, {
+      status: 402,
+      headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+    })
+
+    await expect(mppx.createCredential(response)).rejects.toThrow(
+      /challenge.received` handler returned a Credential/,
+    )
+    expect(createCredential).not.toHaveBeenCalled()
+  })
+
   test('behavior: createCredential memoizes event helper calls', async () => {
     const createCredential = vi.fn(async ({ challenge }) =>
       Credential.serialize({

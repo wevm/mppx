@@ -98,7 +98,7 @@ If `validate` has nothing to check, omit it and implement only `broadcast`.
 
 These APIs were removed.
 
-**Client: decide how to pay in `onChallenge` only.** A Credential returned from a `challenge.received` event handler is ignored: events only observe.
+**Client: decide how to pay in `onChallenge` only.** Events only observe: a `challenge.received` handler that returns a Credential makes the request throw before anything is paid.
 
 ```ts
 // Before
