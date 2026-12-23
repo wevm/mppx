@@ -1,7 +1,6 @@
 import * as Challenge from '../Challenge.js'
 import * as Constants from '../Constants.js'
 import * as Errors from '../Errors.js'
-import * as Expires from '../Expires.js'
 import * as IdentityClient from '../identity/Client.js'
 import * as IdentityHeaders from '../identity/Headers.js'
 import type * as Identity from '../identity/Types.js'
@@ -13,9 +12,9 @@ import type * as z from '../zod.js'
 import * as Fetch from './internal/Fetch.js'
 import * as MethodChallenge from './internal/MethodChallenge.js'
 import * as MethodResponse from './internal/MethodResponse.js'
+import * as PaymentLifecycle from './internal/PaymentLifecycle.js'
 import * as ProofRealm from './internal/ProofRealm.js'
 import * as SpendGate from './internal/SpendGate.js'
-import * as SpendHooks from './internal/SpendHooks.js'
 import * as Transport from './Transport.js'
 
 export type Methods = readonly (Method.AnyClient | readonly Method.AnyClient[])[]
@@ -395,7 +394,15 @@ export function create<
       const transportChallenge = selected.challenge
       challenge = challengeSnapshots[selected.index]!
       mi = selected.method as FlattenMethods<methods>[number]
-      if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
+      // One round: the caller sends the Credential itself.
+      const lifecycle = PaymentLifecycle.create({ maxRounds: 1 })
+      lifecycle.dispatch({ type: 'payment-required' })
+      lifecycle.dispatch({
+        type: 'select',
+        challenge: { expires: challenge.expires, id: challenge.id },
+      })
+      PaymentLifecycle.validate(lifecycle)
+      const selectedRound = lifecycle.state.rounds
       const responseUrl = resolveResponseUrl(response)
       if (responseUrl) ProofRealm.assert(challenge, responseUrl, trustedTempoProofRealms)
       // The MCP transport has no origin that could own the realm. Custom transports, such as the
@@ -419,25 +426,29 @@ export function create<
       const createPreparedCredential = memoizeCreateCredential<FlattenMethods<methods>>(
         async (context) => {
           try {
-            if (selectedChallenge.expires)
-              Expires.assert(selectedChallenge.expires, selectedChallenge.id)
+            // The Credential may be created long after the Challenge was selected.
+            PaymentLifecycle.validate(lifecycle)
 
             let checkedCredential: Promise<string> | undefined
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
               (overrideContext) => {
                 const credentialContext = overrideContext ?? context
-                // Spending limits, authorization and funding run before signing.
-                return (checkedCredential = spend.track(
-                  (constraints) =>
-                    createCredentialForMethod(
-                      selectedChallenge,
-                      selectedMethod,
+                return (checkedCredential = PaymentLifecycle.createCredential(
+                  lifecycle,
+                  selectedRound,
+                  (create) =>
+                    // Spending limits, authorization and funding run before signing.
+                    spend.track(
+                      (constraints) =>
+                        create(selectedMethod, {
+                          challenge: selectedChallenge,
+                          constraints,
+                          context: credentialContext,
+                          origin: responseUrl?.origin,
+                          resource: responseUrl && MethodResponse.resourceOf(responseUrl),
+                        }),
                       credentialContext,
-                      responseUrl?.origin,
-                      constraints,
-                      responseUrl && MethodResponse.resourceOf(responseUrl),
                     ),
-                  credentialContext,
                 ))
               },
             )
@@ -1121,23 +1132,6 @@ async function resolveChallengeOrder<methods extends readonly Method.AnyClient[]
   orderChallenges: AcceptPayment.OrderChallenges<methods> | undefined,
 ): Promise<readonly AcceptPayment.ChallengeCandidate<methods[number]>[]> {
   return orderChallenges ? orderChallenges(candidates) : candidates
-}
-
-async function createCredentialForMethod(
-  challenge: Challenge.Challenge,
-  mi: Method.AnyClient,
-  context: unknown,
-  origin?: string,
-  constraints?: SpendHooks.Constraints | undefined,
-  resource?: string | undefined,
-): Promise<string> {
-  const parsedContext = mi.context && context !== undefined ? mi.context.parse(context) : undefined
-  const parameters =
-    parsedContext !== undefined ? { challenge, context: parsedContext } : { challenge }
-  if (constraints) SpendHooks.constrain(parameters, constraints)
-  if (origin) MethodResponse.attachOrigin(parameters, origin)
-  if (resource) MethodResponse.attachResource(parameters, resource)
-  return mi.createCredential(parameters as never)
 }
 
 /** Returns the abort signal of an HTTP request init, when it has one. */
