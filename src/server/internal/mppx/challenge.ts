@@ -8,6 +8,7 @@ import * as Method from '../../../Method.js'
 import * as PaymentRequest from '../../../PaymentRequest.js'
 import * as z from '../../../zod.js'
 import * as Transport from '../../Transport.js'
+import * as RequestBody from '../requestBody.js'
 
 export function routeRequest(method: Method.AnyServer, request: Record<string, unknown>) {
   try {
@@ -67,10 +68,14 @@ const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
 
 /**
  * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
- * the body stays available to the route.
+ * the body stays available to the route. Throws for a request whose adapter recorded that it does
+ * not carry the body as the client sent it: a digest of other bytes would not match the client's.
  */
 export async function computeBodyDigest(input: unknown): Promise<string | undefined> {
   if (!(input instanceof globalThis.Request) || input.body === null) return undefined
+  const unavailable = RequestBody.unavailable(input)
+  if (unavailable)
+    throw new TypeError(`A route with \`digest\` needs the request body as sent. ${unavailable}`)
   let digest = bodyDigests.get(input)
   if (!digest) {
     if (input.bodyUsed)

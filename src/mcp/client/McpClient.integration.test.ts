@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { tempo as tempo_client } from 'mppx/client'
+import { session as tempo_session_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
 import type { Address } from 'viem'
 import { readContract } from 'viem/actions'
@@ -416,7 +416,7 @@ type WrappedClient = {
   ) => Promise<McpClient.CallToolResult>
 }
 
-type SessionMethod = ReturnType<typeof tempo_client.session>
+type SessionMethod = ReturnType<typeof tempo_session_client>
 type SessionChallenge = Parameters<SessionMethod['createCredential']>[0]['challenge']
 type Scenario = {
   name: string
@@ -443,7 +443,7 @@ async function createHarness(options?: {
     account: accounts[1],
     getClient: () => testClient,
   })
-  const sessionMethod = tempo_client.session({
+  const sessionMethod = tempo_session_client({
     account: accounts[2],
     getClient: () => testClient,
     ...(options?.sessionMaxDeposit ? { maxDeposit: options.sessionMaxDeposit } : {}),

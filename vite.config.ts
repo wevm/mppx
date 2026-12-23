@@ -58,6 +58,8 @@ const alias = {
   'mppx/discovery': path.resolve(import.meta.dirname, 'src/discovery'),
   'mppx/mcp/client': path.resolve(import.meta.dirname, 'src/mcp/client'),
   'mppx/mcp/server': path.resolve(import.meta.dirname, 'src/mcp/server'),
+  'mppx/mcp-sdk/client': path.resolve(import.meta.dirname, 'src/mcp/client'),
+  'mppx/mcp-sdk/server': path.resolve(import.meta.dirname, 'src/mcp/server'),
   'mppx/proxy': path.resolve(import.meta.dirname, 'src/proxy'),
   'mppx/server/core': path.resolve(import.meta.dirname, 'src/server/core.ts'),
   'mppx/server': path.resolve(import.meta.dirname, 'src/server'),

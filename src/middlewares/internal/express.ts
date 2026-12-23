@@ -31,7 +31,7 @@ export class InvalidRequestTargetError extends Error {}
  * the request's raw bytes when the app keeps them: `req.rawBody` (set from a body parser's
  * `verify` callback) or a `Buffer` or string body (`express.raw()`, `express.text()`).
  * Otherwise a parsed JSON or form body is serialized again, which need not match the bytes the
- * client sent.
+ * client sent, and the request is marked so checks over the body's bytes fail instead.
  */
 export function toRequest(request: ExpressRequest, protocol = request.protocol): Request {
   const url = new URL(`${protocol}://${request.get('host')}`)

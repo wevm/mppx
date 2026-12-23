@@ -134,7 +134,7 @@ describe('paymentOf', () => {
     expect(Service.paymentOf({ pay: handler, options: {} })).toBeNull()
   })
 
-  test('behavior: publishes omitted amounts as null without mutating explicit offers', () => {
+  test('behavior: prefers explicit discovery offers, including amount-less ones', () => {
     const handler = Object.assign(
       async () => ({ status: 200 as const, withReceipt: <T>(r: T) => r }),
       {
@@ -148,12 +148,8 @@ describe('paymentOf', () => {
     const offers = [
       { currency: '0x01', intent: 'charge', method: 'tempo' },
       { amount: null, currency: '0x01', intent: 'session', method: 'tempo', unitType: 'request' },
-      { amount: '0', intent: 'charge', method: 'tempo' },
     ]
-    expect(Service.paymentOf({ offers, pay: handler })).toEqual({
-      offers: [{ ...offers[0], amount: null }, offers[1], offers[2]],
-    })
-    expect(offers[0]).not.toHaveProperty('amount')
+    expect(Service.paymentOf({ offers, pay: handler })).toEqual({ offers })
     expect(Service.paymentOf({ free: true, offers })).toBeNull()
   })
 

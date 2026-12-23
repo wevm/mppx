@@ -1,5 +1,5 @@
 export * from './core.js'
-export { evm, sessionManager, stripe, tempo } from './Methods.js'
+export { evm, session, sessionManager, sessionMethod, stripe, tempo } from './Methods.js'
 export {
   createChannelStore,
   createJsonChannelStore,

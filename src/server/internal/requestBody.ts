@@ -1,7 +1,8 @@
 /**
  * Why a Fetch `Request` an adapter built does not carry the body as the client sent it, kept
- * beside the request. A check over the body's bytes (an RFC 9530 `Content-Digest` a signature
- * covers) cannot use such a request, and fails instead of hashing other bytes.
+ * beside the request. A check over the body's bytes (a Challenge `digest`, or an RFC 9530
+ * `Content-Digest` a signature covers) cannot use such a request, and fails instead of hashing
+ * other bytes.
  */
 const reasons = new WeakMap<Request, string>()
 

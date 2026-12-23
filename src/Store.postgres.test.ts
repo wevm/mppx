@@ -12,7 +12,7 @@ import * as Store from './Store.js'
 // where Docker is unavailable.
 const docker = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
-describe.skipIf(!docker)('Store.postgres against a Postgres server', { timeout: 30_000 }, () => {
+describe.skipIf(!docker)('Store.postgres against a Postgres server', () => {
   let container: StartedTestContainer
   let pool: Pool
 
@@ -34,21 +34,17 @@ describe.skipIf(!docker)('Store.postgres against a Postgres server', { timeout: 
   })
 
   test('update stays atomic across concurrent connections', async () => {
-    // Each conflict means another writer committed, so a writer conflicts at most
-    // `writers - 1` times: allow that many compare-and-swap attempts, where the
-    // default 32 could fail an update that is behaving correctly.
-    const writers = 200
-    const store = Store.postgres(pool, { maxAttempts: writers, table: 'mppx_update' })
+    const store = Store.postgres(pool, { table: 'mppx_update' })
     const results = await Promise.all(
-      Array.from({ length: writers }, () =>
+      Array.from({ length: 200 }, () =>
         store.update('counter', (current) => {
           const value = ((current as number | null) ?? 0) + 1
           return { op: 'set', value, result: value }
         }),
       ),
     )
-    expect(new Set(results).size).toBe(writers)
-    expect(await store.get('counter')).toBe(writers)
+    expect(new Set(results).size).toBe(200)
+    expect(await store.get('counter')).toBe(200)
   })
 
   test('tryClaim records a key once across concurrent connections', async () => {

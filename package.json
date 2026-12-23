@@ -185,6 +185,16 @@
       "types": "./dist/mcp/server/index.d.ts",
       "default": "./dist/mcp/server/index.js"
     },
+    "./mcp-sdk/client": {
+      "src": "./src/mcp/client/index.ts",
+      "types": "./dist/mcp/client/index.d.ts",
+      "default": "./dist/mcp/client/index.js"
+    },
+    "./mcp-sdk/server": {
+      "src": "./src/mcp/server/index.ts",
+      "types": "./dist/mcp/server/index.d.ts",
+      "default": "./dist/mcp/server/index.js"
+    },
     "./proxy": {
       "src": "./src/proxy/index.ts",
       "types": "./dist/proxy/index.d.ts",

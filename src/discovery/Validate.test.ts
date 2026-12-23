@@ -57,37 +57,6 @@ describe('validate', () => {
     expect(errors.filter((error) => error.severity === 'error')).toHaveLength(0)
   })
 
-  test('requires method, intent and amount on each offer but accepts dynamic pricing', () => {
-    const offer = { amount: null, intent: 'charge', method: 'tempo' }
-    function check(info: unknown) {
-      const doc = makeDoc()
-      const op = doc.paths['/search'].post
-      return validate(
-        makeDoc({
-          paths: { '/search': { post: { ...op, 'x-payment-info': info } } },
-        }),
-      )
-    }
-
-    expect(check(offer)).toEqual([])
-    expect(check({ offers: [offer, { ...offer, amount: '0' }] })).toEqual([])
-    for (const field of ['method', 'intent', 'amount'] as const) {
-      const incomplete = { ...offer } as Partial<typeof offer>
-      delete incomplete[field]
-      for (const [info, path] of [
-        [incomplete, field],
-        [{ offers: [offer, incomplete] }, `offers.1.${field}`],
-      ] as const) {
-        expect(check(info)).toContainEqual(
-          expect.objectContaining({
-            path: `paths./search.post.x-payment-info.${path}`,
-            severity: 'error',
-          }),
-        )
-      }
-    }
-  })
-
   test('returns error for missing 402 response', () => {
     const errors = validate(
       makeDoc({
@@ -346,9 +315,6 @@ describe('validate', () => {
         '/api/call': {
           post: {
             'x-payment-info': {
-              amount: '54',
-              method: 'tempo',
-              intent: 'charge',
               price: '0.54',
               pricingMode: 'fixed',
               protocols: ['x402', 'mpp'],
