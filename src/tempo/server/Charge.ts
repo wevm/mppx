@@ -1360,9 +1360,16 @@ export function charge<const parameters extends charge.Parameters>(
             const transactionHash = finalHash
             const reference = await PaymentStage.run('sendRawTransaction', () =>
               sendRawTransaction(client, { serializedTransaction: serializedTransaction_final }),
-            ).catch((broadcastError: unknown) => {
+            ).catch(async (broadcastError: unknown) => {
               // Without a receipt wait, an ambiguous failure leaves the outcome to the caller.
               if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
+              // A node already holding this server's own earlier broadcast for this challenge,
+              // whose outcome was unknown, has accepted it: that is all this path waits for.
+              if (isDuplicateBroadcastError(broadcastError)) {
+                if (await isOwnBroadcast(store, transactionHash, challenge.id))
+                  return transactionHash
+                duplicateElsewhere = true
+              }
               throw new BroadcastOutcomeUnknownError({
                 cause: broadcastError,
                 transactionHash,

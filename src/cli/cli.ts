@@ -15,6 +15,7 @@ import {
   hasPaymentCredential,
   normalizeHeaders,
   paymentExpiredType,
+  paymentOutcomeUnknownType,
   responseProblemType,
 } from '../client/internal/Fetch.js'
 import * as MethodResponse from '../client/internal/MethodResponse.js'
@@ -838,8 +839,9 @@ const cli = Cli.create('mppx', {
       // The credential last sent and the challenge it answers: that challenge offered again gets the
       // same credential, as the client's fetch does, so it is not paid twice.
       let lastSent: { credential: string; key: string } | undefined
-      // Set once payment-expired answers a sent credential: for the rest of the request only that
-      // credential may be sent again, for its challenge, since the answer doesn't say whether it settled.
+      // Set once payment-expired or payment-outcome-unknown answers a sent credential: for the rest
+      // of the request only that credential may be sent again, for its challenge, since the answer
+      // doesn't say whether it settled.
       let resendOnly: string | undefined
       for (let round = 0; ; round++) {
         const challengeResponseUrl = challengeResponse.url
@@ -1226,9 +1228,10 @@ const cli = Cli.create('mppx', {
                 credential,
               )
             : undefined
-        // An invalid Challenge can mean a previously settled credential was replayed. An expired one
-        // doesn't say whether the credential settled, so only the same credential may be sent again,
-        // when the server offers its challenge again; paying another could pay twice.
+        // An invalid Challenge can mean a previously settled credential was replayed. An expired one,
+        // or an unknown outcome, doesn't say whether the credential settled, so only the same
+        // credential may be sent again, when the server offers its challenge again; paying another
+        // could pay twice.
         let rejected = false
         if (
           credentialResponse.status === 402 &&
@@ -1244,14 +1247,16 @@ const cli = Cli.create('mppx', {
           const problemType = truncated
             ? undefined
             : await responseProblemType(credentialResponse, undefined)
+          const unsettled =
+            problemType === paymentExpiredType || problemType === paymentOutcomeUnknownType
           rejected =
             truncated ||
             problemType === 'https://paymentauth.org/problems/invalid-challenge' ||
-            (problemType === paymentExpiredType &&
+            (unsettled &&
               !(await reoffersChallenge(credentialResponse, lastSent?.key, c.options.protocol, {
                 ignoreX402ResponseUrl,
               })))
-          if (problemType === paymentExpiredType && lastSent) resendOnly ??= lastSent.key
+          if (unsettled && lastSent) resendOnly ??= lastSent.key
         }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered
