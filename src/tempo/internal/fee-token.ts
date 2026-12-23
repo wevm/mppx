@@ -3,6 +3,7 @@ import { Actions, TokenId } from 'viem/tempo'
 
 import * as TempoAddress from './address.js'
 import * as defaults from './defaults.js'
+import * as MachineTokenCharge from './machine-token-charge.js'
 
 function pushUnique(
   tokens: Address[],
@@ -87,6 +88,40 @@ export function defaultFeeTokens(chainId: number | undefined): Address[] {
 }
 
 /**
+ * Whether a payee-side transaction's fee is paid by a Tempo access key: the fee payer when it is
+ * a local account at another address, else the sending account. A fee payer at the account's own
+ * address sponsors nothing: the account signs and pays the fee itself. A hosted fee payer
+ * (`true`) pays its own fees.
+ */
+export function paysWithAccessKey(
+  account: { address: Address } | undefined,
+  feePayer: { address: Address } | true | undefined,
+): boolean {
+  if (feePayer === true) return false
+  const selfSponsored =
+    !!account && !!feePayer && TempoAddress.isEqual(account.address, feePayer.address)
+  const payer = feePayer && !selfSponsored ? feePayer : account
+  return !!payer && 'accessKeyAddress' in payer
+}
+
+/**
+ * Returns the candidate fee tokens for a payee-side settle or close of a channel in `token`: the
+ * channel token, except for the chain's machine token (MACH), which cannot pay fees, so its
+ * channels pay in the fee tokens a machine-token charge uses: {@link defaultFeeTokens}, or
+ * {@link accessKeyFeeTokens} when `accessKey` (an access key pays the fee, and its spending
+ * limits may not cover OUSD).
+ */
+export function settlementFeeTokens(parameters: {
+  accessKey?: boolean | undefined
+  chainId: number | undefined
+  token: Address
+}): Address[] {
+  const { accessKey, chainId, token } = parameters
+  if (!MachineTokenCharge.isMachineToken({ chainId, currency: token })) return [token]
+  return accessKey ? accessKeyFeeTokens(chainId) : defaultFeeTokens(chainId)
+}
+
+/**
  * Returns the fee tokens tried for an access key's machine-token charge: pathUSD, then the chain's
  * default currency. OUSD is left out because a key's spending limits may not cover it.
  */
@@ -150,6 +185,9 @@ export async function payerFeeToken(parameters: {
  * `minBalanceIsEstimate` marks `minBalance` as a fixed estimate made before gas estimation, not the
  * transaction's computed fee: a funded balance below it may still pay the fee, so the largest one is
  * kept over a token whose balance could not be read, unless that token is the fallback.
+ *
+ * With `requireMinBalance`, returns only a token whose balance was read as covering `minBalance`,
+ * else `undefined`, leaving the choice to the chain rather than naming a token that may not pay.
  */
 export async function resolveFeeToken(parameters: {
   account: Address
@@ -159,6 +197,7 @@ export async function resolveFeeToken(parameters: {
   minBalance?: bigint | undefined
   minBalanceIsEstimate?: boolean | undefined
   prioritizeCandidates?: boolean | undefined
+  requireMinBalance?: boolean | undefined
 }): Promise<Address | undefined> {
   const {
     account,
@@ -168,6 +207,7 @@ export async function resolveFeeToken(parameters: {
     minBalance,
     minBalanceIsEstimate,
     prioritizeCandidates,
+    requireMinBalance,
   } = parameters
   const tokens: Address[] = []
 
@@ -202,6 +242,8 @@ export async function resolveFeeToken(parameters: {
       largestBalance = balance
     }
   }
+
+  if (requireMinBalance) return undefined
 
   const fallback = fallbackFeeToken(tokens)
   const includes = (list: readonly Address[], token: Address | undefined) =>
