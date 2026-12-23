@@ -354,7 +354,7 @@ describe('toNodeListener', () => {
       methods: [
         tempo.charge({
           chainId: 42431,
-          currency: '0x20c0000000000000000000000000000000000001',
+          currencies: ['0x20c0000000000000000000000000000000000001'],
           recipient: '0x0000000000000000000000000000000000000002',
           store: Store.memory(),
         }),

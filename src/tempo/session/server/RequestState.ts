@@ -498,7 +498,7 @@ function resolveRequestOperator(requestOperator: unknown): Address | undefined {
 export function resolveVerificationRequest(request: unknown): VerifiedSessionPaymentRequest {
   const parsed = Methods.session.schema.request.safeParse(request)
   if (parsed.success && isVerifiedSessionPaymentRequest(parsed.data)) return parsed.data
-  // verifyCredential() passes the HMAC-bound challenge request, which is
+  // broadcastCredential() passes the HMAC-bound challenge request, which is
   // already in canonical output form and should not be transformed again.
   if (isVerifiedSessionPaymentRequest(request)) return request
   throw new VerificationFailedError({ reason: 'invalid session request' })

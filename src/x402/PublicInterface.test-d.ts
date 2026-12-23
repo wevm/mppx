@@ -111,7 +111,7 @@ describe('x402 public interface', () => {
       ],
       secretKey,
     })
-    mppx.onPaymentSuccess(({ receipt }) => {
+    mppx.on('payment.success', ({ receipt }) => {
       expectTypeOf(receipt.extensions?.tempoSettlement).toEqualTypeOf<unknown>()
     })
   })

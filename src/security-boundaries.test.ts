@@ -42,7 +42,7 @@ function method() {
 }
 
 describe('standalone realm boundaries', () => {
-  test.each(['broadcastCredential', 'verifyCredential', 'validateCredential'] as const)(
+  test.each(['broadcastCredential', 'validateCredential'] as const)(
     '%s rejects foreign and unconfigured realms',
     async (api) => {
       const m = method()

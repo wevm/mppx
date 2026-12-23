@@ -208,7 +208,9 @@ export function createPaymentSuccessContext(parameters: {
 function snapshotMethod<method extends Pick<Method.Method, 'intent' | 'name'>>(
   method: method,
 ): ServerMethodDescriptor<method> {
+  const alias = (method as { alias?: unknown }).alias
   return Object.freeze({
+    ...(typeof alias === 'string' && { alias }),
     intent: method.intent,
     name: method.name,
   }) as ServerMethodDescriptor<method>

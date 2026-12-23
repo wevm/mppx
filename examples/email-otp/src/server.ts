@@ -36,12 +36,14 @@ type Env = {
 // pathUSD on Tempo testnet (6 decimals).
 const currency = '0x20c0000000000000000000000000000000000000' as const
 
-let server: ReturnType<typeof createServer> | undefined
-function createServer(env: Env) {
+// One server per origin, so each verifier only accepts attestations bound to its own origin.
+// A Worker serves few hosts, but the cache stays bounded so stray Host values can't grow it.
+const maxServers = 8
+const servers = new Map<string, ReturnType<typeof createServer>>()
+function createServer(env: Env, origin: string) {
   const email = EmailOtp.Server.verifier({
-    // Attestations must be bound to this server's origin. A Worker only receives
-    // requests for the hosts routed to it, so its request URL's origin is safe here.
-    audience: (request) => new URL(request.url).origin,
+    // Attestations must be bound to this server's origin.
+    audience: origin,
     issuer: env.IDENTITY_ISSUER,
     // Route policy: which verified addresses may call the API.
     allow: (address) =>
@@ -54,7 +56,7 @@ function createServer(env: Env) {
     verify(request) {
       const key = request.headers.get('X-Api-Key')
       if (!key) return undefined
-      if (!keys.has(key)) throw new Identity.Rejection('Unknown API key.', { code: 403 })
+      if (!keys.has(key)) throw new Identity.Rejection('Unknown API key.', { status: 'forbidden' })
       return { key: key.slice(0, 4) + '…' }
     },
   })
@@ -66,7 +68,7 @@ function createServer(env: Env) {
     methods: [
       tempo({
         chainId: Chain.testnet.id,
-        currency,
+        currencies: [currency],
         getClient: () => client,
         recipient: account.address,
         store: Store.durableObject(env.MPPX_STORE),
@@ -82,7 +84,14 @@ export default {
     if (url.pathname === '/api/health') return Response.json({ status: 'ok' })
     if (url.pathname !== '/api/report') return new Response('Not found', { status: 404 })
 
-    server ??= createServer(env)
+    // A Worker only receives requests for the hosts routed to it, so its request URL's origin
+    // is one of this server's origins.
+    let server = servers.get(url.origin)
+    if (!server) {
+      server = createServer(env, url.origin)
+      if (servers.size >= maxServers) servers.delete(servers.keys().next().value!)
+      servers.set(url.origin, server)
+    }
     const { apiKey, email, identity, mppx } = server
     const result = await mppx.charge({ amount: '0.01', identity: [identity] })(request)
 

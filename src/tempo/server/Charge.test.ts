@@ -394,7 +394,7 @@ describe('tempo', () => {
             intent: 'charge',
           })
           expect(rpcMethods).not.toContain('eth_getTransactionByHash')
-          await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+          await expect(handler.broadcastCredential(credential)).resolves.toMatchObject({
             status: 'success',
           })
           expect(rpcMethods.filter((method) => method === 'eth_getTransactionByHash')).toHaveLength(
@@ -404,7 +404,7 @@ describe('tempo', () => {
           await expect(handler.validateCredential(credential)).rejects.toThrow(
             'memo is not bound to this challenge',
           )
-          await expect(handler.verifyCredential(credential)).rejects.toThrow(
+          await expect(handler.broadcastCredential(credential)).rejects.toThrow(
             'memo is not bound to this challenge',
           )
           expect(rpcMethods).not.toContain('eth_sendRawTransaction')
@@ -451,7 +451,7 @@ describe('tempo', () => {
         } as never)
         prepared.gas = prepared.gas! + 5_000n
         const signature = await signTransaction(client, prepared as never)
-        return handler.verifyCredential(
+        return handler.broadcastCredential(
           Credential.serialize(
             Credential.from({ challenge, payload: { type: 'transaction' as const, signature } }),
           ),
@@ -502,7 +502,7 @@ describe('tempo', () => {
       } as never)
       prepared.gas = prepared.gas! + 5_000n
       const signature = await signTransaction(client, prepared as never)
-      const receipt = await handler.verifyCredential(
+      const receipt = await handler.broadcastCredential(
         Credential.serialize(
           Credential.from({ challenge, payload: { type: 'transaction' as const, signature } }),
         ),
@@ -512,14 +512,14 @@ describe('tempo', () => {
 
       // The broadcast hash is in the record the hash path checks.
       await expect(
-        handler.verifyCredential(
+        handler.broadcastCredential(
           Credential.serialize(
             Credential.from({ challenge, payload: { type: 'hash' as const, hash } }),
           ),
         ),
       ).rejects.toThrow('Transaction hash has already been used')
       await expect(
-        handler.verifyCredential(
+        handler.broadcastCredential(
           Credential.serialize(
             Credential.from({ challenge: other, payload: { type: 'hash' as const, hash } }),
           ),
@@ -575,7 +575,7 @@ describe('tempo', () => {
         serializedTransaction: await sign(),
       })
       const rejected = await handler
-        .verifyCredential(
+        .broadcastCredential(
           Credential.serialize(
             Credential.from({ challenge, payload: { type: 'hash' as const, hash } }),
           ),
@@ -584,7 +584,7 @@ describe('tempo', () => {
       expect(rejected).toBeInstanceOf(Errors.InvalidChallengeError)
       expect((rejected as Error).message).toContain('need a challenge with a nonce')
 
-      const receipt = await handler.verifyCredential(
+      const receipt = await handler.broadcastCredential(
         Credential.serialize(
           Credential.from({
             challenge,
@@ -645,10 +645,10 @@ describe('tempo', () => {
         ),
       )
 
-      const first = await Promise.allSettled([handler.verifyCredential(credentials[0]!)])
+      const first = await Promise.allSettled([handler.broadcastCredential(credentials[0]!)])
       const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_001)
       try {
-        const second = await Promise.allSettled([handler.verifyCredential(credentials[1]!)])
+        const second = await Promise.allSettled([handler.broadcastCredential(credentials[1]!)])
         expect([...first, ...second].map((result) => result.status)).toEqual([
           'rejected',
           'rejected',
@@ -755,12 +755,12 @@ describe('tempo', () => {
               account: accounts[0],
               currency: asset,
               getClient: () => client,
-              onPaymentSuccess,
             }),
           ],
           realm,
           secretKey,
         })
+        lossyServer.on('payment.success', onPaymentSuccess)
         const httpServer = await Http.createServer(async (req, res) => {
           const result = await Mppx_server.toNodeListener(
             lossyServer.charge({ amount: '1', decimals: 6 }),
@@ -827,13 +827,12 @@ describe('tempo', () => {
             account: accounts[0],
             currency: asset,
             getClient: () => client,
-            onPaymentSuccess: ({ payer }) => void payers.push(payer),
           }),
         ],
         realm,
         secretKey,
       })
-      payerServer.onPaymentSuccess(({ payer }) => void payers.push(payer))
+      payerServer.on('payment.success', ({ payer }) => void payers.push(payer))
       const mppx = Mppx_client.create({
         polyfill: false,
         methods: [tempo_client({ account: accounts[1], mode, getClient: () => client })],
@@ -850,7 +849,6 @@ describe('tempo', () => {
         const response = await mppx.fetch(httpServer.url)
         expect(response.status).toBe(200)
         expect(payers.map((payer) => payer?.toLowerCase())).toEqual([
-          accounts[1].address.toLowerCase(),
           accounts[1].address.toLowerCase(),
         ])
       } finally {
@@ -1170,7 +1168,7 @@ describe('tempo', () => {
         const hash = await push([
           tokenTransferCall({ amount: 1_000_000n, to: accounts[0].address, token: asset, memo }),
         ])
-        await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
+        await expect(handler.broadcastCredential(hashCredential(challenge, hash))).rejects.toThrow(
           'Hash credentials are not supported for a challenge with a memo.',
         )
 
@@ -1209,7 +1207,7 @@ describe('tempo', () => {
         const other = await issue(handler)
         const hash = await push([pay(other.id), pay(challenge.id)])
         await expect(
-          handler.verifyCredential(hashCredential(challenge, hash)),
+          handler.broadcastCredential(hashCredential(challenge, hash)),
         ).resolves.toMatchObject({ status: 'success' })
       })
 
@@ -1240,12 +1238,12 @@ describe('tempo', () => {
           primary(second!.id),
           tokenTransferCall({ amount: 200_000n, to: accounts[2].address, token: asset }),
         ])
-        await expect(handler.verifyCredential(hashCredential(first!, hash))).rejects.toThrow(
+        await expect(handler.broadcastCredential(hashCredential(first!, hash))).rejects.toThrow(
           'memo is not bound to this challenge',
         )
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60_001)
         try {
-          await expect(handler.verifyCredential(hashCredential(second!, hash))).rejects.toThrow(
+          await expect(handler.broadcastCredential(hashCredential(second!, hash))).rejects.toThrow(
             'memo is not bound to this challenge',
           )
         } finally {
@@ -1278,12 +1276,12 @@ describe('tempo', () => {
             ]),
           )
           await expect(
-            handler.verifyCredential(hashCredential(first!, hash)),
+            handler.broadcastCredential(hashCredential(first!, hash)),
           ).resolves.toMatchObject({ status: 'success' })
           // The later challenge matches its own split, not the earlier one with the same amount.
           // A fresh store, since this server keys its replay record by transaction hash.
           await expect(
-            create().verifyCredential(hashCredential(second!, hash)),
+            create().broadcastCredential(hashCredential(second!, hash)),
           ).resolves.toMatchObject({ status: 'success' })
         })
 
@@ -1320,7 +1318,7 @@ describe('tempo', () => {
               source: `did:pkh:eip155:${chain.id}:${accounts[3].address}`,
             }),
           )
-          await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+          await expect(handler.broadcastCredential(credential)).resolves.toMatchObject({
             status: 'success',
           })
           // Verification matches the receipt twice (validate, then settle), each checking the
@@ -1336,9 +1334,9 @@ describe('tempo', () => {
             transfer(800_000n, accounts[0].address, memoOf('other-challenge', 'other.example.com')),
             transfer(200_000n, accounts[2].address),
           ])
-          await expect(handler.verifyCredential(hashCredential(challenge, hash))).rejects.toThrow(
-            'memo is not bound to this challenge',
-          )
+          await expect(
+            handler.broadcastCredential(hashCredential(challenge, hash)),
+          ).rejects.toThrow('memo is not bound to this challenge')
         })
       })
 
@@ -1375,12 +1373,12 @@ describe('tempo', () => {
 
           const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
           try {
-            await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+            await expect(handler.broadcastCredential(credential)).resolves.toMatchObject({
               status: 'success',
             })
             // The replay claim outlives the expiry, so the grace can't redeem the hash again.
             clock.mockReturnValue(expiresAt + 30_000)
-            await expect(handler.verifyCredential(credential)).rejects.toThrow(
+            await expect(handler.broadcastCredential(credential)).rejects.toThrow(
               'Transaction hash has already been used',
             )
           } finally {
@@ -1393,7 +1391,7 @@ describe('tempo', () => {
           const challenge = await issueExpiring(handler, Date.now() - 5_000)
           const hash = await push([pay(challenge.id)])
           const error = await handler
-            .verifyCredential(hashCredential(challenge, hash))
+            .broadcastCredential(hashCredential(challenge, hash))
             .catch((e) => e)
           expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
         })
@@ -1407,11 +1405,11 @@ describe('tempo', () => {
           const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
           const request = vi.spyOn(client, 'request')
           try {
-            await expect(handler.verifyCredential(credential)).resolves.toMatchObject({
+            await expect(handler.broadcastCredential(credential)).resolves.toMatchObject({
               status: 'success',
             })
             request.mockClear()
-            await expect(handler.verifyCredential(credential)).rejects.toThrow(
+            await expect(handler.broadcastCredential(credential)).rejects.toThrow(
               'Transaction hash has already been used',
             )
             expect(request).not.toHaveBeenCalled()
@@ -1435,7 +1433,7 @@ describe('tempo', () => {
 
           const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
           try {
-            const error = await handler.verifyCredential(credential).catch((e) => e)
+            const error = await handler.broadcastCredential(credential).catch((e) => e)
             expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
           } finally {
             clock.mockRestore()
@@ -1449,7 +1447,7 @@ describe('tempo', () => {
           const credential = hashCredential(challenge, await push([pay(challenge.id)]))
           const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1_000)
           try {
-            const error = await handler.verifyCredential(credential).catch((e) => e)
+            const error = await handler.broadcastCredential(credential).catch((e) => e)
             expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
           } finally {
             clock.mockRestore()
@@ -2482,7 +2480,7 @@ describe('tempo', () => {
       const [method] = tempoOffers({
         machineTokenEnabled: true,
         account: accounts[0],
-        currency: asset,
+        currencies: [asset],
         getClient: () => machineTokenClient,
         supportedModes: ['push'],
         testnet: true,
@@ -2519,7 +2517,7 @@ describe('tempo', () => {
       await expect(relayServer.validateCredential(credential)).resolves.toMatchObject({
         payer: accounts[1].address.toLowerCase(),
       })
-      const receipt = await relayServer.verifyCredential(Credential.serialize(credential))
+      const receipt = await relayServer.broadcastCredential(Credential.serialize(credential))
       expect(receipt.reference).toBe(hash)
       expect(receipt.fundingCurrency).toBe(defaults.machineToken[defaults.chainId.testnet].token)
 
@@ -2644,7 +2642,7 @@ describe('tempo', () => {
         payload: { signature, type: 'transaction' as const },
         source: `did:pkh:eip155:${defaults.chainId.testnet}:${accounts[1].address}`,
       })
-      const receipt = await relayServer.verifyCredential(Credential.serialize(credential))
+      const receipt = await relayServer.broadcastCredential(Credential.serialize(credential))
 
       expect(receipt.status).toBe('success')
       expect(receipt.fundingCurrency).toBe(defaults.machineToken[defaults.chainId.testnet].token)
@@ -3220,7 +3218,7 @@ describe('tempo', () => {
         await expect(chargeServer.validateCredential(credential)).rejects.toThrow(
           'feeToken is not allowed',
         )
-        await expect(chargeServer.verifyCredential(credential)).rejects.toThrow(
+        await expect(chargeServer.broadcastCredential(credential)).rejects.toThrow(
           'feeToken is not allowed',
         )
         httpServer.close()
@@ -3233,7 +3231,7 @@ describe('tempo', () => {
         sender: accounts[1].address.toLowerCase(),
       })
 
-      const receipt = await chargeServer.verifyCredential(credential)
+      const receipt = await chargeServer.broadcastCredential(credential)
       expect(receipt.status).toBe('success')
       httpServer.close()
     })
@@ -3342,7 +3340,7 @@ describe('tempo', () => {
         secretKey,
       })
       const failures: { stage?: string | undefined; error: Error }[] = []
-      server.onPaymentFailed((context) => {
+      server.on('payment.failed', (context) => {
         failures.push(context)
       })
       const mppx = Mppx_client.create({
@@ -3566,7 +3564,7 @@ describe('tempo', () => {
         secretKey,
       })
       let rejected: unknown
-      server.onPaymentFailed(({ error }) => {
+      server.on('payment.failed', ({ error }) => {
         rejected = error
       })
       const mppx = Mppx_client.create({
@@ -4086,12 +4084,12 @@ describe('tempo', () => {
         }),
       })
 
-      const feePayerPolicy: { maxInFlightTotalFee?: bigint } = {}
+      const sponsorBudget: { maxInFlightTotalFee?: bigint } = {}
       const sponsoredStore = Store.memory()
       const serverWithBudget = Mppx_server.create({
         methods: [
           tempo_server.charge({
-            feePayerPolicy,
+            sponsorBudget,
             getClient() {
               return interceptingClient
             },
@@ -4148,7 +4146,7 @@ describe('tempo', () => {
         mppx1.createCredential(challengeResponse1),
         mppx2.createCredential(challengeResponse2),
       ])
-      feePayerPolicy.maxInFlightTotalFee = [
+      sponsorBudget.maxInFlightTotalFee = [
         sponsoredFeeExposure(credential1),
         sponsoredFeeExposure(credential2),
       ].reduce((maximum, exposure) => (exposure > maximum ? exposure : maximum))
@@ -4467,7 +4465,7 @@ describe('tempo', () => {
         await expect(serverWithFeePayer.validateCredential(credential)).rejects.toThrow(
           'feeToken is not allowed',
         )
-        await expect(serverWithFeePayer.verifyCredential(credential)).rejects.toThrow(
+        await expect(serverWithFeePayer.broadcastCredential(credential)).rejects.toThrow(
           'feeToken is not allowed',
         )
         expect(sequence).toEqual([])
@@ -4608,10 +4606,11 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempoOffers({
+            chainId: client.chain.id,
             getClient() {
               return client
             },
-            currency: asset,
+            currencies: [asset],
             account: accounts[0],
             feePayer: true,
           }),
@@ -6839,7 +6838,7 @@ describe('tempo', () => {
           challenge,
           payload: { hash: receipt.transactionHash, type: 'hash' as const },
         })
-        const paymentReceipt = await server.verifyCredential(Credential.serialize(credential))
+        const paymentReceipt = await server.broadcastCredential(Credential.serialize(credential))
         expect(paymentReceipt.status).toBe('success')
         expect(paymentReceipt.fundingCurrency).toBe(
           extraTransfer ? undefined : challenge.request.currency,
@@ -7722,14 +7721,14 @@ describe('tempo', () => {
         )
 
       await expect(
-        server.verifyCredential(credential(`did:pkh:eip155:${chain.id}:${accounts[2].address}`)),
+        server.broadcastCredential(credential(`did:pkh:eip155:${chain.id}:${accounts[2].address}`)),
       ).rejects.toThrow('Transaction credential source does not match the sender.')
       await expect(
-        server.verifyCredential(
+        server.broadcastCredential(
           credential(`did:pkh:eip155:${chain.id + 1}:${accounts[1].address}`),
         ),
       ).rejects.toThrow('Transaction credential source is invalid.')
-      await expect(server.verifyCredential(credential('invalid-source'))).rejects.toThrow(
+      await expect(server.broadcastCredential(credential('invalid-source'))).rejects.toThrow(
         'Transaction credential source is invalid.',
       )
     })

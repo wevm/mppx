@@ -114,12 +114,6 @@ test.each([
   expect(() => evm({ ...config, recipient, settle: async () => ({ reference }) })).toThrow(error)
 })
 
-test('rejects both currency configuration fields', () => {
-  expect(() => evm({ currency: usdc, currencies: [ousd], recipient } as never)).toThrow(
-    'Specify either',
-  )
-})
-
 test('retains the same token address on distinct networks', () => {
   const currencies = [1, 8453].map((chainId) =>
     evm.assets.define({

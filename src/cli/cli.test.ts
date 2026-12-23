@@ -1634,7 +1634,7 @@ describe('basic charge (examples/basic)', () => {
 
   test('selects a later supported challenge when the first offer is unsupported', async () => {
     const unsupportedMethod = Method.toServer(createMockChargeMethod('unknown'), {
-      async verify() {
+      async broadcast() {
         return {
           method: 'unknown',
           reference: 'unknown-ref',
@@ -1694,7 +1694,7 @@ describe('basic charge (examples/basic)', () => {
 
   test('config methods emit Accept-Payment and select the preferred challenge', async () => {
     const alphaMethod = Method.toServer(createMockChargeMethod('alpha'), {
-      async verify({ envelope }) {
+      async broadcast({ envelope }) {
         if (!envelope) throw new Error('expected envelope')
         if ((envelope.credential.payload as { token: string }).token !== 'alpha-token') {
           throw new Error('expected alpha credential')
@@ -1709,7 +1709,7 @@ describe('basic charge (examples/basic)', () => {
       },
     })
     const betaMethod = Method.toServer(createMockChargeMethod('beta'), {
-      async verify({ envelope }) {
+      async broadcast({ envelope }) {
         if (!envelope) throw new Error('expected envelope')
         if ((envelope.credential.payload as { token: string }).token !== 'beta-token') {
           throw new Error('expected beta credential')
@@ -1918,7 +1918,7 @@ export default defineConfig({
         methods: [
           tempo.charge({
             getClient: () => client,
-            ...(isTestnet ? {} : { currency: mainnetCurrency }),
+            ...(isTestnet ? {} : { currencies: [mainnetCurrency] }),
             testnet: isTestnet,
           }),
         ],
@@ -3021,7 +3021,7 @@ describe('session multi-fetch (examples/session/multi-fetch)', () => {
           account: accounts[0],
           store,
           getClient: () => client,
-          currency: asset,
+          currencies: [asset],
           escrowContract: escrow,
           chainId: client.chain.id,
           feePayer: true,
@@ -3161,7 +3161,7 @@ describe('session multi-fetch (examples/session/multi-fetch)', () => {
             account: accounts[0],
             store,
             getClient: () => client,
-            currency: asset,
+            currencies: [asset],
             escrowContract: escrow,
             chainId: client.chain.id,
             feePayer: true,
@@ -3258,7 +3258,7 @@ describe('session multi-fetch (examples/session/multi-fetch)', () => {
           account: accounts[0],
           store,
           getClient: () => client,
-          currency: asset,
+          currencies: [asset],
           escrowContract: escrow,
           chainId: client.chain.id,
           feePayer: accounts[1],
@@ -3360,7 +3360,7 @@ describe('session sse (examples/session/sse)', () => {
           account: accounts[0],
           store,
           getClient: () => client,
-          currency: asset,
+          currencies: [asset],
           escrowContract: escrow,
           chainId: client.chain.id,
           feePayer: true,
@@ -3432,7 +3432,7 @@ describe('stripe charge', () => {
 
     const server = Mppx_server.create({
       methods: [
-        stripe_server.charge({
+        stripe_server.spt({
           client: mockStripeClient,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -3472,7 +3472,7 @@ describe('stripe charge', () => {
   test('error: missing MPPX_STRIPE_SECRET_KEY', { timeout: 60_000 }, async () => {
     const server = Mppx_server.create({
       methods: [
-        stripe_server.charge({
+        stripe_server.spt({
           secretKey: 'sk_test_mock',
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -3514,7 +3514,7 @@ describe('stripe charge', () => {
 
       const server = Mppx_server.create({
         methods: [
-          stripe_server.charge({
+          stripe_server.spt({
             client: mockStripeClient,
             networkId: 'profile_live_mock',
             paymentMethodTypes: ['card'],
@@ -3567,7 +3567,7 @@ describe('stripe charge', () => {
 
       const server = Mppx_server.create({
         methods: [
-          stripe_server.charge({
+          stripe_server.spt({
             client: mockStripeClient,
             networkId: 'internal',
             paymentMethodTypes: ['card'],
@@ -3628,7 +3628,7 @@ describe('stripe charge', () => {
 
         const server = Mppx_server.create({
           methods: [
-            stripe_server.charge({
+            stripe_server.spt({
               client: mockStripeClient,
               livemode,
               networkId: 'internal',
@@ -4255,7 +4255,7 @@ export default defineConfig({
         methods: [
           tempo.charge({
             getClient: () => client,
-            ...(isTestnet ? {} : { currency: mainnetCurrency }),
+            ...(isTestnet ? {} : { currencies: [mainnetCurrency] }),
             testnet: isTestnet,
           }),
         ],

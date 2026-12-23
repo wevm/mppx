@@ -498,19 +498,12 @@ export type BroadcastCredentialPayloadParameters = {
   onCharged?: ((channel: ChannelStore.State) => void) | undefined
 }
 
-/** @deprecated Use {@link BroadcastCredentialPayloadParameters}. */
-export type VerifyCredentialPayloadParameters = BroadcastCredentialPayloadParameters
-
 /** Narrows shared credential broadcast inputs to one payload action. */
 export type BroadcastCredentialActionParameters<action extends SessionCredentialPayload['action']> =
   Omit<BroadcastCredentialPayloadParameters, 'payload'> & {
     /** Credential payload for the selected action. */
     payload: Extract<SessionCredentialPayload, { action: action }>
   }
-
-/** @deprecated Use {@link BroadcastCredentialActionParameters}. */
-export type VerifyCredentialActionParameters<action extends SessionCredentialPayload['action']> =
-  BroadcastCredentialActionParameters<action>
 
 /** Inputs for broadcasting an open transaction credential and initial voucher. */
 export type OpenCredentialActionParameters = BroadcastCredentialActionParameters<'open'>
@@ -948,13 +941,6 @@ export async function broadcastCredentialPayload(
   if (refreshOnChainVerificationCache[context.payload.action])
     context.lastOnChainVerified.set(receipt.channelId, Date.now())
   return receipt
-}
-
-/** @deprecated Use {@link broadcastCredentialPayload}. */
-export async function verifyCredentialPayload(
-  context: VerifyCredentialPayloadParameters,
-): Promise<SessionReceipt> {
-  return broadcastCredentialPayload(context)
 }
 
 function broadcastCredentialAction(

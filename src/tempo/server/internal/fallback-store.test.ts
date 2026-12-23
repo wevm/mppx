@@ -50,7 +50,10 @@ const cases: readonly { name: string; method: string; create: Create }[] = [
   {
     name: 'tempo.subscription',
     method: 'tempo.subscription',
-    create: ({ tempo }, store) => tempo.subscription({ ...subscriptionParameters, store }),
+    create: ({ tempo }, store) => {
+      const { currency, ...parameters } = subscriptionParameters
+      return tempo.subscription({ ...parameters, currencies: [currency], store })
+    },
   },
   {
     name: 'subscription',

@@ -68,7 +68,7 @@ export function createHandler(parameters: {
 
   const decimals = parameters.config.server.getAssetDecimalsForRequirements(requirement)
   const method = Method.toServer(charge, {
-    async verify({ credential }) {
+    async broadcast({ credential }) {
       const reference = await settle({
         context: parameters.context,
         paymentRequired: parameters.paymentRequired,

@@ -18,7 +18,7 @@ const charge = Method.toServer(
     },
   }),
   {
-    verify: async () => ({
+    broadcast: async () => ({
       method: 'tempo',
       reference: '',
       status: 'success' as const,
@@ -40,7 +40,7 @@ const session = Method.toServer(
     },
   }),
   {
-    verify: async () => ({
+    broadcast: async () => ({
       method: 'tempo',
       reference: '',
       status: 'success' as const,
@@ -63,7 +63,7 @@ const subscribe = Method.toServer(
     },
   }),
   {
-    verify: async () => ({
+    broadcast: async () => ({
       method: 'tempo',
       reference: '',
       status: 'success' as const,
@@ -95,7 +95,7 @@ const transformedCharge = Method.toServer(
     },
   }),
   {
-    verify: async () => ({
+    broadcast: async () => ({
       method: 'transformed',
       reference: '',
       status: 'success' as const,

@@ -1,5 +1,6 @@
 import * as Currency from '../../Currency.js'
 import type { NoExtraKeys } from '../../internal/types.js'
+import * as Method from '../../Method.js'
 import * as Facilitator from '../../x402/server/Facilitator.js'
 import * as Assets from '../Assets.js'
 import * as Chains from '../Chains.js'
@@ -31,11 +32,7 @@ import { charge as charge_ } from './Charge.js'
 export function evm<const parameters extends evm.Parameters>(
   parameters: NoExtraKeys<parameters, evm.Parameters>,
 ) {
-  if (parameters.currency !== undefined) {
-    if (parameters.currencies !== undefined)
-      throw new Error('Specify either `currency` or `currencies`, not both.')
-    return [evm.charge(parameters)] as const
-  }
+  Method.assertNoRemovedOptions('evm', parameters, { currency: 'Use currencies: [currency].' })
   const { currencies, ...shared } = parameters
   const seen = new Set<string>()
   const methods: ReturnType<typeof charge_>[] = []
@@ -61,19 +58,10 @@ export namespace evm {
   /** An accepted EVM currency: an address, a `viem/tokens` token (chain-indexed or resolved), or a known asset. */
   export type Currency = Assets.Currency
   /** Shared EVM settlement parameters and ordered accepted currencies. */
-  export type Parameters = Omit<charge_.Parameters, 'currency'> &
-    (
-      | {
-          /** Ordered accepted currencies. A one-element list accepts a single asset. */
-          currencies: readonly Currency[]
-          currency?: undefined
-        }
-      | {
-          /** @deprecated Use `currencies: [currency]` instead. */
-          currency: Currency
-          currencies?: undefined
-        }
-    )
+  export type Parameters = Omit<charge_.Parameters, 'currency'> & {
+    /** Ordered accepted currencies. A one-element list accepts a single asset. */
+    currencies: readonly Currency[]
+  }
 
   /** Creates an EVM `charge` server method. */
   export const charge = charge_

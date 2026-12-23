@@ -27,7 +27,7 @@ function method<const name extends string>(name: name) {
       },
     }),
     {
-      verify: async () => ({
+      broadcast: async () => ({
         method: name,
         status: 'success' as const,
         reference: 'paid',
@@ -139,7 +139,7 @@ describe('requireHttps', () => {
           },
         }),
         {
-          verify: async () => ({
+          broadcast: async () => ({
             method: 'socket',
             status: 'success' as const,
             reference: 'paid',

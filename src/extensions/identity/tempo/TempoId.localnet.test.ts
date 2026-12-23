@@ -101,7 +101,7 @@ beforeAll(async () => {
     methods: [
       tempo_server.charge({
         chainId: client.chain.id,
-        currency: asset,
+        currencies: [asset],
         getClient: () => client,
         recipient,
       }),

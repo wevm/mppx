@@ -17,7 +17,7 @@ const dummyClientCharge = clientCharge_({
 async function createChallenge(request: { externalId?: string } = {}) {
   const server = Mppx_server.create({
     methods: [
-      stripe_server.charge({
+      stripe_server.spt({
         networkId: 'internal',
         paymentMethodTypes: ['card'],
         secretKey: 'sk_test',
@@ -290,7 +290,7 @@ describe('stripe.charge livemode', () => {
   test('server: puts livemode in the challenge', async () => {
     const server = Mppx_server.create({
       methods: [
-        stripe_server.charge({
+        stripe_server.spt({
           livemode: false,
           networkId: 'internal',
           paymentMethodTypes: ['card'],

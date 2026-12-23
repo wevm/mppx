@@ -26,8 +26,9 @@ function createChargeHarness(feePayer: boolean) {
   const mppx = Mppx.create({
     methods: [
       tempo_server({
+        chainId: client.chain.id,
         getClient: () => client,
-        currency: asset,
+        currencies: [asset],
         account: accounts[0],
         ...(feePayer ? { feePayer: true } : {}),
       }),
@@ -52,8 +53,9 @@ function createCoreChargeHarness(feePayer: boolean) {
   const mppx = Mppx_server.create({
     methods: [
       tempo_server({
+        chainId: client.chain.id,
         getClient: () => client,
-        currency: asset,
+        currencies: [asset],
         account: accounts[0],
         ...(feePayer ? { feePayer: true } : {}),
       }),
@@ -216,7 +218,7 @@ describe('session', () => {
           chainId: client.chain.id,
           getClient: () => client,
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           ...(feePayer ? { feePayer: accounts[1] } : {}),
         } as any),
       ],

@@ -139,7 +139,7 @@ describe('secret key rotation', () => {
       },
     }),
     {
-      async verify() {
+      async broadcast() {
         return {
           method: 'mock',
           reference: 'tx-mock',
@@ -176,12 +176,12 @@ describe('secret key rotation', () => {
     expect((await create(secretKey).charge(options)(request(challenge))).status).toBe(402)
   })
 
-  test('verifyCredential accepts challenges issued under a previous secret key', async () => {
+  test('broadcastCredential accepts challenges issued under a previous secret key', async () => {
     const challenge = await create(previousSecretKey).challenge.mock.charge(options)
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    expect((await create(rotatedSecretKeys).verifyCredential(credential)).status).toBe('success')
-    await expect(create(secretKey).verifyCredential(credential)).rejects.toThrow(
+    expect((await create(rotatedSecretKeys).broadcastCredential(credential)).status).toBe('success')
+    await expect(create(secretKey).broadcastCredential(credential)).rejects.toThrow(
       'challenge was not issued by this server',
     )
   })
@@ -196,7 +196,7 @@ describe('multi-method intent handler', () => {
 
     const method1 = Method.toServer(Method.from({ name: 'foo', intent: 'charge', schema }), {
       defaults: { currency: 'usd' },
-      verify: async () => ({
+      broadcast: async () => ({
         method: 'foo',
         status: 'success' as const,
         reference: '0x1',
@@ -205,7 +205,7 @@ describe('multi-method intent handler', () => {
     })
     const method2 = Method.toServer(Method.from({ name: 'bar', intent: 'charge', schema }), {
       defaults: { currency: 'eur' },
-      verify: async () => ({
+      broadcast: async () => ({
         method: 'bar',
         status: 'success' as const,
         reference: '0x2',
@@ -233,7 +233,7 @@ describe('multi-method intent handler', () => {
 
     const method1 = Method.toServer(Method.from({ name: 'foo', intent: 'charge', schema }), {
       defaults: { currency: 'usd' },
-      verify: async () => ({
+      broadcast: async () => ({
         method: 'foo',
         status: 'success' as const,
         reference: '0x1',
@@ -242,7 +242,7 @@ describe('multi-method intent handler', () => {
     })
     const method2 = Method.toServer(Method.from({ name: 'bar', intent: 'session', schema }), {
       defaults: { currency: 'usd' },
-      verify: async () => ({
+      broadcast: async () => ({
         method: 'bar',
         status: 'success' as const,
         reference: '0x2',
@@ -456,7 +456,7 @@ describe('request handler', () => {
         if (credential) requestCapturedRequest = capturedRequest
         return request
       },
-      async verify({ envelope, request }) {
+      async broadcast({ envelope, request }) {
         verifyEnvelope = envelope
         expect(envelope?.capturedRequest).toBe(requestCapturedRequest)
         expect(request.amount).toBe('1000')
@@ -579,7 +579,7 @@ describe('request handler', () => {
       },
     })
     const sessionServerMethod = Method.toServer(sessionMethod, {
-      async verify() {
+      async broadcast() {
         return {
           status: 'settled',
           method: 'mock',
@@ -651,7 +651,7 @@ describe('request handler', () => {
       },
     })
     const sessionServerMethod = Method.toServer(sessionMethod, {
-      async verify() {
+      async broadcast() {
         return {
           status: 'settled',
           method: 'mock',
@@ -951,7 +951,7 @@ describe('request handler', () => {
         },
       }),
       {
-        async verify() {
+        async broadcast() {
           throw new Error('request to https://mainnet.infura.io/v3/secret-key failed')
         },
       },
@@ -1110,7 +1110,7 @@ describe('receipt handling', () => {
     })
 
     const mockMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return {
           method: 'mock',
           reference: 'tx-success-456',
@@ -1195,7 +1195,7 @@ describe('server events', () => {
     const events: string[] = []
     const seen: Record<string, unknown> = {}
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -1204,7 +1204,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onChallengeCreated((context) => {
+    handler.on('challenge.created', (context) => {
       events.push(`challenge:${context.error?.name}`)
       seen.challengeMethod = context.method.name
       seen.challengeMethodKeys = Object.keys(context.method)
@@ -1212,7 +1212,7 @@ describe('server events', () => {
       seen.challengeAmount = context.request.amount
       seen.challengeCredential = context.credential
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       events.push(`payment:${context.receipt.reference}`)
       seen.paymentMethod = context.method.name
       seen.paymentChallenge = context.challenge.id
@@ -1220,7 +1220,7 @@ describe('server events', () => {
       seen.paymentToken = context.credential?.payload.token
       seen.paymentAmount = context.request.amount
     })
-    handler.onPaymentFailed(() => {
+    handler.on('payment.failed', () => {
       events.push('failed')
     })
     const handle = handler.charge(options())
@@ -1260,7 +1260,7 @@ describe('server events', () => {
   test('does not let server event errors alter payment control flow', async () => {
     const events: string[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt('tx-event-error')
       },
     })
@@ -1274,15 +1274,15 @@ describe('server events', () => {
       events.push('*')
       throw new Error('catchall event failed')
     })
-    handler.onChallengeCreated(() => {
+    handler.on('challenge.created', () => {
       events.push('challenge.created')
       throw new Error('challenge event failed')
     })
-    handler.onPaymentFailed(async () => {
+    handler.on('payment.failed', async () => {
       events.push('failed')
       throw new Error('failed event failed')
     })
-    handler.onPaymentSuccess(async () => {
+    handler.on('payment.success', async () => {
       events.push('success')
       throw new Error('success event failed')
     })
@@ -1348,7 +1348,7 @@ describe('server events', () => {
   test('continues dispatching later listeners after an earlier listener throws', async () => {
     const events: string[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt('tx-listener-isolation')
       },
     })
@@ -1357,11 +1357,11 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentSuccess(() => {
+    handler.on('payment.success', () => {
       events.push('first')
       throw new Error('listener failed')
     })
-    handler.onPaymentSuccess(() => {
+    handler.on('payment.success', () => {
       events.push('second')
     })
 
@@ -1390,7 +1390,7 @@ describe('server events', () => {
   test('supports canonical event names and generated registration methods', async () => {
     const events: string[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt('tx-registered-event')
       },
     })
@@ -1408,7 +1408,7 @@ describe('server events', () => {
     const offAll = handler.on('*', (event) => {
       events.push(`runtime:*:${event.name}`)
     })
-    const offSuccess = handler.onPaymentSuccess((context) => {
+    const offSuccess = handler.on('payment.success', (context) => {
       events.push(`success:${context.receipt.reference}`)
     })
     offFailed()
@@ -1467,7 +1467,7 @@ describe('server events', () => {
   test('emits payment failure before reissuing challenge for invalid credentials', async () => {
     const events: string[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -1476,13 +1476,13 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onChallengeCreated((context) => {
+    handler.on('challenge.created', (context) => {
       events.push(`challenge:${context.error?.name}`)
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       events.push(`payment:${context.receipt.reference}`)
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.error.name}:${context.credential?.challenge.id}`)
     })
 
@@ -1519,7 +1519,7 @@ describe('server events', () => {
   test('emits payment failure for malformed credentials with no parsed credential', async () => {
     const events: string[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -1528,10 +1528,10 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onChallengeCreated((context) => {
+    handler.on('challenge.created', (context) => {
       events.push(`challenge:${context.error?.name}:${context.credential}`)
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.error.name}:${context.credential}`)
     })
 
@@ -1551,7 +1551,7 @@ describe('server events', () => {
   test('emits payment failure when method verification rejects', async () => {
     const events: string[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         throw new Errors.VerificationFailedError({ reason: 'declined' })
       },
     })
@@ -1560,13 +1560,13 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onChallengeCreated((context) => {
+    handler.on('challenge.created', (context) => {
       events.push(`challenge:${context.error?.name}`)
     })
-    handler.onPaymentSuccess(() => {
+    handler.on('payment.success', () => {
       events.push('payment')
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.error.name}`)
     })
     const handle = handler.charge(options())
@@ -1599,7 +1599,7 @@ describe('server events', () => {
       async authorize() {
         return { receipt: receipt('tx-authorized') }
       },
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -1608,7 +1608,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       events.push(`success:${context.receipt.reference}:${context.credential}:${context.envelope}`)
     })
 
@@ -1624,7 +1624,7 @@ describe('server events', () => {
       async authorize() {
         throw new Errors.VerificationFailedError({ reason: 'not active' })
       },
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -1633,7 +1633,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.error.name}:${context.credential}`)
     })
 
@@ -1654,7 +1654,7 @@ describe('server events', () => {
             throw cause
           },
         }),
-        async verify() {
+        async broadcast() {
           throw cause
         },
       })
@@ -1670,7 +1670,7 @@ describe('server events', () => {
             })
           : http
       const handler = Mppx.create({ methods: [serverMethod], realm, secretKey, transport })
-      handler.onPaymentFailed((context) => {
+      handler.on('payment.failed', (context) => {
         failures.push(context.error)
       })
       const handle = handler.charge(options())
@@ -1714,12 +1714,12 @@ describe('server events', () => {
     const cause = new Error('rpc unavailable')
     const failures: Errors.PaymentError[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         throw cause
       },
     })
     const handler = Mppx.create({ methods: [serverMethod], realm, secretKey })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       failures.push(context.error)
     })
 
@@ -1730,13 +1730,15 @@ describe('server events', () => {
       payload: { token: 'valid' },
     })
 
-    await expect(handler.verifyCredential(credential, { request: options() })).rejects.toBe(cause)
+    await expect(handler.broadcastCredential(credential, { request: options() })).rejects.toBe(
+      cause,
+    )
     expect(failures).toHaveLength(1)
     expect(failures[0]).toBeInstanceOf(Errors.InternalPaymentError)
     expect(failures[0]!.cause).toBe(cause)
   })
 
-  test('emits events from standalone verifyCredential', async () => {
+  test('emits events from standalone broadcastCredential', async () => {
     const events: string[] = []
     const capturedRequest = {
       headers: new Headers({ 'x-route': 'standalone' }),
@@ -1745,7 +1747,7 @@ describe('server events', () => {
       url: new URL('https://example.com/standalone'),
     }
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt('tx-standalone')
       },
     })
@@ -1754,7 +1756,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       events.push(
         `success:${context.receipt.reference}:${context.input}:${context.capturedRequest?.url.pathname}:${context.requestInput?.amount}`,
       )
@@ -1764,7 +1766,7 @@ describe('server events', () => {
     expect(first.status).toBe(402)
     if (first.status !== 402) throw new Error()
 
-    const result = await handler.verifyCredential(
+    const result = await handler.broadcastCredential(
       Credential.from({
         challenge: Challenge.fromResponse(first.challenge),
         payload: { token: 'valid' },
@@ -1779,10 +1781,7 @@ describe('server events', () => {
   test('omits request input from standalone verification without route options', async () => {
     const successContexts: object[] = []
     const serverMethod = Method.toServer(eventCharge, {
-      onPaymentSuccess(context) {
-        successContexts.push(context)
-      },
-      async verify() {
+      async broadcast() {
         return receipt('tx-standalone')
       },
     })
@@ -1791,7 +1790,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       successContexts.push(context)
     })
 
@@ -1799,175 +1798,40 @@ describe('server events', () => {
     expect(first.status).toBe(402)
     if (first.status !== 402) throw new Error()
 
-    await handler.verifyCredential(
+    await handler.broadcastCredential(
       Credential.from({
         challenge: Challenge.fromResponse(first.challenge),
         payload: { token: 'valid' },
       }),
     )
 
-    expect(successContexts).toHaveLength(2)
+    expect(successContexts).toHaveLength(1)
     for (const context of successContexts) expect(context).not.toHaveProperty('requestInput')
-  })
-
-  test('per-method onPaymentSuccess hook fires on successful payment', async () => {
-    const calls: string[] = []
-    const serverMethod = Method.toServer(eventCharge, {
-      onPaymentSuccess: async ({ challenge, receipt }) => {
-        calls.push(`${receipt.reference}:${challenge?.id}`)
-      },
-      async verify() {
-        return receipt('tx-hook')
-      },
-    })
-    const handler = Mppx.create({ methods: [serverMethod], realm, secretKey })
-
-    const challenge = await handler.charge(options())(new Request('https://example.com/resource'))
-    if (challenge.status !== 402) throw new Error()
-    await handler.verifyCredential(
-      Credential.from({
-        challenge: Challenge.fromResponse(challenge.challenge),
-        payload: { token: 'valid' },
-      }),
-      { request: options() },
-    )
-
-    const parsedChallenge = Challenge.fromResponse(challenge.challenge)
-    expect(calls).toEqual([`tx-hook:${parsedChallenge.id}`])
-  })
-
-  test('onPaymentSuccess does not fire for a different method name', async () => {
-    const hookCalls: string[] = []
-
-    const methodWithHook = Method.toServer(eventCharge, {
-      onPaymentSuccess: async ({ receipt }) => {
-        hookCalls.push(receipt.reference)
-      },
-      async verify() {
-        return receipt('tx-a')
-      },
-    })
-    const otherName = Method.from({ name: 'other', intent: 'charge', schema: eventCharge.schema })
-    const methodWithoutHook = Method.toServer(otherName, {
-      async verify() {
-        return receipt('tx-b')
-      },
-    })
-
-    const handler = Mppx.create({ methods: [methodWithHook, methodWithoutHook], realm, secretKey })
-
-    // Pay the method WITHOUT the hook
-    const challenge = await handler.compose(['other/charge', options()])(
-      new Request('https://example.com'),
-    )
-    if (challenge.status !== 402) throw new Error()
-    await handler.verifyCredential(
-      Credential.from({
-        challenge: Challenge.fromResponse(challenge.challenge),
-        payload: { token: 'valid' },
-      }),
-      { request: options() },
-    )
-
-    expect(hookCalls).toEqual([])
-  })
-
-  test('onPaymentSuccess does not fire for a different intent', async () => {
-    const hookCalls: string[] = []
-
-    const chargeMethod = Method.toServer(eventCharge, {
-      onPaymentSuccess: async ({ receipt }) => {
-        hookCalls.push(receipt.reference)
-      },
-      async verify() {
-        return receipt('tx-charge')
-      },
-    })
-    const sessionSchema = Method.from({
-      name: 'mock',
-      intent: 'session',
-      schema: eventCharge.schema,
-    })
-    const sessionMethod = Method.toServer(sessionSchema, {
-      async verify() {
-        return receipt('tx-session')
-      },
-    })
-
-    const handler = Mppx.create({ methods: [chargeMethod, sessionMethod], realm, secretKey })
-
-    // Pay the session method - charge hook should NOT fire
-    const challenge = await handler.session(options())(new Request('https://example.com'))
-    if (challenge.status !== 402) throw new Error()
-    await handler.verifyCredential(
-      Credential.from({
-        challenge: Challenge.fromResponse(challenge.challenge),
-        payload: { token: 'valid' },
-      }),
-      { request: options() },
-    )
-
-    expect(hookCalls).toEqual([])
-  })
-
-  test('per-method onPaymentSuccess hook errors do not propagate', async () => {
-    const serverMethod = Method.toServer(eventCharge, {
-      onPaymentSuccess: async () => {
-        throw new Error('hook failure')
-      },
-      async verify() {
-        return receipt('tx-error')
-      },
-    })
-    const handler = Mppx.create({ methods: [serverMethod], realm, secretKey })
-
-    const first = await handler.charge(options())(new Request('https://example.com/resource'))
-    expect(first.status).toBe(402)
-    if (first.status !== 402) throw new Error()
-
-    const result = await handler.verifyCredential(
-      Credential.from({
-        challenge: Challenge.fromResponse(first.challenge),
-        payload: { token: 'valid' },
-      }),
-      { request: options() },
-    )
-
-    expect(result.reference).toBe('tx-error')
   })
 
   test.each([
     { name: 'validate reports a payer', payer: '0x00000000000000000000000000000000000000aa' },
     { name: 'validate omits a payer', payer: undefined },
-    { name: 'legacy verify', payer: undefined, legacy: true },
-  ])('payment success exposes the verified payer: $name', async ({ payer, legacy }) => {
+  ])('payment success exposes the verified payer: $name', async ({ payer }) => {
     const contexts: { payer?: string | undefined }[] = []
-    const serverMethod = legacy
-      ? Method.toServer(eventCharge, {
-          onPaymentSuccess: (context) => void contexts.push(context),
-          async verify() {
-            return receipt('tx-payer')
-          },
-        })
-      : Method.toServer(eventCharge, {
-          onPaymentSuccess: (context) => void contexts.push(context),
-          async validate({ credential, request }) {
-            return {
-              challenge: credential.challenge,
-              credential,
-              details: {},
-              intent: 'charge',
-              method: 'mock',
-              ...(payer !== undefined && { payer }),
-              request,
-            }
-          },
-          async broadcast() {
-            return receipt('tx-payer')
-          },
-        })
+    const serverMethod = Method.toServer(eventCharge, {
+      async validate({ credential, request }) {
+        return {
+          challenge: credential.challenge,
+          credential,
+          details: {},
+          intent: 'charge',
+          method: 'mock',
+          ...(payer !== undefined && { payer }),
+          request,
+        }
+      },
+      async broadcast() {
+        return receipt('tx-payer')
+      },
+    })
     const handler = Mppx.create({ methods: [serverMethod], realm, secretKey })
-    handler.onPaymentSuccess((context) => void contexts.push(context))
+    handler.on('payment.success', (context) => void contexts.push(context))
     const handle = handler.charge(options())
 
     const first = await handle(new Request('https://example.com/resource'))
@@ -1984,12 +1848,12 @@ describe('server events', () => {
     expect(paid.status).toBe(200)
     await handler.broadcastCredential(credential, { request: options() })
 
-    expect(contexts).toHaveLength(4)
-    expect(contexts.map((context) => context.payer)).toEqual(Array(4).fill(payer))
+    expect(contexts).toHaveLength(2)
+    expect(contexts.map((context) => context.payer)).toEqual(Array(2).fill(payer))
     expect(contexts.every((context) => 'payer' in context)).toBe(payer !== undefined)
   })
 
-  test('emits payment failure from standalone verifyCredential failures', async () => {
+  test('emits payment failure from standalone broadcastCredential failures', async () => {
     const events: string[] = []
     const capturedRequest = {
       headers: new Headers({ 'x-route': 'standalone' }),
@@ -1998,7 +1862,7 @@ describe('server events', () => {
       url: new URL('https://example.com/standalone-failure'),
     }
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         throw new Errors.VerificationFailedError({ reason: 'declined' })
       },
     })
@@ -2007,7 +1871,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(
         `failed:${context.error.name}:${context.submittedChallenge?.id}:${context.capturedRequest?.url.pathname}`,
       )
@@ -2019,7 +1883,7 @@ describe('server events', () => {
     const challenge = Challenge.fromResponse(first.challenge)
 
     await expect(
-      handler.verifyCredential(
+      handler.broadcastCredential(
         Credential.from({
           challenge,
           payload: { token: 'valid' },
@@ -2034,7 +1898,7 @@ describe('server events', () => {
     const events: string[] = []
     let failedRequestAmount: unknown
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -2043,13 +1907,13 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.challenge.id}`)
       failedRequestAmount = context.request.amount
     })
 
     await expect(
-      handler.verifyCredential(
+      handler.broadcastCredential(
         Credential.from({
           challenge: Challenge.from({
             id: 'forged-id',
@@ -2073,7 +1937,7 @@ describe('server events', () => {
         if (credential) throw new Errors.VerificationFailedError({ reason: 'request rejected' })
         return request
       },
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -2082,7 +1946,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentFailed((context) => {
+    handler.on('payment.failed', (context) => {
       events.push(`failed:${context.error.name}:${context.submittedChallenge?.id}`)
     })
 
@@ -2119,7 +1983,7 @@ describe('server events', () => {
         text: undefined,
         theme: undefined,
       },
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -2128,7 +1992,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onChallengeCreated(() => {
+    handler.on('challenge.created', () => {
       events.push('challenge')
     })
 
@@ -2146,14 +2010,14 @@ describe('server events', () => {
     const collidingMethod = Method.toServer(
       Method.from({
         name: 'mock',
-        intent: 'onPaymentSuccess',
+        intent: 'validateCredential',
         schema: {
           credential: { payload: z.object({ token: z.string() }) },
           request: z.object({ amount: z.string() }),
         },
       }),
       {
-        async verify() {
+        async broadcast() {
           return receipt()
         },
       },
@@ -2173,14 +2037,14 @@ describe('server events', () => {
       Method.toServer(
         Method.from({
           name,
-          intent: 'onPaymentSuccess',
+          intent: 'broadcastCredential',
           schema: {
             credential: { payload: z.object({ token: z.string() }) },
             request: z.object({ amount: z.string() }),
           },
         }),
         {
-          async verify() {
+          async broadcast() {
             return receipt()
           },
         },
@@ -2198,7 +2062,7 @@ describe('server events', () => {
   test('server event request inputs are bodyless snapshots', async () => {
     let eventInput: Request | undefined
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt()
       },
     })
@@ -2207,7 +2071,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onChallengeCreated((context) => {
+    handler.on('challenge.created', (context) => {
       eventInput = context.input
     })
 
@@ -2255,7 +2119,7 @@ describe('server events', () => {
     })
     const seen: Record<string, unknown> = {}
     const serverMethod = Method.toServer(transformed, {
-      async verify({ credential, envelope, request }) {
+      async broadcast({ credential, envelope, request }) {
         seen.verifyAdmin = credential.payload.admin
         seen.verifyEnvelopeAmount = envelope?.request.amount
         seen.verifyRequestAmount = request.amount
@@ -2267,7 +2131,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       seen.eventAdmin = context.credential?.payload.admin
       seen.eventEnvelopeAmount = context.envelope?.request.amount
       seen.eventRequestAmount = context.request.amount
@@ -2315,7 +2179,7 @@ describe('server events', () => {
     let mutationBlocked = false
     let requestInputMutationBlocked = false
     const serverMethod = Method.toServer(eventCharge, {
-      async verify() {
+      async broadcast() {
         return receipt('tx-original')
       },
     })
@@ -2324,7 +2188,7 @@ describe('server events', () => {
       realm,
       secretKey,
     })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       try {
         ;(context.receipt as { reference: string }).reference = 'tx-mutated'
       } catch {
@@ -2372,12 +2236,12 @@ describe('server events', () => {
       request() {
         return requestInput
       },
-      async verify() {
+      async broadcast() {
         return receipt('tx-non-cloneable')
       },
     })
     const handler = Mppx.create({ methods: [serverMethod], realm, secretKey })
-    handler.onPaymentSuccess((context) => {
+    handler.on('payment.success', (context) => {
       ;(context.requestInput as unknown as { signer: { address: string } }).signer.address =
         'mutated'
     })
@@ -2415,8 +2279,8 @@ describe('compose', () => {
       const currencies = [first, second]
       const mppx = Mppx.create({
         methods: [
-          tempo.charge({ currency: first, recipient: accounts[0].address, chainId: 42431 }),
-          tempo.charge({ currency: second, recipient: accounts[0].address, chainId: 42431 }),
+          tempo.charge({ currencies: [first], recipient: accounts[0].address, chainId: 42431 }),
+          tempo.charge({ currencies: [second], recipient: accounts[0].address, chainId: 42431 }),
         ],
         realm,
         secretKey,
@@ -2495,26 +2359,26 @@ describe('compose', () => {
   }
 
   const alphaMethod = Method.toServer(mockChargeA, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('alpha')
     },
   })
 
   const betaMethod = Method.toServer(mockChargeB, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('beta')
     },
   })
 
   const tip1034SessionMethod = Method.toServer(mockSession, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('v2')
     },
   })
 
   const alternateSessionMethod = Method.toServer(mockSession, {
     alias: 'alternateSession',
-    async verify() {
+    async broadcast() {
       return mockReceipt('alternate')
     },
   })
@@ -2623,7 +2487,7 @@ describe('compose', () => {
         return offers
       },
     })
-    mppx.onChallengeCreated(({ method }) => {
+    mppx.on('challenge.created', ({ method }) => {
       challenged.push(method.name)
     })
 
@@ -2649,7 +2513,7 @@ describe('compose', () => {
         expect(Reflect.set(request.methodDetails, 'sessionProtocol', 'changed')).toBe(false)
         return true
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('v2')
       },
     })
@@ -2692,7 +2556,7 @@ describe('compose', () => {
           expect(await input.text()).toBe('')
           return true
         },
-        async verify() {
+        async broadcast() {
           return mockReceipt('beta')
         },
       })
@@ -2746,7 +2610,7 @@ describe('compose', () => {
         })
         return BigInt(request.amount) >= 100n
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -2786,7 +2650,7 @@ describe('compose', () => {
         amounts.push(request.amount)
         return BigInt(request.amount) >= 100n
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -2811,7 +2675,7 @@ describe('compose', () => {
   test('static compose applies method canOffer', async () => {
     const guardedBeta = Method.toServer(mockChargeB, {
       canOffer: () => false,
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -2833,7 +2697,7 @@ describe('compose', () => {
     const canOffer = vi.fn(() => false)
     const guardedAlpha = Method.toServer(mockChargeA, {
       canOffer,
-      async verify() {
+      async broadcast() {
         return mockReceipt('alpha')
       },
     })
@@ -2860,7 +2724,7 @@ describe('compose', () => {
         preflight()
         return undefined
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -2890,7 +2754,7 @@ describe('compose', () => {
   ])('rejects invalid method offer availability: $name', async ({ canOffer, expected }) => {
     const guardedAlpha = Method.toServer(mockChargeA, {
       canOffer: canOffer as never,
-      async verify() {
+      async broadcast() {
         return mockReceipt('alpha')
       },
     })
@@ -2907,7 +2771,7 @@ describe('compose', () => {
       async canOffer() {
         throw error
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('alpha')
       },
     })
@@ -2922,7 +2786,7 @@ describe('compose', () => {
     const canOffer = vi.fn(() => false)
     const guardedBeta = Method.toServer(mockChargeB, {
       canOffer,
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -3109,7 +2973,7 @@ describe('compose', () => {
         preflight()
         return undefined
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -3183,7 +3047,7 @@ describe('compose', () => {
       },
     })
     const transformedMethod = Method.toServer(transformedCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt('transformed')
       },
     })
@@ -3568,7 +3432,7 @@ describe('compose', () => {
   test('composes different digest settings on a transport without x402', async () => {
     const method = Method.toServer(mockChargeA, {
       transport: { ...Transport.http(), matchCredential: async () => false },
-      async verify() {
+      async broadcast() {
         return mockReceipt('alpha')
       },
     })
@@ -3864,7 +3728,7 @@ describe('compose', () => {
   test('applies method canOffer before Accept-Payment negotiation', async () => {
     const guardedBeta = Method.toServer(mockChargeB, {
       canOffer: () => false,
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -4385,14 +4249,14 @@ describe('compose', () => {
 
     const alphaWithHtml = Method.toServer(mockChargeA, {
       html: htmlOptionsA,
-      async verify() {
+      async broadcast() {
         return mockReceipt('alpha')
       },
     })
 
     const betaWithHtml = Method.toServer(mockChargeB, {
       html: htmlOptionsB,
-      async verify() {
+      async broadcast() {
         return mockReceipt('beta')
       },
     })
@@ -4483,7 +4347,7 @@ describe('compose', () => {
       const guardedBeta = Method.toServer(mockChargeB, {
         canOffer: () => false,
         html: htmlOptionsB,
-        async verify() {
+        async broadcast() {
           return mockReceipt('beta')
         },
       })
@@ -4715,7 +4579,7 @@ describe('compose: pre-dispatch narrowing edge cases', () => {
   }
 
   const alphaMethod = Method.toServer(mockCharge, {
-    async verify() {
+    async broadcast() {
       return mockReceipt()
     },
   })
@@ -4837,7 +4701,7 @@ describe('compose: pre-dispatch narrowing edge cases', () => {
       stableBinding(request) {
         return { currency: request.currency.toLowerCase() }
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -4926,13 +4790,13 @@ describe('nested accessors', () => {
   }
 
   const alphaMethod = Method.toServer(mockChargeA, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('alpha')
     },
   })
 
   const betaMethod = Method.toServer(mockChargeB, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('beta')
     },
   })
@@ -5059,7 +4923,7 @@ describe('cross-route credential replay via scope binding flaw', () => {
   }
 
   const serverMethod = Method.toServer(transformingMethod, {
-    async verify() {
+    async broadcast() {
       return mockReceipt()
     },
   })
@@ -5258,7 +5122,7 @@ describe('cross-route credential replay via scope binding flaw', () => {
     })
 
     const sessionServerMethod = Method.toServer(sessionMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5314,7 +5178,7 @@ describe('cross-route credential replay via scope binding flaw', () => {
     })
 
     const otherServerMethod = Method.toServer(otherMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5373,7 +5237,7 @@ describe('cross-route credential replay via scope binding flaw', () => {
     })
 
     const sessionServerMethod = Method.toServer(sessionMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5490,7 +5354,7 @@ describe('cross-route credential replay via scope binding flaw', () => {
     })
 
     const splitsServerMethod = Method.toServer(splitsMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5560,7 +5424,7 @@ describe('cross-route credential replay via scope binding flaw', () => {
     })
 
     const splitsServerMethod = Method.toServer(splitsMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5633,7 +5497,7 @@ describe('withReceipt', () => {
 
   test('attaches Payment-Receipt header to response', async () => {
     const mockMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5670,7 +5534,7 @@ describe('withReceipt', () => {
 
   test('records streaming receipt capability independently of the transport name', async () => {
     const mockMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5706,7 +5570,7 @@ describe('withReceipt', () => {
 
   test('throws when called without response arg and no management response', async () => {
     const mockMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5747,7 +5611,7 @@ describe('withReceipt', () => {
 
   test('returns management response when respond hook returns Response', async () => {
     const mockMethodWithRespond = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
       respond() {
@@ -5785,7 +5649,7 @@ describe('withReceipt', () => {
 
   test('toNodeListener sets Payment-Receipt header on 200', async () => {
     const mockMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5823,7 +5687,7 @@ describe('withReceipt', () => {
 
   test('toNodeListener forwards the configured request body limit', async () => {
     const mockMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         return mockReceipt()
       },
     })
@@ -5948,7 +5812,7 @@ describe('realm auto-detection', () => {
       },
     }),
     {
-      async verify() {
+      async broadcast() {
         return {
           method: 'mock',
           reference: 'ref',
@@ -6336,19 +6200,19 @@ describe('challenge', () => {
   }
 
   const alphaChargeServer = Method.toServer(mockCharge, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('alpha')
     },
   })
 
   const alphaSessionServer = Method.toServer(mockSession, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('alpha-session')
     },
   })
 
   const betaChargeServer = Method.toServer(betaCharge, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('beta')
     },
   })
@@ -6363,7 +6227,7 @@ describe('challenge', () => {
 
   test('maps unexpected MCP verification failures to internal errors', async () => {
     const internalMethod = Method.toServer(mockCharge, {
-      async verify() {
+      async broadcast() {
         throw new Error('processor unavailable')
       },
     })
@@ -6547,7 +6411,7 @@ describe('challenge', () => {
     })
 
     const serverMethod = Method.toServer(transformMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt('transform')
       },
     })
@@ -6594,7 +6458,7 @@ describe('challenge', () => {
         await Promise.resolve()
         return { ...request, chainId: 42431 }
       },
-      async verify() {
+      async broadcast() {
         return mockReceipt('async')
       },
     })
@@ -6626,7 +6490,7 @@ describe('challenge', () => {
         request() {
           throw new Errors.VerificationFailedError({ reason: 'request rejected' })
         },
-        async verify() {
+        async broadcast() {
           return mockReceipt('error')
         },
       },
@@ -6667,9 +6531,9 @@ describe('challenge', () => {
   })
 })
 
-// ── mppx.verifyCredential ───────────────────────────────────────────────
+// ── mppx.broadcastCredential ───────────────────────────────────────────────
 
-describe('verifyCredential', () => {
+describe('broadcastCredential', () => {
   const mockCharge = Method.from({
     name: 'alpha',
     intent: 'charge',
@@ -6729,21 +6593,21 @@ describe('verifyCredential', () => {
   let verifyArgs: Record<string, unknown> | undefined
 
   const alphaChargeServer = Method.toServer(mockCharge, {
-    async verify({ credential, request }) {
+    async broadcast({ credential, request }) {
       verifyArgs = { credential, request }
       return mockReceipt('alpha')
     },
   })
 
   const alphaSessionServer = Method.toServer(mockSession, {
-    async verify({ credential, request }) {
+    async broadcast({ credential, request }) {
       verifyArgs = { credential, request }
       return mockReceipt('alpha-session')
     },
   })
 
   const betaChargeServer = Method.toServer(betaCharge, {
-    async verify() {
+    async broadcast() {
       return mockReceipt('beta')
     },
   })
@@ -6768,7 +6632,7 @@ describe('verifyCredential', () => {
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
     const serialized = Credential.serialize(credential)
 
-    const receipt = await mppx.verifyCredential(serialized)
+    const receipt = await mppx.broadcastCredential(serialized)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('alpha')
@@ -6835,40 +6699,10 @@ describe('verifyCredential', () => {
     expect(calls).toEqual(['validate', 'broadcast'])
   })
 
-  test('verifyCredential remains a legacy alias for broadcast', async () => {
-    const calls: string[] = []
-    const splitServer = Method.toServer(mockCharge, {
-      async validate({ credential, request }) {
-        calls.push('validate')
-        return {
-          challenge: credential.challenge,
-          credential,
-          details: {},
-          intent: 'charge',
-          method: 'alpha',
-          request,
-          source: credential.source,
-        }
-      },
-      async broadcast() {
-        calls.push('broadcast')
-        return mockReceipt('broadcast')
-      },
-    })
-    const mppx = Mppx.create({ methods: [splitServer], realm, secretKey })
-    const challenge = await mppx.challenge.alpha.charge(challengeOpts)
-    const credential = Credential.from({ challenge, payload: { token: 'valid' } })
-
-    const receipt = await mppx.verifyCredential(credential)
-
-    expect(receipt.method).toBe('broadcast')
-    expect(calls).toEqual(['validate', 'broadcast'])
-  })
-
-  test('validateCredential rejects legacy-only methods without emitting payment failure', async () => {
+  test('validateCredential rejects broadcast-only methods without emitting payment failure', async () => {
     const events: string[] = []
     const mppx = Mppx.create({ methods: [alphaChargeServer], realm, secretKey })
-    mppx.onPaymentFailed((context) => {
+    mppx.on('payment.failed', (context) => {
       events.push(context.error.name)
     })
     const challenge = await mppx.challenge.alpha.charge(challengeOpts)
@@ -6929,7 +6763,7 @@ describe('verifyCredential', () => {
       },
     })
     const mppx = Mppx.create({ methods: [splitServer], realm, secretKey })
-    mppx.onPaymentFailed((context) => {
+    mppx.on('payment.failed', (context) => {
       events.push(context.error.name)
     })
     const challenge = await mppx.challenge.alpha.charge(challengeOpts)
@@ -6991,7 +6825,7 @@ describe('verifyCredential', () => {
     const challenge = await mppx.challenge.alpha.charge(challengeOpts)
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    const receipt = await mppx.verifyCredential(credential)
+    const receipt = await mppx.broadcastCredential(credential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('alpha')
@@ -7010,7 +6844,7 @@ describe('verifyCredential', () => {
     })
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    const receipt = await mppx.verifyCredential(credential, { scope: 'GET /premium' })
+    const receipt = await mppx.broadcastCredential(credential, { scope: 'GET /premium' })
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('alpha')
@@ -7030,7 +6864,7 @@ describe('verifyCredential', () => {
     const rawChallenge = Challenge.deserialize(Challenge.serialize(challenge))
     const credential = Credential.from({ challenge: rawChallenge, payload: { token: 'valid' } })
 
-    const receipt = await mppx.verifyCredential(credential, { scope: 'GET /premium' })
+    const receipt = await mppx.broadcastCredential(credential, { scope: 'GET /premium' })
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('alpha')
@@ -7049,7 +6883,7 @@ describe('verifyCredential', () => {
     })
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    await expect(mppx.verifyCredential(credential, { scope: 'GET /other' })).rejects.toThrow(
+    await expect(mppx.broadcastCredential(credential, { scope: 'GET /other' })).rejects.toThrow(
       "credential scope does not match this route's requirements",
     )
   })
@@ -7073,7 +6907,7 @@ describe('verifyCredential', () => {
       payload: { token: 'valid' },
     })
 
-    await expect(mppx.verifyCredential(credential, { scope: 'GET /admin' })).rejects.toThrow(
+    await expect(mppx.broadcastCredential(credential, { scope: 'GET /admin' })).rejects.toThrow(
       "credential scope does not match this route's requirements",
     )
   })
@@ -7099,10 +6933,10 @@ describe('verifyCredential', () => {
 
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    await expect(mppx.verifyCredential(credential, { request })).rejects.toThrow(
+    await expect(mppx.broadcastCredential(credential, { request })).rejects.toThrow(
       'matching configured realm',
     )
-    const receipt = await mppx.verifyCredential(credential, {
+    const receipt = await mppx.broadcastCredential(credential, {
       request,
       capturedRequest: {
         url: new URL('https://api.example.com/premium'),
@@ -7134,7 +6968,7 @@ describe('verifyCredential', () => {
       payload: { action: 'open', token: 'valid' },
     })
 
-    const receipt = await mppx.verifyCredential(credential)
+    const receipt = await mppx.broadcastCredential(credential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('alpha-session')
@@ -7150,7 +6984,7 @@ describe('verifyCredential', () => {
     const challenge = await mppx.challenge.beta.charge(challengeOpts)
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    const receipt = await mppx.verifyCredential(credential)
+    const receipt = await mppx.broadcastCredential(credential)
 
     expect(receipt.method).toBe('beta')
   })
@@ -7166,7 +7000,7 @@ describe('verifyCredential', () => {
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
     await expect(
-      mppx.verifyCredential(credential, {
+      mppx.broadcastCredential(credential, {
         request: {
           amount: '100000',
           currency: '0x0000000000000000000000000000000000000001',
@@ -7201,7 +7035,7 @@ describe('verifyCredential', () => {
       payload: { token: 'valid' },
     })
 
-    await expect(mppx.verifyCredential(credential)).rejects.toThrow(
+    await expect(mppx.broadcastCredential(credential)).rejects.toThrow(
       'challenge was not issued by this server',
     )
   })
@@ -7219,7 +7053,7 @@ describe('verifyCredential', () => {
     })
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    await expect(mppx.verifyCredential(credential)).rejects.toThrow()
+    await expect(mppx.broadcastCredential(credential)).rejects.toThrow()
   })
 
   test('rejects credential with invalid payload schema', async () => {
@@ -7235,7 +7069,7 @@ describe('verifyCredential', () => {
       payload: { wrong_field: 123 }, // doesn't match z.object({ token: z.string() })
     })
 
-    await expect(mppx.verifyCredential(credential)).rejects.toThrow()
+    await expect(mppx.broadcastCredential(credential)).rejects.toThrow()
   })
 
   test('rejects credential for unregistered method/intent', async () => {
@@ -7245,7 +7079,7 @@ describe('verifyCredential', () => {
       realm,
       secretKey,
     })
-    mppx.onPaymentFailed((context) => {
+    mppx.on('payment.failed', (context) => {
       events.push(`${context.method.name}/${context.method.intent}:${context.error.name}`)
     })
 
@@ -7263,7 +7097,7 @@ describe('verifyCredential', () => {
     })
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
 
-    await expect(mppx.verifyCredential(credential)).rejects.toThrow(
+    await expect(mppx.broadcastCredential(credential)).rejects.toThrow(
       'no registered method for unknown/charge',
     )
     expect(events).toEqual(['unknown/charge:InvalidChallengeError'])
@@ -7276,10 +7110,10 @@ describe('verifyCredential', () => {
       secretKey,
     })
 
-    await expect(mppx.verifyCredential('not-valid-base64')).rejects.toThrow()
+    await expect(mppx.broadcastCredential('not-valid-base64')).rejects.toThrow()
   })
 
-  test('challenge + verifyCredential round-trip with schema transforms', async () => {
+  test('challenge + broadcastCredential round-trip with schema transforms', async () => {
     const transformMethod = Method.from({
       name: 'transform',
       intent: 'charge',
@@ -7302,7 +7136,7 @@ describe('verifyCredential', () => {
     })
 
     const serverMethod = Method.toServer(transformMethod, {
-      async verify() {
+      async broadcast() {
         return mockReceipt('transform')
       },
     })
@@ -7322,7 +7156,7 @@ describe('verifyCredential', () => {
 
     // Build credential and verify end-to-end
     const credential = Credential.from({ challenge, payload: { token: 'valid' } })
-    const receipt = await mppx.verifyCredential(credential)
+    const receipt = await mppx.broadcastCredential(credential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('transform')
@@ -7346,7 +7180,7 @@ describe('verifyCredential', () => {
 
     const mppx = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client: stripeClient as never,
           currency: 'usd',
           decimals: 2,
@@ -7366,7 +7200,7 @@ describe('verifyCredential', () => {
       payload: { spt: 'spt_test' },
     })
 
-    const receipt = await mppx.verifyCredential(credential)
+    const receipt = await mppx.broadcastCredential(credential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('stripe')
@@ -7390,7 +7224,7 @@ describe('verifyCredential', () => {
 
     const mppx = Mppx.create({
       methods: [
-        stripe.charge({
+        stripe.spt({
           client: stripeClient as never,
           currency: 'usd',
           decimals: 2,
@@ -7408,7 +7242,7 @@ describe('verifyCredential', () => {
       payload: { spt: 'spt_serialized' },
     })
 
-    const receipt = await mppx.verifyCredential(Credential.serialize(credential))
+    const receipt = await mppx.broadcastCredential(Credential.serialize(credential))
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('stripe')
@@ -7420,7 +7254,7 @@ describe('verifyCredential', () => {
         tempo.charge({
           account: accounts[0],
           chainId: client.chain.id,
-          currency: asset,
+          currencies: [asset],
           getClient: () => client,
         }),
       ],
@@ -7450,7 +7284,7 @@ describe('verifyCredential', () => {
     const proofCredential = Credential.deserialize(serializedCredential)
     expect(proofCredential.payload).toMatchObject({ type: 'proof' })
 
-    const receipt = await server.verifyCredential(serializedCredential)
+    const receipt = await server.broadcastCredential(serializedCredential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('tempo')
@@ -7464,7 +7298,7 @@ describe('verifyCredential', () => {
         tempo.charge({
           account: accounts[0],
           chainId: client.chain.id,
-          currency: asset,
+          currencies: [asset],
           feePayer: true,
           getClient: () => client,
         }),
@@ -7495,7 +7329,7 @@ describe('verifyCredential', () => {
     const transactionCredential = Credential.deserialize(serializedCredential)
     expect(transactionCredential.payload).toMatchObject({ type: 'transaction' })
 
-    const receipt = await server.verifyCredential(serializedCredential)
+    const receipt = await server.broadcastCredential(serializedCredential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('tempo')
@@ -7515,7 +7349,7 @@ describe('verifyCredential', () => {
           store: Store.memory(),
           getClient: () => client,
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           chainId: client.chain!.id,
         }),
       ],
@@ -7548,7 +7382,7 @@ describe('verifyCredential', () => {
     const openCredential = Credential.deserialize(serializedOpenCredential)
     expect(openCredential.payload).toMatchObject({ action: 'open' })
 
-    const openReceipt = await server.verifyCredential(serializedOpenCredential)
+    const openReceipt = await server.broadcastCredential(serializedOpenCredential)
 
     expect(openReceipt.status).toBe('success')
     expect(openReceipt.method).toBe('tempo')
@@ -7560,7 +7394,7 @@ describe('verifyCredential', () => {
     const voucherCredential = Credential.deserialize(serializedVoucherCredential)
     expect(voucherCredential.payload).toMatchObject({ action: 'voucher' })
 
-    const voucherReceipt = await server.verifyCredential(serializedVoucherCredential)
+    const voucherReceipt = await server.broadcastCredential(serializedVoucherCredential)
 
     expect(voucherReceipt.status).toBe('success')
     expect(voucherReceipt.method).toBe('tempo')
@@ -7569,14 +7403,14 @@ describe('verifyCredential', () => {
     httpServer.close()
   })
 
-  test('verifyCredential rejects repeated session voucher content requests when capturedRequest is provided', async () => {
+  test('broadcastCredential rejects repeated session voucher content requests when capturedRequest is provided', async () => {
     const server = Mppx.create({
       methods: [
         tempo.session({
           store: Store.memory(),
           getClient: () => client,
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           chainId: client.chain!.id,
         }),
       ],
@@ -7602,7 +7436,7 @@ describe('verifyCredential', () => {
     const serializedOpenCredential = await clientMppx.createCredential(
       openChallengeResponse.challenge,
     )
-    await server.verifyCredential(serializedOpenCredential)
+    await server.broadcastCredential(serializedOpenCredential)
 
     const voucherChallengeResponse = await route(new Request('https://example.com/session'))
     expect(voucherChallengeResponse.status).toBe(402)
@@ -7619,12 +7453,12 @@ describe('verifyCredential', () => {
     } as const
     const routeRequest = { amount: '1', unitType: 'request' } as const
 
-    const firstReceipt = (await server.verifyCredential(serializedVoucherCredential, {
+    const firstReceipt = (await server.broadcastCredential(serializedVoucherCredential, {
       capturedRequest: contentRequest,
       request: routeRequest,
     })) as SessionReceipt
     await expect(
-      server.verifyCredential(serializedVoucherCredential, {
+      server.broadcastCredential(serializedVoucherCredential, {
         capturedRequest: contentRequest,
         request: routeRequest,
       }),
@@ -7640,7 +7474,7 @@ describe('verifyCredential', () => {
         tempo.charge({
           account: accounts[0],
           chainId: client.chain.id,
-          currency: asset,
+          currencies: [asset],
           feePayer: true,
           getClient: () => client,
         }),
@@ -7659,7 +7493,7 @@ describe('verifyCredential', () => {
       context: { mode: 'pull' },
     })
 
-    const receipt = await server.verifyCredential(credential)
+    const receipt = await server.broadcastCredential(credential)
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('tempo')
@@ -7676,7 +7510,7 @@ describe('verifyCredential', () => {
         tempo.charge({
           account: accounts[0],
           chainId: client.chain.id,
-          currency: asset,
+          currencies: [asset],
           feePayer: true,
           getClient: () => client,
         }),
@@ -7695,7 +7529,7 @@ describe('verifyCredential', () => {
       context: { mode: 'pull' },
     })
 
-    const receipt = await server.verifyCredential(Credential.deserialize(serializedCredential))
+    const receipt = await server.broadcastCredential(Credential.deserialize(serializedCredential))
 
     expect(receipt.status).toBe('success')
     expect(receipt.method).toBe('tempo')
@@ -7706,7 +7540,7 @@ describe('verifyCredential', () => {
     expect((txReceipt as { feePayer?: string }).feePayer).toBe(accounts[0].address.toLowerCase())
   })
 
-  test('challenge + verifyCredential round-trip with serialized string', async () => {
+  test('challenge + broadcastCredential round-trip with serialized string', async () => {
     const mppx = Mppx.create({
       methods: [alphaChargeServer, alphaSessionServer],
       realm,
@@ -7719,7 +7553,7 @@ describe('verifyCredential', () => {
     const serialized = Credential.serialize(credential)
 
     // Simulate receiving the credential string from a UCP instrument
-    const receipt = await mppx.verifyCredential(serialized)
+    const receipt = await mppx.broadcastCredential(serialized)
 
     expect(receipt.status).toBe('success')
   })
@@ -7740,7 +7574,7 @@ describe('route option errors', () => {
         },
       }),
       {
-        verify: async () => ({
+        broadcast: async () => ({
           method: 'foo',
           status: 'success' as const,
           reference: '0x1',

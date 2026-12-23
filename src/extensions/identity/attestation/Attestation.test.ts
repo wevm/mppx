@@ -615,3 +615,14 @@ test('verify throws on a non-finite or negative time option', async () => {
   ])
     await expect(Attestation.verify(token, { ...options, ...extra })).rejects.toThrow(TypeError)
 })
+
+test('the server verifier rejects a non-string audience at setup', () => {
+  expect(() =>
+    Attestation.Server.verifier({
+      // @ts-expect-error The audience is the server's origin as a string.
+      audience: () => audience,
+      issuer,
+      type: 'email',
+    }),
+  ).toThrow(/audience must be a string/)
+})

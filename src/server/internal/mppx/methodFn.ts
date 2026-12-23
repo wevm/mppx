@@ -30,7 +30,6 @@ import {
   resolveRouteChallenge,
   routeRequest,
   withParsedCredentialPayload,
-  withRetryChallengeTimeout,
 } from './challenge.js'
 import {
   createChallengeContext,
@@ -185,7 +184,6 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
     method,
     preflight,
     realm,
-    rebuildChallengeOnFailure,
     requireHttps,
     respond,
     secretKey,
@@ -194,8 +192,10 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
     stableBinding,
     transport,
     validate,
-    verify,
   } = parameters
+  // Fail at setup, not after a client has signed a Credential.
+  if (typeof broadcast !== 'function')
+    throw new TypeError(Method.missingBroadcastMessage(method, method as object))
 
   // One implementation for both overloads: the `settle` option picks the response shape at runtime.
   return ((routeOptions: Parameters<createMethodFn.ReturnType>[0]) => {
@@ -255,7 +255,7 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         method.name !== 'evm' ||
         method.intent !== 'charge' ||
         !(method as { _verifiesBeforeSettle?: boolean })._verifiesBeforeSettle ||
-        !(broadcast && validate) ||
+        !validate ||
         respond
       )
         throw new TypeError(
@@ -949,45 +949,18 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
           console.error('mppx: internal verification error', e)
         const error =
           e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
-        // Verify can retire what the request hook offered (a single-use recipient, a quote), so a
-        // method that opts in rebuilds the retry Challenge without the Credential, as a fresh 402
-        // would. Others reuse the original: their hooks can have side effects (minting keys).
-        // A rebuild that fails or outlasts `retryChallengeTimeoutMs` falls back to the original.
-        const retry =
-          rebuildChallengeOnFailure && parameters.request
-            ? await withRetryChallengeTimeout(
-                resolveRouteChallenge({
-                  capturedRequest,
-                  challengeNonce,
-                  credential: null,
-                  defaults,
-                  description,
-                  digest: bodyDigest,
-                  expires,
-                  header: credentialHeader,
-                  meta: challengeMeta,
-                  method,
-                  realm,
-                  request: parameters.request,
-                  routeRequest: rest,
-                  secretKey,
-                }),
-              )
-            : undefined
-        const retryChallenge = retry?.challenge ?? challenge
-        const retryRequest = retry?.parsedRequest ?? parsedRequest
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge,
+          retryChallenge: challenge,
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge: retryChallenge,
+          challenge,
           credential: parsedCredential,
-          request: retryRequest,
+          request: parsedRequest,
           error,
         })
         return { challenge: response, status: 402 }
@@ -998,15 +971,14 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         let receiptData: Receipt.Receipt
         let validation: Method.Validation | undefined
         try {
-          if (broadcast && validate)
+          if (validate)
             validation = await validate({
               credential: parsedCredential,
               envelope,
               operation: 'broadcast',
               request,
             } as never)
-          const broadcastCredential = broadcast ?? verify
-          receiptData = await broadcastCredential({
+          receiptData = await broadcast({
             credential: parsedCredential,
             envelope,
             request,
@@ -1227,17 +1199,15 @@ export declare namespace createMethodFn {
     events: ServerEventDispatcher<readonly [method], transport>
     preflight?: Method.PreflightFn<method>
     realm: string | undefined
-    rebuildChallengeOnFailure?: boolean | undefined
     request?: Method.RequestFn<method>
     requireHttps?: boolean | undefined
     respond?: Method.RespondFn<method>
-    broadcast?: Method.BroadcastFn<method>
+    broadcast: Method.BroadcastFn<method>
     secretKey: string
     secretKeys: readonly string[]
     stableBinding?: Method.StableBindingFn<method>
     transport: transport
     validate?: Method.ValidateFn<method>
-    verify: Method.VerifyFn<method>
   }
 
   type ReturnType<

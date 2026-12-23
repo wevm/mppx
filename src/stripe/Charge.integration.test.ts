@@ -75,7 +75,7 @@ async function createTestSpt(parameters: {
 describe.skipIf(!stripeSecretKey)('stripe', () => {
   const server = Mppx_server.create({
     methods: [
-      stripe_server.charge({
+      stripe_server.spt({
         secretKey: stripeSecretKey!,
         networkId: 'internal',
         paymentMethodTypes: ['card'],

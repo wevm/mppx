@@ -76,20 +76,6 @@ test('the rejected outcome with the highest precedence decides status and reason
   ])
 })
 
-test('honors the deprecated code: 403 is forbidden, 503 unavailable, others sent as is', async () => {
-  const coded = (status: 'missing' | 'invalid', code: number): Identity.Verifier => ({
-    verify: () => ({ status, code, reason: 'coded' }),
-  })
-  expect(await verify([coded('invalid', 403)])).toMatchObject({ status: 'forbidden', code: 403 })
-  expect(await verify([coded('invalid', 503)])).toMatchObject({ status: 'unavailable', code: 503 })
-  expect(await verify([coded('missing', 403)])).toMatchObject({ status: 'forbidden', code: 403 })
-  expect(await verify([coded('invalid', 400)])).toMatchObject({ status: 'invalid', code: 400 })
-  // A forbidden outcome outranks an invalid one even when invalid comes first.
-  expect(await verify([coded('invalid', 401), coded('invalid', 403)])).toMatchObject({
-    status: 'forbidden',
-  })
-})
-
 test('anyOf accepts the first valid member and reports both values', async () => {
   const first = missing({ 'Accept-Signature': 'tap' })
   const second = valid('wba')
@@ -178,16 +164,6 @@ test('anyOf runs every member so each presented proof is consumed', async () => 
   if (outcome.status !== 'valid') throw new Error()
   expect(outcome.values.get(agent)).toEqual({ index: 0, value: 'a' })
   expect(second).toHaveBeenCalledTimes(1)
-})
-
-test('rejects payment-stage and unknown-stage verifiers instead of skipping them', () => {
-  const payment: Identity.Verifier = { stage: 'payment', verify: () => ({ status: 'missing' }) }
-  expect(() => Identity.Server.route([payment])).toThrow('identity: { payment }')
-  expect(() => Identity.anyOf(valid('a'), payment)).toThrow('identity: { payment }')
-  expect(() =>
-    Identity.Server.route([{ stage: 'Payment' as never, verify: () => ({ status: 'missing' }) }]),
-  ).toThrow('Unknown identity verifier stage "Payment".')
-  expect(Identity.Server.route([{ stage: 'request', ...valid('a') }]).request).toHaveLength(1)
 })
 
 test('parses both route identity shapes and validates payment requirements', () => {

@@ -63,7 +63,7 @@ async function createServer(env: Env) {
     methods: [
       tempo({
         chainId: Chain.testnet.id,
-        currency,
+        currencies: [currency],
         getClient: () => client,
         recipient: account.address,
         store,

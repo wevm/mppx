@@ -37,6 +37,41 @@ describe('MethodEvents', () => {
     expect(Object.isFrozen((received[0] as { context: object }).context)).toBe(true)
   })
 
+  test('includes the offer alias in the forwarded method', async () => {
+    const emitter = MethodEvents.create()
+    const received: unknown[] = []
+    emitter.subscribe(
+      {
+        async emit(_name, context) {
+          received.push(context)
+        },
+      },
+      { alias: 'pro', intent: 'session', name: 'tempo' },
+    )
+
+    await emitter.emit('settlement.success', { delta: 1n })
+
+    expect(received).toEqual([
+      { delta: 1n, method: { alias: 'pro', intent: 'session', name: 'tempo' } },
+    ])
+  })
+
+  test('leaves out an alias that differs between offers sharing the emitter', async () => {
+    const emitter = MethodEvents.create()
+    const received: unknown[] = []
+    const dispatcher: MethodEvents.Dispatcher = {
+      async emit(_name, context) {
+        received.push(context)
+      },
+    }
+    emitter.subscribe(dispatcher, { intent: 'session', name: 'tempo' })
+    emitter.subscribe(dispatcher, { alias: 'pro', intent: 'session', name: 'tempo' })
+
+    await emitter.emit('settlement.success', { delta: 1n })
+
+    expect(received).toEqual([{ delta: 1n, method: { intent: 'session', name: 'tempo' } }])
+  })
+
   test('attaches an emitter that survives a spread of the method', () => {
     const method = {}
     const emitter = MethodEvents.create()
@@ -70,7 +105,7 @@ describe('MethodEvents', () => {
     const method = { intent: 'session', name: 'tempo' }
     const received: unknown[] = []
     const on = (() => {
-      const handlerMethod = { ...method, schema: {} }
+      const handlerMethod = { ...method, broadcast: async () => ({}), schema: {} }
       MethodEvents.attach(handlerMethod, emitter)
       const mppx = Mppx.create({
         methods: [handlerMethod as never],

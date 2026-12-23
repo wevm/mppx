@@ -30,7 +30,7 @@ describe('authorize hook', () => {
         async authorize() {
           return { receipt: successReceipt() }
         },
-        async verify() {
+        async broadcast() {
           return successReceipt()
         },
       },
@@ -68,7 +68,7 @@ describe('authorize hook', () => {
             }),
           }
         },
-        async verify() {
+        async broadcast() {
           return successReceipt()
         },
       },
@@ -115,7 +115,7 @@ describe('authorize hook', () => {
             calls.push(`${name}:end`)
             return authorizeResult ? { receipt: authorizeResult } : undefined
           },
-          async verify() {
+          async broadcast() {
             return successReceipt(name)
           },
         },
@@ -164,7 +164,7 @@ describe('authorize hook', () => {
             subscriptionExpires: request.subscriptionExpires,
           }
         },
-        async verify() {
+        async broadcast() {
           return successReceipt()
         },
       },

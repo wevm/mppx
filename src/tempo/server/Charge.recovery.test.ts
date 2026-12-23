@@ -204,12 +204,11 @@ async function setup(parameters: {
       tempo.charge({
         account: recipient,
         confirmationTimeoutMs,
-        currency,
+        currencies: [currency],
         ...(sponsored
           ? { feePayer: sponsor, feeToken: currency, allowedFeeTokens: [currency] }
           : {}),
         getClient: () => client,
-        onPaymentSuccess,
         ...(sponsorBudgetStore ? { sponsorBudget: { store: sponsorBudgetStore } } : {}),
         store,
         testnet: true,
@@ -217,6 +216,7 @@ async function setup(parameters: {
       }),
     ],
   })
+  server.on('payment.success', onPaymentSuccess)
   const route = server.charge({
     amount: '1',
     decimals: 6,
@@ -1170,7 +1170,7 @@ describe('a credential sent again after its payment settled', () => {
       methods: [
         tempo.charge({
           account: merchant,
-          currency,
+          currencies: [currency],
           getClient: () => client,
           store: Store.memory(),
           testnet: true,
@@ -1239,7 +1239,7 @@ test('rejects unmigrated custom replay stores before configuring a payment metho
   expect(() =>
     tempo.charge({
       store,
-      currency: '0x20c0000000000000000000000000000000000000',
+      currencies: ['0x20c0000000000000000000000000000000000000'],
       recipient: '0x0000000000000000000000000000000000000001',
     }),
   ).toThrow('Migrate the store before use')

@@ -22,7 +22,7 @@ const clientMethod = Method.toClient(method, {
 })
 let settlements = 0
 const serverMethod = Method.toServer(method, {
-  async verify() {
+  async broadcast() {
     settlements++
     return Receipt.from({
       method: 'test',
@@ -47,7 +47,7 @@ const apiKey = Identity.from({
     const key = request.headers.get('X-Api-Key')
     if (!key) return undefined
     const row = customers.get(key)
-    if (!row) throw new Identity.Rejection('Unknown API key.', { code: 403 })
+    if (!row) throw new Identity.Rejection('Unknown API key.', { status: 'forbidden' })
     return row
   },
 })
@@ -133,7 +133,7 @@ test('treats a null lookup result as no identity', async () => {
   expect(result).toEqual({ status: 'missing', reason: 'Identity verification is required.' })
 })
 
-test('Rejection carries a fixed status; the deprecated code still maps to one', async () => {
+test('Rejection carries a fixed status', async () => {
   const reject = (options: ConstructorParameters<typeof Identity.Rejection>[1]) =>
     Identity.from({
       challenge: { 'WWW-Authenticate': 'ApiKey' },
@@ -149,15 +149,6 @@ test('Rejection carries a fixed status; the deprecated code still maps to one', 
     reason: 'no',
   })
   expect(await reject({ status: 'unavailable' })).toMatchObject({ status: 'unavailable' })
-  expect(await reject({ code: 403 })).toMatchObject({ status: 'forbidden' })
-  expect(await reject({ code: 503 })).toMatchObject({ status: 'unavailable' })
-  expect(await reject({ code: 400 })).toEqual({
-    status: 'invalid',
-    code: 400,
-    headers,
-    reason: 'no',
-  })
-  expect(new Identity.Rejection('no', { status: 'forbidden' }).code).toBe(403)
 })
 
 test('a Rejection never passes as valid, whatever status it carries at runtime', async () => {

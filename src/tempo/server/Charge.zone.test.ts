@@ -51,7 +51,7 @@ function setup(
     payoutTransfers?: boolean
     status?: 'success' | 'reverted'
     store?: Store.AtomicStore
-    zoneCredentialGraceMs?: number
+    credentialGraceMs?: number
     zones?: number[] | true
   } = {},
 ) {
@@ -165,11 +165,11 @@ function setup(
     methods: [
       tempo.charge({
         account: merchant,
-        currency: options.currency ?? currency,
+        currencies: [options.currency ?? currency],
         getClient: () => client,
         ...(options.store && { store: options.store as never }),
         testnet: true,
-        zoneCredentialGraceMs: options.zoneCredentialGraceMs,
+        credentialGraceMs: options.credentialGraceMs,
         zones: options.zones ?? [zoneId],
       }),
     ],
@@ -230,9 +230,9 @@ describe('tempo.charge zone credentials', () => {
       const { challenge: c, memo } = await challenge()
       fixture = [{ senderTag: tagA, memo }]
       await expect(
-        server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
+        server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
       ).resolves.toMatchObject({ reference: settlementHash, status: 'success' })
-      await expect(server.verifyCredential(hashCredential(c, portalSource))).rejects.toThrow(
+      await expect(server.broadcastCredential(hashCredential(c, portalSource))).rejects.toThrow(
         'no matching transfer found',
       )
     })
@@ -248,12 +248,12 @@ describe('tempo.charge zone credentials', () => {
       })
       const { challenge: c, memo } = await challenge()
       fixture = [{ senderTag: tagA, memo }]
-      await expect(server.verifyCredential(hashCredential(c, source))).rejects.toThrow(
+      await expect(server.broadcastCredential(hashCredential(c, source))).rejects.toThrow(
         'no matching transfer found',
       )
       // The settlement still pays once, through its zone credential.
       await expect(
-        server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
+        server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
       ).resolves.toMatchObject({ reference: settlementHash, status: 'success' })
     })
 
@@ -268,7 +268,7 @@ describe('tempo.charge zone credentials', () => {
         methods: [
           tempo.charge({
             account: merchant,
-            currency,
+            currencies: [currency],
             getClient: () => client.rpc,
             testnet: true,
             validateSender: () => true,
@@ -276,7 +276,7 @@ describe('tempo.charge zone credentials', () => {
           }),
         ],
       })
-      await expect(server.verifyCredential(hashCredential(c, portalSource))).rejects.toThrow(
+      await expect(server.broadcastCredential(hashCredential(c, portalSource))).rejects.toThrow(
         'no matching transfer found',
       )
     })
@@ -288,14 +288,14 @@ describe('tempo.charge zone credentials', () => {
     const { challenge, credential, server } = setup({
       settledAt: expiresAt - 30_000,
       withdrawals: () => fixture,
-      zoneCredentialGraceMs: 60_000,
+      credentialGraceMs: 60_000,
     })
     const { challenge: c, memo } = await challenge({ expires: new Date(expiresAt).toISOString() })
     fixture = [{ senderTag: tagA, memo }]
     const serialized = credential(c, { senderTag: tagA, hash: settlementHash })
-    const receipt = await server.verifyCredential(serialized)
+    const receipt = await server.broadcastCredential(serialized)
     expect(receipt).toMatchObject({ method: 'tempo', reference: settlementHash, status: 'success' })
-    await expect(server.verifyCredential(serialized)).rejects.toThrow(
+    await expect(server.broadcastCredential(serialized)).rejects.toThrow(
       'Zone withdrawal has already been used',
     )
   })
@@ -305,19 +305,19 @@ describe('tempo.charge zone credentials', () => {
     const store = Store.memory()
     const expiresAt = Date.now() + 60_000
     const options = { settledAt: Date.now(), store, withdrawals: () => fixture }
-    const strict = setup({ ...options, zoneCredentialGraceMs: 1_000 })
+    const strict = setup({ ...options, credentialGraceMs: 1_000 })
     const { challenge: c, memo } = await strict.challenge({
       expires: new Date(expiresAt).toISOString(),
     })
     fixture = [{ senderTag: tagA, memo }]
     const serialized = strict.credential(c, { senderTag: tagA, hash: settlementHash })
-    await expect(strict.server.verifyCredential(serialized)).resolves.toMatchObject({
+    await expect(strict.server.broadcastCredential(serialized)).resolves.toMatchObject({
       status: 'success',
     })
-    const lenient = setup({ ...options, zoneCredentialGraceMs: Zone.redemptionGraceMs })
+    const lenient = setup({ ...options, credentialGraceMs: Zone.redemptionGraceMs })
     vi.useFakeTimers({ now: expiresAt + Zone.redemptionGraceMs - 1_000, toFake: ['Date'] })
     try {
-      await expect(lenient.server.verifyCredential(serialized)).rejects.toThrow(
+      await expect(lenient.server.broadcastCredential(serialized)).rejects.toThrow(
         'Zone withdrawal has already been used',
       )
     } finally {
@@ -327,7 +327,7 @@ describe('tempo.charge zone credentials', () => {
 
   test('marks only challenges issued with the grace on', async () => {
     const { challenge: strict } = await setup().challenge()
-    const { challenge: lenient } = await setup({ zoneCredentialGraceMs: 60_000 }).challenge()
+    const { challenge: lenient } = await setup({ credentialGraceMs: 60_000 }).challenge()
     expect(ChallengeMeta.hasExpiryGrace(strict)).toBe(false)
     expect(ChallengeMeta.hasExpiryGrace(lenient)).toBe(true)
   })
@@ -342,11 +342,11 @@ describe('tempo.charge zone credentials', () => {
       expires: new Date(expiresAt).toISOString(),
     })
     fixture = [{ senderTag: tagA, memo }]
-    const lenient = setup({ ...options, zoneCredentialGraceMs: 60_000 })
+    const lenient = setup({ ...options, credentialGraceMs: 60_000 })
     vi.useFakeTimers({ now: expiresAt + 1_000, toFake: ['Date'] })
     try {
       const error = await lenient.server
-        .verifyCredential(lenient.credential(c, { senderTag: tagA, hash: settlementHash }))
+        .broadcastCredential(lenient.credential(c, { senderTag: tagA, hash: settlementHash }))
         .catch((e) => e)
       expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
     } finally {
@@ -359,7 +359,7 @@ describe('tempo.charge zone credentials', () => {
     const expiresAt = Date.now() - 1_000
     const { credential, rpcMethods, server } = setup({
       settledAt: expiresAt - 30_000,
-      zoneCredentialGraceMs: 60_000,
+      credentialGraceMs: 60_000,
     })
     const { challenge: c } = await setup().challenge({
       expires: new Date(expiresAt).toISOString(),
@@ -372,7 +372,7 @@ describe('tempo.charge zone credentials', () => {
     })
     expect(ChallengeMeta.hasExpiryGrace(forged)).toBe(true)
     await expect(
-      server.verifyCredential(credential(forged, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(credential(forged, { senderTag: tagA, hash: settlementHash })),
     ).rejects.toThrow()
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
@@ -384,7 +384,7 @@ describe('tempo.charge zone credentials', () => {
       currency: otherCurrency,
       settledAt: expiresAt - 30_000,
       withdrawals: () => fixture,
-      zoneCredentialGraceMs: 60_000,
+      credentialGraceMs: 60_000,
     })
     const { challenge: c, memo } = await lenient.challenge({
       expires: new Date(expiresAt).toISOString(),
@@ -400,12 +400,12 @@ describe('tempo.charge zone credentials', () => {
       realm,
       secretKey: 'test-secret-key-test-secret-key-32',
       methods: [
-        tempo.charge({ ...shared, currency }),
-        tempo.charge({ ...shared, currency: otherCurrency, zoneCredentialGraceMs: 60_000 }),
+        tempo.charge({ ...shared, currencies: [currency] }),
+        tempo.charge({ ...shared, currencies: [otherCurrency], credentialGraceMs: 60_000 }),
       ],
     })
     await expect(
-      server.verifyCredential(lenient.credential(c, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(lenient.credential(c, { senderTag: tagA, hash: settlementHash })),
     ).resolves.toMatchObject({ reference: settlementHash, status: 'success' })
   })
 
@@ -415,12 +415,12 @@ describe('tempo.charge zone credentials', () => {
     const { challenge, credential, server } = setup({
       settledAt: expiresAt + 5_000,
       withdrawals: () => fixture,
-      zoneCredentialGraceMs: 60_000,
+      credentialGraceMs: 60_000,
     })
     const { challenge: c, memo } = await challenge({ expires: new Date(expiresAt).toISOString() })
     fixture = [{ senderTag: tagA, memo }]
     const error = await server
-      .verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
+      .broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
       .catch((e) => e)
     expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
   })
@@ -431,39 +431,39 @@ describe('tempo.charge zone credentials', () => {
       expires: new Date(Date.now() - 1_000).toISOString(),
     })
     const error = await server
-      .verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
+      .broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
       .catch((e) => e)
     expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
 
   test.each([-1, Number.NaN, Zone.redemptionGraceMs + 1])(
-    'rejects zoneCredentialGraceMs %s',
-    (zoneCredentialGraceMs) => {
-      expect(() => setup({ zoneCredentialGraceMs })).toThrow('`credentialGraceMs` must be')
+    'rejects credentialGraceMs %s',
+    (credentialGraceMs) => {
+      expect(() => setup({ credentialGraceMs })).toThrow('`credentialGraceMs` must be')
     },
   )
 
   test('rejects a zone credential presented after the redemption grace period', async () => {
-    const { challenge, credential, rpcMethods, server } = setup({ zoneCredentialGraceMs: 60_000 })
+    const { challenge, credential, rpcMethods, server } = setup({ credentialGraceMs: 60_000 })
     const expires = new Date(Date.now() - 61_000).toISOString()
     const { challenge: c } = await challenge({ expires })
     const error = await server
-      .verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
+      .broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
       .catch((e) => e)
     expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
 
   test('gives no grace to other credentials of an expired challenge', async () => {
-    const { challenge, rpcMethods, server } = setup({ zoneCredentialGraceMs: 60_000 })
+    const { challenge, rpcMethods, server } = setup({ credentialGraceMs: 60_000 })
     const { challenge: c } = await challenge({
       expires: new Date(Date.now() - 1_000).toISOString(),
     })
     const transaction = Credential.serialize(
       Credential.from({ challenge: c, payload: { signature: '0x76', type: 'transaction' } }),
     )
-    const error = await server.verifyCredential(transaction).catch((e) => e)
+    const error = await server.broadcastCredential(transaction).catch((e) => e)
     expect(error).toBeInstanceOf(Errors.PaymentExpiredError)
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
@@ -479,7 +479,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge, credential, server } = setup({ withdrawals: () => fixture })
     const { challenge: c, memo } = await challenge()
     fixture = [{ senderTag: tagA, memo }]
-    const receipt = await server.verifyCredential(
+    const receipt = await server.broadcastCredential(
       credential(c, { senderTag: tagA, hash: settlementHash }),
     )
     expect(receipt).toMatchObject({ method: 'tempo', reference: settlementHash, status: 'success' })
@@ -494,7 +494,7 @@ describe('tempo.charge zone credentials', () => {
         payload: { senderTag: tagA, type: 'zone', zoneId } as never,
       }),
     )
-    await expect(server.verifyCredential(hashless)).rejects.toThrow()
+    await expect(server.broadcastCredential(hashless)).rejects.toThrow()
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
 
@@ -504,8 +504,8 @@ describe('tempo.charge zone credentials', () => {
     const { challenge: c, memo } = await challenge()
     fixture = [{ senderTag: tagA, memo }]
     const serialized = credential(c, { senderTag: tagA, hash: settlementHash })
-    await server.verifyCredential(serialized)
-    await expect(server.verifyCredential(serialized)).rejects.toThrow(
+    await server.broadcastCredential(serialized)
+    await expect(server.broadcastCredential(serialized)).rejects.toThrow(
       'Zone withdrawal has already been used',
     )
   })
@@ -519,10 +519,10 @@ describe('tempo.charge zone credentials', () => {
       { senderTag: tagA, memo: a.memo },
       { senderTag: tagB, memo: b.memo },
     ]
-    await server.verifyCredential(
+    await server.broadcastCredential(
       credential(a.challenge, { senderTag: tagA, hash: settlementHash }),
     )
-    await server.verifyCredential(
+    await server.broadcastCredential(
       credential(b.challenge, { senderTag: tagB, hash: settlementHash }),
     )
   })
@@ -534,7 +534,9 @@ describe('tempo.charge zone credentials', () => {
     const b = await challenge()
     fixture = [{ senderTag: tagA, memo: a.memo }]
     await expect(
-      server.verifyCredential(credential(b.challenge, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(
+        credential(b.challenge, { senderTag: tagA, hash: settlementHash }),
+      ),
     ).rejects.toThrow('memo is not bound to this challenge')
   })
 
@@ -547,7 +549,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge: c } = await challenge()
     fixture = [{ senderTag: tagA, memo }]
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
     ).rejects.toThrow('memo is not bound to this challenge')
   })
 
@@ -565,7 +567,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge: c, memo } = await challenge()
     fixture = [{ senderTag: tagA, memo, ...overrides }]
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
     ).rejects.toThrow(error)
   })
 
@@ -578,7 +580,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge: c, memo } = await challenge()
     fixture = [{ senderTag: tagA, memo }]
     const error = await server
-      .verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
+      .broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash }))
       .catch((e) => e)
     expect(error).toBeInstanceOf(Errors.PaymentError)
     expect(String(error)).toContain('settlement transaction reverted')
@@ -588,7 +590,9 @@ describe('tempo.charge zone credentials', () => {
     const { challenge, credential, rpcMethods, server } = setup()
     const { challenge: c } = await challenge()
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash, zoneId: 4 })),
+      server.broadcastCredential(
+        credential(c, { senderTag: tagA, hash: settlementHash, zoneId: 4 }),
+      ),
     ).rejects.toThrow('Zone is not accepted for this challenge')
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
@@ -599,7 +603,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge: c, memo } = await challenge()
     fixture = [{ senderTag: tagA, memo }]
     expect(c.request.methodDetails).toMatchObject({ zones: true })
-    const receipt = await server.verifyCredential(
+    const receipt = await server.broadcastCredential(
       credential(c, { senderTag: tagA, hash: settlementHash }),
     )
     expect(receipt).toMatchObject({ method: 'tempo', status: 'success' })
@@ -612,7 +616,9 @@ describe('tempo.charge zone credentials', () => {
     fixture = [{ senderTag: tagA, memo }]
     // The settlement came from Zone 3's portal, not Zone 4's.
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash, zoneId: 4 })),
+      server.broadcastCredential(
+        credential(c, { senderTag: tagA, hash: settlementHash, zoneId: 4 }),
+      ),
     ).rejects.toThrow('Zone withdrawal not settled')
   })
 
@@ -620,7 +626,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge, credential, rpcMethods, server } = setup({ zones: true })
     const { challenge: c } = await challenge()
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash, zoneId })),
+      server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash, zoneId })),
     ).rejects.toThrow()
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
@@ -629,7 +635,7 @@ describe('tempo.charge zone credentials', () => {
     const { challenge, credential, rpcMethods, server } = setup()
     const { challenge: c } = await challenge({ supportedModes: ['pull'] })
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
     ).rejects.toThrow('Zone credentials are not supported for this challenge')
     expect(rpcMethods).not.toContain('eth_getTransactionReceipt')
   })
@@ -640,7 +646,7 @@ describe('tempo.charge zone credentials', () => {
       splits: [{ amount: '0.1', recipient: other }],
     })
     await expect(
-      server.verifyCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
+      server.broadcastCredential(credential(c, { senderTag: tagA, hash: settlementHash })),
     ).rejects.toThrow('Zone credentials do not support split payments')
   })
 })

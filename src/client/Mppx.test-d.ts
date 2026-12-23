@@ -212,24 +212,23 @@ describe('create.Config', () => {
       if (event.name === 'payment.response')
         expectTypeOf(event.payload.response).toEqualTypeOf<Response>()
     })
-    mppx.onChallengeReceived((payload) => {
+    mppx.on('challenge.received', (payload) => {
       expectTypeOf(payload.challenge.id).toEqualTypeOf<string>()
       expectTypeOf(payload.challenges).toEqualTypeOf<readonly Challenge.Challenge[]>()
       expectTypeOf(payload.method.intent).toEqualTypeOf<'charge'>()
       expectTypeOf(payload.createCredential({ account: {} as Account })).toEqualTypeOf<
         Promise<string>
       >()
-      return payload.createCredential({ account: {} as Account })
     })
-    mppx.onCredentialCreated((payload) => {
+    mppx.on('credential.created', (payload) => {
       expectTypeOf(payload.credential).toEqualTypeOf<string>()
       expectTypeOf(payload.method.intent).toEqualTypeOf<'charge'>()
     })
-    mppx.onPaymentFailed((payload) => {
+    mppx.on('payment.failed', (payload) => {
       expectTypeOf(payload.error).toEqualTypeOf<unknown>()
       expectTypeOf(payload.challenge).toEqualTypeOf<Challenge.Challenge | undefined>()
     })
-    mppx.onPaymentResponse((payload) => {
+    mppx.on('payment.response', (payload) => {
       expectTypeOf(payload.response).toEqualTypeOf<Response>()
       expectTypeOf(payload.credential).toEqualTypeOf<string>()
     })
@@ -241,7 +240,7 @@ describe('create.Config', () => {
       transport: Transport.mcp(),
     })
 
-    mppx.onChallengeReceived((payload) => {
+    mppx.on('challenge.received', (payload) => {
       expectTypeOf(payload.response).toMatchTypeOf<Response | Mcp.Response>()
     })
   })

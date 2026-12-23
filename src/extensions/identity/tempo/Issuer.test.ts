@@ -28,7 +28,7 @@ const clientMethod = Method.toClient(method, {
   },
 })
 const serverMethod = Method.toServer(method, {
-  async verify() {
+  async broadcast() {
     return Receipt.from({
       method: 'test',
       reference: 'ref',

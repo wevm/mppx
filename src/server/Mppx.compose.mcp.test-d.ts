@@ -5,7 +5,7 @@ import { expectTypeOf, test } from 'vp/test'
 
 test('MCP composition preserves input, challenge, and receipt types', async () => {
   const methods = [
-    tempo.charge({ currency: '0x0000000000000000000000000000000000000001', decimals: 6 }),
+    tempo.charge({ currencies: ['0x0000000000000000000000000000000000000001'], decimals: 6 }),
   ] as const
   const config = { methods, realm: 'example.test', secretKey: 'test-secret-key-test-secret-key-32' }
   const sdk = Mppx.create({ ...config, transport: Transport.mcpSdk() })
