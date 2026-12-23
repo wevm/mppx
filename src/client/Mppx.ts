@@ -13,9 +13,9 @@ import type * as z from '../zod.js'
 import * as Fetch from './internal/Fetch.js'
 import * as MethodChallenge from './internal/MethodChallenge.js'
 import * as MethodResponse from './internal/MethodResponse.js'
+import * as PaymentLifecycle from './internal/PaymentLifecycle.js'
 import * as ProofRealm from './internal/ProofRealm.js'
 import * as SpendGate from './internal/SpendGate.js'
-import * as SpendHooks from './internal/SpendHooks.js'
 import * as Transport from './Transport.js'
 
 export type Methods = readonly (Method.AnyClient | readonly Method.AnyClient[])[]
@@ -306,7 +306,15 @@ export function create<
       const transportChallenge = selected.challenge
       challenge = challengeSnapshots[selected.index]!
       mi = selected.method as FlattenMethods<methods>[number]
-      if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
+      // One round: the caller sends the Credential itself.
+      const lifecycle = PaymentLifecycle.create({ maxRounds: 1 })
+      lifecycle.dispatch({ type: 'challenge' })
+      const selection = lifecycle.dispatch({
+        type: 'select',
+        expires: challenge.expires,
+        id: challenge.id,
+        now: Date.now(),
+      })
       const responseUrl = resolveResponseUrl(response)
       if (responseUrl) ProofRealm.assert(challenge, responseUrl, trustedTempoProofRealms)
       // The MCP transport has no origin that could own the realm. Custom transports, such as the
@@ -336,18 +344,19 @@ export function create<
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
               (overrideContext) => {
                 const credentialContext = overrideContext ?? context
-                // Spending limits, authorization and funding run before signing.
-                return spend.track(
-                  (constraints) =>
-                    createCredentialForMethod(
-                      selectedChallenge,
-                      selectedMethod,
-                      credentialContext,
-                      responseUrl?.origin,
-                      constraints,
-                      responseUrl && MethodResponse.resourceOf(responseUrl),
-                    ),
-                  credentialContext,
+                return PaymentLifecycle.createCredential(lifecycle, selection, (create) =>
+                  // Spending limits, authorization and funding run before signing.
+                  spend.track(
+                    (constraints) =>
+                      create(selectedMethod, {
+                        challenge: selectedChallenge,
+                        constraints,
+                        context: credentialContext,
+                        origin: responseUrl?.origin,
+                        resource: responseUrl && MethodResponse.resourceOf(responseUrl),
+                      }),
+                    credentialContext,
+                  ),
                 )
               },
             )
@@ -1023,23 +1032,6 @@ async function resolveChallengeOrder<methods extends readonly Method.AnyClient[]
   orderChallenges: AcceptPayment.OrderChallenges<methods> | undefined,
 ): Promise<readonly AcceptPayment.ChallengeCandidate<methods[number]>[]> {
   return orderChallenges ? orderChallenges(candidates) : candidates
-}
-
-async function createCredentialForMethod(
-  challenge: Challenge.Challenge,
-  mi: Method.AnyClient,
-  context: unknown,
-  origin?: string,
-  constraints?: SpendHooks.Constraints | undefined,
-  resource?: string | undefined,
-): Promise<string> {
-  const parsedContext = mi.context && context !== undefined ? mi.context.parse(context) : undefined
-  const parameters =
-    parsedContext !== undefined ? { challenge, context: parsedContext } : { challenge }
-  if (constraints) SpendHooks.constrain(parameters, constraints)
-  if (origin) MethodResponse.attachOrigin(parameters, origin)
-  if (resource) MethodResponse.attachResource(parameters, resource)
-  return mi.createCredential(parameters as never)
 }
 
 /** Returns the abort signal of an HTTP request init, when it has one. */
