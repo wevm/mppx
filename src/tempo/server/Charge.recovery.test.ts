@@ -137,7 +137,7 @@ async function setup(parameters: {
           if (method === 'eth_sendRawTransaction') {
             finalHash = keccak256(params[0])
             await state.gate
-            if (outcome !== 'normal') throw error
+            if (outcome !== 'normal') throw state.error ?? error
             return finalHash
           }
           if (method === 'eth_sendRawTransactionSync') {
@@ -839,7 +839,11 @@ test('a client does not pay again after an unknown outcome answers a credential 
   )
   const attached = await createCredential()
   createCredential.mockClear()
+  const eventDispatcher = Fetch.createEventDispatcher()
+  const failed = vi.fn()
+  eventDispatcher.on('payment.failed', failed)
   const fetch = Fetch.from({
+    eventDispatcher,
     methods: [{ name: 'tempo', intent: 'charge', createCredential }],
     async fetch(_input, init) {
       const authorization = new Headers(init?.headers).get('Authorization')
@@ -850,6 +854,64 @@ test('a client does not pay again after an unknown outcome answers a credential 
   const response = await fetch('https://example.com', { headers: { Authorization: attached } })
   expect(response.status).toBe(402)
   expect(createCredential).not.toHaveBeenCalled()
+  // The caller gets the credential back to reconcile.
+  expect(failed).toHaveBeenCalledOnce()
+  expect(failed.mock.calls[0]![0].error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(failed.mock.calls[0]![0].error).toMatchObject({ credential: attached })
+})
+
+test('a client reports its credential when resends after an unknown outcome run out', async () => {
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const createCredential = vi.fn(async () =>
+    Credential.serialize(
+      Credential.from({ challenge, payload: { signature: await sign(), type: 'transaction' } }),
+    ),
+  )
+  const eventDispatcher = Fetch.createEventDispatcher()
+  const failed = vi.fn()
+  eventDispatcher.on('payment.failed', failed)
+  const authorizations: string[] = []
+  const fetch = Fetch.from({
+    eventDispatcher,
+    methods: [{ name: 'tempo', intent: 'charge', createCredential }],
+    async fetch(_input, init) {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      if (!authorization)
+        return new Response(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        })
+      authorizations.push(authorization)
+      return pay(undefined, undefined, authorization)
+    },
+  })
+
+  expect((await fetch('https://example.com')).status).toBe(402)
+  expect(createCredential).toHaveBeenCalledOnce()
+  expect(new Set(authorizations).size).toBe(1)
+  expect(failed).toHaveBeenCalledOnce()
+  expect(failed.mock.calls[0]![0].error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(failed.mock.calls[0]![0].error).toMatchObject({ credential: authorizations[0] })
+})
+
+test('an optimistic charge sent again after an unknown outcome settles on its own broadcast', async () => {
+  const { broadcast, finalHash, sends, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+    waitForConfirmation: false,
+  })
+  state.outcome = 'missing'
+  expect(await broadcast().catch((e: unknown) => e)).toBeInstanceOf(
+    Errors.BroadcastOutcomeUnknownError,
+  )
+  // The node now holds the first broadcast.
+  state.error = alreadyKnown
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+  expect(sends()).toBe(2)
 })
 
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {

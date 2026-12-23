@@ -601,6 +601,18 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       return response
     }
 
+    /**
+     * payment-outcome-unknown answering the Credential this client sent, which it won't send
+     * again: report that Credential for reconciliation, as an unknown outcome answered with a
+     * server error is.
+     */
+    function finishSent() {
+      const charge = sentCredential && MethodResponse.attachedCharge(sentCredential.credential)
+      return charge
+        ? finishCharge(charge.challenge, charge.credential, sentCredential!.method)
+        : response
+    }
+
     if (initialCredentialSent && !pushedPayment && receiptOn402(response)) {
       const charge = initialCharge(initialHeaders, initialBody)
       if (charge) return finishCharge(charge.challenge, charge.credential)
@@ -626,7 +638,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             (problemType === paymentOutcomeUnknownType && sentCredential === undefined))
         ) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
+          if (problemType !== paymentOutcomeUnknownType) return response
+          const charge = initialCharge(initialHeaders, initialBody)
+          return charge ? finishCharge(charge.challenge, charge.credential) : response
         }
         // payment-expired or payment-outcome-unknown answering a Credential this client sent
         // doesn't say whether it settled: a paid request sent again after its Challenge expired
@@ -727,6 +741,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             : undefined
         if (expired && resend === undefined) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          if (problemType === paymentOutcomeUnknownType) return finishSent()
           return response
         }
         // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
@@ -1137,6 +1152,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         response,
         status: 'rejected',
       })
+      if (
+        sentCredential &&
+        (await responseProblemType(response, transportRequest as RequestInit | undefined)) ===
+          paymentOutcomeUnknownType
+      )
+        return finishSent()
       return response
     } catch (error) {
       await settleAttempt(preparedCredential, {
@@ -2164,7 +2185,7 @@ const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge
 export const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
 
 /** Problem type of a Credential whose payment the server could not confirm. */
-const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
+export const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
 
 /**
  * The problem type a payment-required response carries, as an HTTP problem document or in an MCP
