@@ -289,28 +289,45 @@ export function composeHandlers(
       }
       if (matched) transportMatches.push({ handler, checked })
     }
+    // An offer that can't be made for this request (OfferUnavailableError) can't take its
+    // Credential either: a matching offer after it, or the 402 below, answers instead.
+    const unavailableHandlers = new Set<(typeof handlers)[number]>()
     for (const { handler } of [
       ...transportMatches.filter(({ checked }) => checked),
       ...transportMatches.filter(({ checked }) => !checked),
     ]) {
-      const result = await call(handler)
+      let result: MethodFn.Response<Transport.Http>
+      try {
+        result = await call(handler)
+      } catch (error) {
+        if (!(error instanceof Errors.OfferUnavailableError)) throw error
+        unavailableHandlers.add(handler)
+        continue
+      }
       transportResults.set(handler, result)
       if (result.status === 200 || result.rejection) return result
     }
 
-    const transportCredentialHandler = selectedHandlers.find((handler) =>
-      getConfiguredOffers(handler).some((internal) =>
-        internal.credentialHeaders?.some((header) => {
-          const value = input.headers.get(header)
-          return (
-            header.toLowerCase() !== Constants.Headers.authorization.toLowerCase() &&
-            value !== null &&
-            Credential.extractPaymentScheme(value) === null
-          )
-        }),
-      ),
+    const transportCredentialHandler = selectedHandlers.find(
+      (handler) =>
+        !unavailableHandlers.has(handler) &&
+        getConfiguredOffers(handler).some((internal) =>
+          internal.credentialHeaders?.some((header) => {
+            const value = input.headers.get(header)
+            return (
+              header.toLowerCase() !== Constants.Headers.authorization.toLowerCase() &&
+              value !== null &&
+              Credential.extractPaymentScheme(value) === null
+            )
+          }),
+        ),
     )
-    if (transportCredentialHandler) return call(transportCredentialHandler)
+    if (transportCredentialHandler)
+      try {
+        return await call(transportCredentialHandler)
+      } catch (error) {
+        if (!(error instanceof Errors.OfferUnavailableError)) throw error
+      }
 
     // No credential — evaluate handlers sequentially so authorize()/renewal hooks
     // can safely claim the request without racing each other.

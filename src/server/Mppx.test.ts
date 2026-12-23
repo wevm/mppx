@@ -22,6 +22,7 @@ import { accounts, asset, client } from '~test/tempo/viem.js'
 
 import type { SessionReceipt } from '../tempo/session/precompile/Protocol.js'
 import * as x402_RouteBinding from '../x402/internal/RouteBinding.js'
+import * as RequestBody from './internal/requestBody.js'
 
 const realm = 'api.example.com'
 const secretKey = 'test-secret-key-test-secret-key-32'
@@ -3492,6 +3493,56 @@ describe('compose', () => {
     )
     expect(paymentRequired.accepts.map((accepted) => accepted.amount)).toEqual(['10000'])
     expect(paymentRequired.error).not.toContain('Cannot merge')
+  })
+
+  test('settles an x402 sibling of a digest offer the request body cannot bind', async () => {
+    const settle = vi.fn(async (payload: PaymentPayload) => ({
+      network: payload.accepted.network,
+      payer: payerOf(payload),
+      success: true,
+      transaction: `0x${'3'.repeat(64)}`,
+    }))
+    const method = evm.charge({
+      currency: evm.assets.baseSepolia.USDC,
+      recipient: accounts[0].address,
+      x402: {
+        facilitator: {
+          async verify(payload: PaymentPayload) {
+            return { isValid: true, payer: payerOf(payload) }
+          },
+          settle,
+        },
+      },
+    })
+    const mppx = Mppx.create({ methods: [method], realm, secretKey })
+    const handle = mppx.compose(
+      ['evm/charge', { amount: '0.01', digest: true }],
+      ['evm/charge', { amount: '0.01' }],
+    )
+    // A request whose adapter could not keep the body as sent, as mppx/express marks a parsed one.
+    const request = (headers: Record<string, string> = {}) =>
+      RequestBody.markUnavailable(
+        new Request('https://example.com/resource', { body: '{"a":1}', headers, method: 'POST' }),
+        'The request body reached mppx only as a parsed value.',
+      )
+
+    const first = await handle(request())
+    if (first.status !== 402) throw new Error('expected challenge')
+    const challenges = Challenge.fromResponseList(first.challenge)
+    expect(challenges).toHaveLength(1)
+    expect(challenges[0]!.digest).toBeUndefined()
+    const required = x402_Header.decodePaymentRequired(
+      first.challenge.headers.get(x402_Types.paymentRequiredHeader)!,
+    )
+    const signature = await x402PaymentSignature(
+      required.accepts[0]!,
+      required.resource,
+      required.extensions,
+    )
+
+    const paid = await handle(request({ [x402_Types.paymentSignatureHeader]: signature }))
+    expect(paid.status).toBe(200)
+    expect(settle).toHaveBeenCalledOnce()
   })
 
   test('serves different digest settings when one offer is selected', async () => {

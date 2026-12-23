@@ -211,6 +211,24 @@ test.each([
   },
 )
 
+test('express: a digest route binds no digest to an empty body a parser replaced with {}', async () => {
+  const { method } = methods()
+  const mppx = Mppx_express.create({ methods: [method], realm, secretKey })
+  const app = express()
+  app.use(express.json())
+  app.post('/paid', mppx.charge(routeOptions), (req, res) => {
+    res.json(req.body)
+  })
+  const server = await listen(app)
+  const issued = await fetch(`${server.url}${path}`, {
+    body: '',
+    headers: { 'content-type': 'application/json' },
+    method: 'POST',
+  })
+  expect(issued.status).toBe(402)
+  expect(Challenge.fromResponse(issued).digest).toBeUndefined()
+})
+
 test('express: a composed route drops only a digest offer whose body reached mppx parsed', async () => {
   const { method } = methods()
   const other = Method.toServer(

@@ -50,7 +50,14 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
     throw new InvalidRequestTargetError('Unsupported request target protocol')
   url.pathname = target.pathname
   url.search = target.search
-  const body = rawBody(request) ?? request.body
+  const parsed = rawBody(request) ?? request.body
+  // A body parser can leave a placeholder (such as `{}`) on a request that declared an empty body.
+  const body =
+    request.get('content-length') === '0' &&
+    request.get('transfer-encoding') === undefined &&
+    !NodeRequest.isBodyInit(parsed)
+      ? undefined
+      : parsed
   const converted = NodeRequest.toRequest({
     body,
     headers: request.headers,
