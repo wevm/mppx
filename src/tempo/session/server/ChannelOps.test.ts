@@ -26,6 +26,22 @@ const descriptor = {
 } satisfies Channel.ChannelDescriptor
 
 describe('ChannelOps', () => {
+  test('invalid session calls return a verification problem', () => {
+    const open = encodeFunctionData({
+      abi: escrowAbi,
+      functionName: 'open',
+      args: [payee, operator, token, 500n, salt, authorizedSigner],
+    })
+    const problem = expect.objectContaining({
+      status: 402,
+      type: 'https://paymentauth.org/problems/verification-failed',
+    })
+    expect(() => parseOpenCall({ data: open, expected: { payee: payer } })).toThrow(problem)
+    expect(() => parseTopUpCall({ data: open })).toThrow(problem)
+    expect(() => parseOpenCall({ data: '0x' })).toThrow(problem)
+    expect(() => parseTopUpCall({ data: '0x' })).toThrow(problem)
+  })
+
   test('parseOpenCall decodes and validates TIP-1034 open calldata', () => {
     const data = encodeFunctionData({
       abi: escrowAbi,
