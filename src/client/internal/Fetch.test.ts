@@ -4214,6 +4214,26 @@ describe('Fetch.from: input passthrough', () => {
     expect(settlements).toEqual(['accepted'])
   })
 
+  test('a createCredential helper kept by an onChallenge that throws creates nothing', async () => {
+    const settlements: MethodResponse.AttemptOutcome['status'][] = []
+    let kept: (() => Promise<string>) | undefined
+    const method = trackedMethod(settlements)
+    const create = vi.spyOn(method, 'createCredential')
+    const fetch = Fetch.from({
+      fetch: async () => make402(),
+      methods: [method],
+      onChallenge: async (_challenge, { createCredential }) => {
+        kept = createCredential
+        throw new Error('approval timed out')
+      },
+    })
+
+    await expect(fetch('https://example.com/resource')).rejects.toThrow('approval timed out')
+    await expect(kept!()).rejects.toBeInstanceOf(PaymentLifecycle.TransitionError)
+    expect(create).not.toHaveBeenCalled()
+    expect(settlements).toEqual([])
+  })
+
   test('binds the Credential and the paid retry to the URL read before paying', async () => {
     let callCount = 0
     const receivedUrls: string[] = []

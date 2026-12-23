@@ -69,7 +69,10 @@ export type Event =
   | { type: 'challenge'; problem?: string | undefined; broadcast?: boolean | undefined }
   /** The server answered without a 402, or with one carrying a `receipt` for a charge. */
   | { type: 'answer'; receipt?: boolean | undefined }
-  /** The request carrying a Credential failed without a response. */
+  /**
+   * The request carrying a Credential failed without a response, or the round failed before
+   * sending one, so a helper kept from it creates nothing.
+   */
   | { type: 'failed' }
   /** The flow selected a Challenge, by `key`; its `expires` is checked at `now` (epoch ms). */
   | ({ type: 'select'; key?: string | undefined; now: number } & Partial<
@@ -115,7 +118,9 @@ export function transition(state: State, event: Event): State {
       if (status !== 'waiting') return fail()
       return to('done', { reason: event.receipt ? 'receipt' : 'answered' })
     case 'failed':
-      return status === 'waiting' ? to('done', { reason: 'failed' }) : fail()
+      return status === 'waiting' || status === 'selected' || status === 'paying'
+        ? to('done', { reason: 'failed' })
+        : fail()
     case 'select': {
       if (status !== 'challenged') return fail()
       const { expires, id, key, now } = event

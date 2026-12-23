@@ -99,6 +99,18 @@ const rules: { name: string; from: State; event: Event; to: Partial<State> }[] =
     to: { reason: 'failed', status: 'done' },
   },
   {
+    name: 'a round that fails before sending ends the request',
+    from: states.selected,
+    event: events.failed,
+    to: { reason: 'failed', status: 'done' },
+  },
+  {
+    name: 'a round that fails while creating its Credential ends the request',
+    from: states.paying,
+    event: events.failed,
+    to: { reason: 'failed', status: 'done' },
+  },
+  {
     name: 'after payment-expired, another Challenge ends the request',
     from: states.challengedResendOnly,
     event: { type: 'select', key: 'b', now },
@@ -182,8 +194,8 @@ const guarded: { name: string; from: State; event: Event }[] = [
 const allows: Record<State['status'], readonly Event['type'][]> = {
   waiting: ['challenge', 'answer', 'failed'],
   challenged: ['select'],
-  selected: ['create', 'send', 'decline'],
-  paying: ['send', 'decline'],
+  selected: ['create', 'send', 'decline', 'failed'],
+  paying: ['send', 'decline', 'failed'],
   done: [],
 }
 

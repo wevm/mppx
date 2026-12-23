@@ -989,6 +989,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             (await checkedCredential.catch(() => undefined)) === credential
           if (!ownCredential) paidOffer = await spend.commitReplacement(credential, challenges)
         } catch (error) {
+          // The round ends here, so a helper `onChallenge` kept from it creates nothing later.
+          const { status } = lifecycle.state
+          if (status === 'selected' || status === 'paying') lifecycle.dispatch({ type: 'failed' })
           // A no-op once a credential committed it.
           await spend.release()
           throw error
