@@ -842,7 +842,7 @@ const cli = Cli.create('mppx', {
       // only that credential may be sent again, for its challenge, since the answer doesn't say
       // whether it settled.
       const lifecycle = PaymentLifecycle.create({ maxRounds: maxPaymentRounds })
-      lifecycle.dispatch({ type: 'payment-required' })
+      lifecycle.dispatch({ type: 'challenge' })
       // The credential last sent.
       let lastSent: string | undefined
       for (let round = 0; ; round++) {
@@ -922,11 +922,11 @@ const cli = Cli.create('mppx', {
         const { challenge, plugin, method: configMethod } = selected
         const selection = lifecycle.dispatch({
           type: 'select',
-          challenge: { id: challenge.id, key: answeredChallengeKey(challenge) },
-        }).state
+          key: answeredChallengeKey(challenge),
+          now: Date.now(),
+        })
         // Whether the challenge is the one the last credential answered: it gets that credential again.
-        const resend = selection.status === 'selected' && selection.matchesSent
-        const selectedRound = lifecycle.state.rounds
+        const resend = selection.status === 'selected' && selection.key === answeredKey
         // A paid HEAD has no problem body to distinguish a replay rejection
         // from a new offer. Only resend an existing credential, never sign again.
         if (
@@ -944,7 +944,7 @@ const cli = Cli.create('mppx', {
         const resending = lifecycle.state.resendOnly
         if (
           resending &&
-          (selection.status === 'refused' || (configMethod && isTempoSessionChallenge(challenge)))
+          (selection.status === 'done' || (configMethod && isTempoSessionChallenge(challenge)))
         ) {
           if (c.options.fail)
             return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
@@ -1174,9 +1174,10 @@ const cli = Cli.create('mppx', {
           })
         } else {
           // Create credential, or resend the one already sent for this challenge
-          if (resend && lastSent !== undefined) credential = lastSent
+          const resent = resend ? lastSent : undefined
+          if (resent !== undefined) credential = resent
           else
-            credential = await PaymentLifecycle.createCredential(lifecycle, selectedRound, () => {
+            credential = await PaymentLifecycle.createCredential(lifecycle, selection, () => {
               if (pluginResult?.createCredential)
                 return pluginResult.createCredential(selectedChallengeResponse, credentialContext)
               if (pluginResult) {
@@ -1219,11 +1220,11 @@ const cli = Cli.create('mppx', {
           }
           if (c.options.verbose >= 2)
             printRequestHeaders(credentialTarget.url, credentialFetchInit, info)
-          lifecycle.dispatch({
-            type: 'send',
-            source: resend ? 'resent' : 'own',
-            key: answeredChallengeKey(challenge),
-          })
+          lifecycle.dispatch(
+            resent !== undefined
+              ? { type: 'send', resent: true }
+              : { type: 'send', key: answeredChallengeKey(challenge) },
+          )
           credentialResponse = await targetFetch(credentialTarget.url, credentialFetchInit)
         }
 
@@ -1239,18 +1240,11 @@ const cli = Cli.create('mppx', {
                 credential,
               )
             : undefined
-        // The lifecycle reads the server's answer to a credential the CLI sent itself. A credential
-        // for a payment already broadcast leaves its outcome unknown when a 402 answers it.
-        if (credential !== undefined)
-          lifecycle.dispatch(
-            credentialResponse.status === 402 ? { type: 'payment-required' } : { type: 'response' },
-          )
-        if (broadcast && lifecycle.state.status === 'challenged')
-          lifecycle.dispatch({ type: 'broadcast' })
         // An invalid Challenge can mean a previously settled credential was replayed. An expired one
         // doesn't say whether the credential settled, so only the same credential may be sent again,
         // when the server offers its challenge again; paying another could pay twice.
         let rejected = false
+        let problemType: string | undefined
         if (
           credentialResponse.status === 402 &&
           !broadcast &&
@@ -1262,11 +1256,9 @@ const cli = Cli.create('mppx', {
         ) {
           credentialResponse = await bufferErrorBody(credentialResponse)
           const truncated = credentialResponse.headers.has('Mppx-Body-Truncated')
-          const problemType = truncated
+          problemType = truncated
             ? undefined
             : await responseProblemType(credentialResponse, undefined)
-          if (lifecycle.state.status === 'challenged')
-            lifecycle.dispatch({ type: 'problem', problem: problemType })
           rejected =
             truncated ||
             (problemType === paymentExpiredType &&
@@ -1277,6 +1269,14 @@ const cli = Cli.create('mppx', {
                 { ignoreX402ResponseUrl },
               )))
         }
+        // The lifecycle reads the server's answer to a credential the CLI sent itself. A credential
+        // for a payment already broadcast leaves its outcome unknown when a 402 answers it.
+        if (credential !== undefined)
+          lifecycle.dispatch(
+            credentialResponse.status === 402
+              ? { type: 'challenge', broadcast: broadcast !== undefined, problem: problemType }
+              : { type: 'answer' },
+          )
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered
         // gets the same credential again. For example, a zero-amount proof for a wallet without credit

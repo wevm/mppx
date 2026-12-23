@@ -11,6 +11,7 @@ import * as SpendGate from '../../client/internal/SpendGate.js'
 import type * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Credential from '../../Credential.js'
 import { PaymentOutcomeUnknownError } from '../../Errors.js'
+import * as Expires from '../../Expires.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as Https from '../../internal/https.js'
 import * as core_Mcp from '../../Mcp.js'
@@ -232,7 +233,6 @@ export function isPaymentRequiredError(
 /** @internal */
 async function createCredential(
   create: PaymentLifecycle.Create,
-  lifecycle: PaymentLifecycle.Lifecycle,
   challenge: Challenge.Challenge,
   config: {
     /** What the client's spending options let the method do, when they checked this payment. */
@@ -247,8 +247,7 @@ async function createCredential(
 ): Promise<string> {
   const { constraints, context, method, onPending, signal } = config
 
-  // The Challenge may have expired while spending checks or `onChallenge` ran.
-  PaymentLifecycle.validate(lifecycle)
+  if (challenge.expires) Expires.assert(challenge.expires, challenge.id)
 
   // A context the method rejects fails before any pending Zone settlement is resumed.
   if (method.context && context !== undefined) method.context.parse(context)
@@ -339,23 +338,16 @@ function createPaymentAwareCallTool<methods extends Methods>(
         { cause },
       )
     }
-    if (
-      lifecycle.dispatch({
-        type: 'select',
-        challenge: {
-          expires: selected.challenge.expires,
-          id: selected.challenge.id,
-          key: selected.challenge.id,
-        },
-      }).state.status === 'refused'
-    )
-      return round.final()
-    // A `createCredential` helper called after this round ended creates nothing.
-    const selectedRound = lifecycle.state.rounds
-
-    // A Credential sent again goes as it is: whether its Challenge has since expired is the
-    // server's to answer, since it may already have settled. The lifecycle skips the check then.
-    PaymentLifecycle.validate(lifecycle)
+    // After payment-expired, only the Challenge the sent Credential pays may be selected, and its
+    // Credential goes again as it is. Otherwise an expired Challenge is not paid.
+    const selection = lifecycle.dispatch({
+      type: 'select',
+      expires: selected.challenge.expires,
+      id: selected.challenge.id,
+      key: selected.challenge.id,
+      now: Date.now(),
+    })
+    if (selection.status === 'done') return round.final()
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 
     const signal = call.requestOptions?.signal
@@ -365,10 +357,10 @@ function createPaymentAwareCallTool<methods extends Methods>(
     // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
     let own: Promise<string> | undefined
     const createOwn = (context: unknown = call.context) => {
-      own ??= PaymentLifecycle.createCredential(lifecycle, selectedRound, (create) =>
+      own ??= PaymentLifecycle.createCredential(lifecycle, selection, (create) =>
         spend.track(
           (constraints, markFundsMoved) =>
-            createCredential(create, lifecycle, selected.challenge, {
+            createCredential(create, selected.challenge, {
               constraints,
               context,
               method: selected.method,
@@ -432,33 +424,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
         transactionHash: broadcastHash,
       })
 
-    // Handles a payment-required answer to the Credential just sent.
-    const answer = (
-      next: Round,
-      pushedCause: unknown,
-    ): Promise<CallToolResult> | CallToolResult => {
-      // A payment-required answer after the last attempt is final. invalid-challenge answering the
-      // credential just sent can mean it was already settled (a replay): paying the fresh
-      // Challenge would pay twice, so the answer is final. Once payment-expired answers it, only
-      // this Credential may go again for the rest of the call.
-      if (
-        lifecycle.dispatch({ type: 'payment-required' }).state.status === 'refused' ||
-        lifecycle.dispatch({ type: 'problem', problem: problemType(next.paymentRequired) }).state
-          .status === 'refused'
-      )
-        return next.final()
-      if (broadcastHash) {
-        lifecycle.dispatch({ type: 'broadcast' })
-        throw pushedPayment(pushedCause)
-      }
-      return retryWithPayment(params, call, payment, next)
-    }
-
-    lifecycle.dispatch({
-      type: 'send',
-      source: resend !== undefined ? 'resent' : isOwn ? 'own' : 'supplied',
-      key: parsed.challenge.id,
-    })
+    lifecycle.dispatch(
+      resend !== undefined
+        ? { type: 'send', resent: true }
+        : { type: 'send', key: parsed.challenge.id },
+    )
     payment.credential = credential
     let retryResult: Awaited<ReturnType<Client['callTool']>>
     try {
@@ -475,10 +445,13 @@ function createPaymentAwareCallTool<methods extends Methods>(
       )
     } catch (error) {
       if (!isPaymentRequiredError(error)) {
-        lifecycle.dispatch({ type: 'send-failed' })
+        lifecycle.dispatch({ type: 'failed' })
         throw error
       }
       return answer(
+        params,
+        call,
+        payment,
         {
           cause: error,
           final: () => {
@@ -486,23 +459,50 @@ function createPaymentAwareCallTool<methods extends Methods>(
           },
           paymentRequired: error.data,
         },
-        error,
+        broadcastHash ? pushedPayment(error) : undefined,
       )
     }
 
     const nextPaymentRequired = getPaymentRequiredMeta(retryResult)
     if (!nextPaymentRequired) {
-      lifecycle.dispatch({ type: 'response' })
+      lifecycle.dispatch({ type: 'answer' })
       return withReceipt(retryResult)
     }
     return answer(
+      params,
+      call,
+      payment,
       {
         cause: retryResult,
         final: () => withReceipt(retryResult),
         paymentRequired: nextPaymentRequired,
       },
-      undefined,
+      broadcastHash ? pushedPayment(undefined) : undefined,
     )
+  }
+
+  /**
+   * Handles a payment-required answer. A payment-required answer after the last attempt is final.
+   * invalid-challenge answering a Credential sent, the caller's included, can mean it was already
+   * settled (a replay): paying the fresh Challenge would pay twice, so the answer is final. A push
+   * payment moved funds before the server answered, so the call ends with `pushed`. Once
+   * payment-expired answers a Credential mppx sent, only it may go again for the rest of the call.
+   */
+  const answer = (
+    params: CallToolParams,
+    call: CallToolCall,
+    payment: Payment,
+    round: Round,
+    pushed: PaymentOutcomeUnknownError | undefined,
+  ): Promise<CallToolResult> | CallToolResult => {
+    const { reason, status } = payment.lifecycle.dispatch({
+      type: 'challenge',
+      broadcast: pushed !== undefined,
+      problem: problemType(round.paymentRequired),
+    })
+    if (reason === 'broadcast') throw pushed
+    if (status === 'done') return round.final()
+    return retryWithPayment(params, call, payment, round)
   }
 
   return async (params, call) => {
@@ -510,10 +510,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
     const attachedCredential = params._meta?.[core_Mcp.credentialMetaKey]
     const credentialSent = attachedCredential != null
     const payment: Payment = {
-      lifecycle: PaymentLifecycle.create({ maxRounds: maxPaymentAttempts }),
+      lifecycle: PaymentLifecycle.create({
+        attached: credentialSent,
+        maxRounds: maxPaymentAttempts,
+      }),
     }
-    const { lifecycle } = payment
-    if (credentialSent) lifecycle.dispatch({ type: 'send', source: 'attached' })
     const attachedBroadcast = (cause: unknown) => {
       if (!credentialSent) return undefined
       const broadcast = MethodResponse.getDecodedAttachedBroadcastPayment(
@@ -522,30 +523,15 @@ function createPaymentAwareCallTool<methods extends Methods>(
       )
       return broadcast ? new PaymentOutcomeUnknownError({ ...broadcast, cause }) : undefined
     }
-    // Handles a payment-required answer to the first call.
-    const answer = (round: Round, pushedCause: unknown) => {
-      lifecycle.dispatch({ type: 'payment-required' })
-      // invalid-challenge answering a credential the caller attached can mean it already settled.
-      if (
-        credentialSent &&
-        lifecycle.dispatch({ type: 'problem', problem: problemType(round.paymentRequired) }).state
-          .status === 'refused'
-      )
-        return round.final()
-      const pushed = attachedBroadcast(pushedCause)
-      if (pushed) {
-        lifecycle.dispatch({ type: 'broadcast' })
-        throw pushed
-      }
-      return retryWithPayment(params, call, payment, round)
-    }
-
     let result: Awaited<ReturnType<Client['callTool']>>
     try {
       result = await callTool(params, call.resultSchema, call.requestOptions)
     } catch (error) {
       if (!isPaymentRequiredError(error)) throw error
       return answer(
+        params,
+        call,
+        payment,
         {
           cause: error,
           final: () => {
@@ -553,12 +539,18 @@ function createPaymentAwareCallTool<methods extends Methods>(
           },
           paymentRequired: error.data,
         },
-        error,
+        attachedBroadcast(error),
       )
     }
     const paymentRequired = getPaymentRequiredMeta(result)
     if (!paymentRequired) return withReceipt(result)
-    return answer({ cause: result, final: () => withReceipt(result), paymentRequired }, undefined)
+    return answer(
+      params,
+      call,
+      payment,
+      { cause: result, final: () => withReceipt(result), paymentRequired },
+      attachedBroadcast(undefined),
+    )
   }
 }
 

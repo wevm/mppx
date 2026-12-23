@@ -14,6 +14,7 @@ import * as Method from '../../Method.js'
 import * as z from '../../zod.js'
 import * as Mppx from '../Mppx.js'
 import * as Fetch from './Fetch.js'
+import * as PaymentLifecycle from './PaymentLifecycle.js'
 
 // The one path that creates a payment: every call of a payment method's `createCredential` in the
 // client goes through `PaymentLifecycle.createCredential`, which runs only when the lifecycle's
@@ -21,24 +22,28 @@ import * as Fetch from './Fetch.js'
 
 const src = path.resolve(import.meta.dirname, '../..')
 
-/** Every `<receiver>.createCredential(` call in the library, outside tests and comments. */
+/**
+ * Every `<receiver>.createCredential(` call (`?.` included) in the library, outside tests and
+ * comment lines, as `<path from src, with forward slashes>: <receiver>`. Only whole comment lines
+ * are dropped, so a call can't hide in what looks like a comment inside a string.
+ */
 function createCredentialCalls(): string[] {
   const calls: string[] = []
   const visit = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name)
       if (entry.isDirectory()) visit(file)
-      else if (
-        entry.name.endsWith('.ts') &&
-        !/\.(test|test-d|gen)\.ts$/.test(entry.name) &&
-        !entry.name.endsWith('.d.ts')
-      ) {
+      else if (entry.name.endsWith('.ts') && !/\.(test|test-d|gen|d)\.ts$/.test(entry.name)) {
         const code = fs
           .readFileSync(file, 'utf8')
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/^\s*\/\/.*$/gm, '')
-        for (const match of code.matchAll(/([\w$]+(?:\.[\w$]+)*)\s*\.createCredential\s*\(/g))
-          calls.push(`${path.relative(src, file)}: ${match[1]}`)
+          .split('\n')
+          .filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line))
+          .join('\n')
+        const relative = path.relative(src, file).split(path.sep).join('/')
+        for (const match of code.matchAll(
+          /([\w$]+(?:\??\.[\w$]+)*)\s*\??\.\s*createCredential\s*(?:\?\.)?\s*\(/g,
+        ))
+          calls.push(`${relative}: ${match[1]}`)
       }
     }
   }
@@ -48,7 +53,11 @@ function createCredentialCalls(): string[] {
 
 describe('one payment path', () => {
   test('only the lifecycle executor calls a method’s createCredential', () => {
-    expect(createCredentialCalls()).toEqual(
+    const calls = createCredentialCalls()
+    // The scan finds the executor itself, so it can't pass by finding nothing.
+    expect(calls).toContain('client/internal/PaymentLifecycle.ts: method')
+    // Every entry below must still be found, and nothing else.
+    expect(calls).toEqual(
       [
         // The executor: the one call of a method's `createCredential` in the client.
         'client/internal/PaymentLifecycle.ts: method',
@@ -152,6 +161,40 @@ describe('one payment path', () => {
     expect((await fetch('https://api.example.com/resource')).status).toBe(200)
     expect(stacks).toHaveLength(1)
     expect(stacks.every(throughLifecycle)).toBe(true)
+  })
+
+  test('a fetch createCredential helper kept from an earlier round creates nothing', async () => {
+    const { method, stacks } = recordingMethod()
+    const next = Challenge.from({ ...challenge, id: 'next' })
+    const offers = [challenge, next]
+    let calls = 0
+    let kept: (() => Promise<string>) | undefined
+    let stale: unknown
+    const fetch = Fetch.from({
+      // The first request and the first paid one get a 402, each with a new Challenge.
+      fetch: async () => {
+        const offer = offers[calls++]
+        if (!offer) return new Response('paid')
+        return new Response(null, {
+          headers: { [Constants.Headers.wwwAuthenticate]: Challenge.serialize(offer) },
+          status: 402,
+        })
+      },
+      methods: [method],
+      onChallenge: async (offer, { createCredential }) => {
+        // The first round keeps its helper and pays with a Credential of its own.
+        if (!kept) {
+          kept = createCredential
+          return Credential.serialize({ challenge: offer, payload: { token: 'supplied' } })
+        }
+        stale = await kept().catch((error) => error)
+        return createCredential()
+      },
+    })
+
+    expect((await fetch('https://api.example.com/resource')).status).toBe(200)
+    expect(stale).toBeInstanceOf(PaymentLifecycle.TransitionError)
+    expect(stacks).toHaveLength(1)
   })
 
   test('Mppx.createCredential, which the CLI uses, creates through the lifecycle', async () => {
