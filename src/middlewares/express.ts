@@ -57,9 +57,10 @@ export type AdapterOptions = {
  * mppx sees the original request target (`req.originalUrl`) and, when the app keeps them,
  * the raw body bytes: `req.rawBody` or a `Buffer` or string body. A route with `digest`, or an
  * identity signature that covers the body, needs those raw bytes: a parsed JSON or form body is
- * serialized again and may not match what the client signed, so a signature over the body of such
- * a request is refused with a 500 rather than checked. Keep them with `express.raw()` or a body
- * parser's `verify` callback:
+ * serialized again and may not match what the client sent, so mppx doesn't hash it: a signature
+ * over the body refuses such a request with a 500, and a `digest` offer is left out of a
+ * composed route's Challenges or, as the only offer, answers with a 500. Keep the raw bytes with
+ * `express.raw()` or a body parser's `verify` callback:
  *
  * ```ts
  * app.use(express.json({ verify: (req, _res, buf) => { (req as any).rawBody = buf } }))

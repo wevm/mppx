@@ -5,7 +5,7 @@ import { Elysia } from 'elysia'
 import express from 'express'
 import { BodyDigest, Challenge, Credential, Method, Store, z } from 'mppx'
 import { Mppx as Mppx_elysia } from 'mppx/elysia'
-import { Mppx as Mppx_express } from 'mppx/express'
+import { Mppx as Mppx_express, payment } from 'mppx/express'
 import * as Tap from 'mppx/extensions/identity/tap'
 import type * as Identity from 'mppx/identity'
 import { Mppx } from 'mppx/server'
@@ -141,7 +141,77 @@ test('express: express.raw() bodies reach mppx as sent', async () => {
   await expectSignedFlow(server.url, verify)
 })
 
-test('express: a parsed JSON body without raw bytes is serialized again', async () => {
+test.each([
+  { name: 'JSON', parser: express.json(), body, type: 'application/json' },
+  {
+    name: 'form',
+    parser: express.urlencoded(),
+    body: 'prompt=hello&n=1',
+    type: 'application/x-www-form-urlencoded',
+  },
+])(
+  'express: a digest route refuses a parsed $name body without raw bytes',
+  async ({ body, parser, type }) => {
+    const { method, verify } = methods()
+    const mppx = Mppx_express.create({ methods: [method], realm, secretKey })
+    const errors: unknown[] = []
+    const app = express()
+    app.use(parser)
+    app.post('/paid', mppx.charge(routeOptions), (req, res) => {
+      res.json(req.body)
+    })
+    app.post('/unbound', mppx.charge({ amount: '1', currency: 'USD' }), (req, res) => {
+      res.json(req.body)
+    })
+    app.use(
+      (
+        error: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        errors.push(error)
+        res.status(500).send('Internal Server Error')
+      },
+    )
+    const server = await listen(app)
+    const send = (target: string, headers: Record<string, string> = {}) =>
+      fetch(`${server.url}${target}`, {
+        body,
+        headers: { 'content-type': type, ...headers },
+        method: 'POST',
+      })
+
+    const issued = await send(path)
+    expect(issued.status).toBe(500)
+    expect(issued.headers.has('WWW-Authenticate')).toBe(false)
+    expect(String(errors[0])).toContain('A route with `digest` needs the request body as sent.')
+
+    // A Credential for a Challenge that binds the client's bytes is refused the same way.
+    const challenge = Challenge.from({
+      digest: BodyDigest.compute(body),
+      intent: 'charge',
+      method: 'mock',
+      realm,
+      request: { amount: '1', currency: 'USD' },
+      secretKey,
+    })
+    const paid = await send(path, {
+      Authorization: Credential.serialize({ challenge, payload: { token: 'valid' } }),
+    })
+    expect(paid.status).toBe(500)
+    expect(paid.headers.has('Payment-Receipt')).toBe(false)
+    expect(verify).not.toHaveBeenCalled()
+
+    // A route without `digest` still takes a parsed body.
+    const unbound = await send('/unbound')
+    expect(unbound.status).toBe(402)
+    expect(Challenge.fromResponse(unbound).digest).toBeUndefined()
+    expect(errors).toHaveLength(2)
+  },
+)
+
+test('express: a digest route binds no digest to an empty body a parser replaced with {}', async () => {
   const { method } = methods()
   const mppx = Mppx_express.create({ methods: [method], realm, secretKey })
   const app = express()
@@ -151,12 +221,89 @@ test('express: a parsed JSON body without raw bytes is serialized again', async 
   })
   const server = await listen(app)
   const issued = await fetch(`${server.url}${path}`, {
-    body,
+    body: '',
     headers: { 'content-type': 'application/json' },
     method: 'POST',
   })
   expect(issued.status).toBe(402)
-  expect(Challenge.fromResponse(issued).digest).toBe(BodyDigest.compute('{"prompt":"hello"}'))
+  expect(Challenge.fromResponse(issued).digest).toBeUndefined()
+
+  // `Content-Length: 00` declares an empty body too.
+  const { port } = new URL(server.url)
+  const padded = await new Promise<{ status: number; challenge: string | undefined }>(
+    (resolve, reject) => {
+      const req = http.request(
+        {
+          headers: { 'content-length': '00', 'content-type': 'application/json' },
+          host: '127.0.0.1',
+          method: 'POST',
+          path,
+          port,
+        },
+        (res) => {
+          res.resume()
+          resolve({
+            challenge: res.headers['www-authenticate'] as string | undefined,
+            status: res.statusCode!,
+          })
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    },
+  )
+  expect(padded.status).toBe(402)
+  expect(padded.challenge).toBeDefined()
+  expect(padded.challenge).not.toContain('digest=')
+})
+
+test('express: a composed route drops only a digest offer whose body reached mppx parsed', async () => {
+  const { method } = methods()
+  const other = Method.toServer(
+    Method.from({
+      name: 'other',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string() }),
+      },
+    }),
+    { verify: vi.fn() as never },
+  )
+  const mppx = Mppx.create({ methods: [method, other], realm, secretKey })
+  const mixed = mppx.compose([method, routeOptions], [other, { amount: '1', currency: 'USD' }])
+  const digestOnly = mppx.compose([method, routeOptions])
+  const errors: unknown[] = []
+  const app = express()
+  app.use(express.json())
+  app.post('/mixed', payment((() => mixed) as never, {} as never), (req, res) => res.json(req.body))
+  app.post('/digest-only', payment((() => digestOnly) as never, {} as never), (req, res) =>
+    res.json(req.body),
+  )
+  app.use(
+    (error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      errors.push(error)
+      res.status(500).send('Internal Server Error')
+    },
+  )
+  const server = await listen(app)
+  const send = (target: string) =>
+    fetch(`${server.url}${target}`, {
+      body,
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+
+  const issued = await send('/mixed')
+  expect(issued.status).toBe(402)
+  const challenges = Challenge.fromResponseList(issued)
+  expect(challenges.map((challenge) => challenge.method)).toEqual(['other'])
+  expect(challenges[0]!.digest).toBeUndefined()
+  expect(errors).toHaveLength(0)
+
+  // With no other offer left, the route fails as a route with one offer does.
+  expect((await send('/digest-only')).status).toBe(500)
+  expect(String(errors[0])).toContain('A route with `digest` needs the request body as sent.')
 })
 
 test("elysia: a guarded route with parse: 'none' verifies the raw body and query", async () => {

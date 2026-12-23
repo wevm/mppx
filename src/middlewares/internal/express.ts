@@ -31,7 +31,7 @@ export class InvalidRequestTargetError extends Error {}
  * the request's raw bytes when the app keeps them: `req.rawBody` (set from a body parser's
  * `verify` callback) or a `Buffer` or string body (`express.raw()`, `express.text()`).
  * Otherwise a parsed JSON or form body is serialized again, which need not match the bytes the
- * client sent.
+ * client sent, and the request is marked so checks over the body's bytes fail instead.
  */
 export function toRequest(request: ExpressRequest, protocol = request.protocol): Request {
   const url = new URL(`${protocol}://${request.get('host')}`)
@@ -50,7 +50,14 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
     throw new InvalidRequestTargetError('Unsupported request target protocol')
   url.pathname = target.pathname
   url.search = target.search
-  const body = rawBody(request) ?? request.body
+  const parsed = rawBody(request) ?? request.body
+  // A body parser can leave a placeholder (such as `{}`) on a request that declared an empty body.
+  const body =
+    /^0+$/.test(request.get('content-length') ?? '') &&
+    request.get('transfer-encoding') === undefined &&
+    !NodeRequest.isBodyInit(parsed)
+      ? undefined
+      : parsed
   const converted = NodeRequest.toRequest({
     body,
     headers: request.headers,
