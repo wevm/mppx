@@ -1,6 +1,7 @@
 import type { Address, Hex } from 'viem'
 import { decodeFunctionData, isAddressEqual } from 'viem'
 
+import { VerificationFailedError } from '../../../Errors.js'
 import * as Channel from '../precompile/Channel.js'
 import { escrowAbi } from '../precompile/escrow.abi.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
@@ -38,22 +39,25 @@ export function parseOpenCall(parameters: ParseOpenCallParameters): ParsedOpenCa
   try {
     decoded = decodeFunctionData({ abi: escrowAbi, data: parameters.data })
   } catch {
-    throw new Error('Expected TIP-1034 open calldata.')
+    throw new VerificationFailedError({ reason: 'Expected TIP-1034 open calldata' })
   }
-  if (decoded.functionName !== 'open') throw new Error('Expected TIP-1034 open calldata.')
+  if (decoded.functionName !== 'open')
+    throw new VerificationFailedError({ reason: 'Expected TIP-1034 open calldata' })
   const [payee, operator, token, deposit, salt, authorizedSigner] = decoded.args
   const expected = parameters.expected
   if (expected?.payee && !isAddressEqual(payee, expected.payee))
-    throw new Error('TIP-1034 open payee does not match challenge.')
+    throw new VerificationFailedError({ reason: 'TIP-1034 open payee does not match challenge' })
   if (expected?.operator && !isAddressEqual(operator, expected.operator))
-    throw new Error('TIP-1034 open operator does not match challenge.')
+    throw new VerificationFailedError({ reason: 'TIP-1034 open operator does not match challenge' })
   if (expected?.token && !isAddressEqual(token, expected.token))
-    throw new Error('TIP-1034 open token does not match challenge.')
+    throw new VerificationFailedError({ reason: 'TIP-1034 open token does not match challenge' })
   if (expected?.authorizedSigner && !isAddressEqual(authorizedSigner, expected.authorizedSigner))
-    throw new Error('TIP-1034 open authorizedSigner does not match credential.')
+    throw new VerificationFailedError({
+      reason: 'TIP-1034 open authorizedSigner does not match credential',
+    })
   const validatedDeposit = uint96(deposit)
   if (expected?.deposit !== undefined && validatedDeposit !== expected.deposit)
-    throw new Error('TIP-1034 open deposit does not match challenge.')
+    throw new VerificationFailedError({ reason: 'TIP-1034 open deposit does not match challenge' })
   return { payee, operator, token, deposit: validatedDeposit, salt, authorizedSigner }
 }
 
@@ -99,22 +103,27 @@ export function parseTopUpCall(parameters: ParseTopUpCallParameters): ParsedTopU
   try {
     decoded = decodeFunctionData({ abi: escrowAbi, data: parameters.data })
   } catch {
-    throw new Error('Expected TIP-1034 topUp calldata.')
+    throw new VerificationFailedError({ reason: 'Expected TIP-1034 topUp calldata' })
   }
-  if (decoded.functionName !== 'topUp') throw new Error('Expected TIP-1034 topUp calldata.')
+  if (decoded.functionName !== 'topUp')
+    throw new VerificationFailedError({ reason: 'Expected TIP-1034 topUp calldata' })
   const [descriptor, additionalDeposit] = decoded.args
   const topUpDescriptor = descriptor as Channel.ChannelDescriptor
   const expected = parameters.expected
   if (expected?.descriptor) {
     if (!isSameChannelDescriptor({ actual: topUpDescriptor, expected: expected.descriptor }))
-      throw new Error('TIP-1034 topUp descriptor does not match stored channel.')
+      throw new VerificationFailedError({
+        reason: 'TIP-1034 topUp descriptor does not match stored channel',
+      })
   }
   const validatedAdditionalDeposit = uint96(additionalDeposit)
   if (
     expected?.additionalDeposit !== undefined &&
     validatedAdditionalDeposit !== expected.additionalDeposit
   )
-    throw new Error('TIP-1034 topUp deposit does not match credential.')
+    throw new VerificationFailedError({
+      reason: 'TIP-1034 topUp deposit does not match credential',
+    })
   return {
     descriptor: topUpDescriptor,
     additionalDeposit: validatedAdditionalDeposit,
@@ -151,7 +160,9 @@ export function descriptorFromOpen(
       escrow: parameters.escrow ?? tip20ChannelEscrow,
     })
     if (computed.toLowerCase() !== parameters.channelId.toLowerCase())
-      throw new Error('TIP-1034 ChannelOpened channelId does not match descriptor.')
+      throw new VerificationFailedError({
+        reason: 'TIP-1034 ChannelOpened channelId does not match descriptor',
+      })
   }
   return descriptor
 }
