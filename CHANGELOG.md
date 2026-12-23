@@ -1,5 +1,29 @@
 # mppx
 
+## 0.24.0
+
+### Minor Changes
+
+- e163a9c: Removed duplicate public names for the MCP entrypoints and the Tempo client session method.
+
+  - Removed the `mppx/mcp-sdk/client` and `mppx/mcp-sdk/server` subpaths. Import from `mppx/mcp/client` and `mppx/mcp/server` instead.
+  - Removed the `session` and `sessionMethod` exports from `mppx/client` and `mppx/tempo/client`, and `Session.Client.session` from `mppx/tempo`. Use `tempo.session()` instead, and `tempo.session.manager()` in place of `session.manager()`.
+  - `tempo` from `mppx/mcp/client` is now the same `tempo` method namespace as `mppx/client` (`tempo.charge()`, `tempo.session()`, `tempo.session.manager()`, `tempo.subscription()`), instead of the whole Tempo client module. Import other Tempo client helpers, such as `createChannelStore`, from `mppx/tempo/client`.
+
+- d9fcb49: Removed the APIs deprecated before this release, including `Method.toServer`'s `verify` hook, per-method `onPaymentSuccess`, the `on*` event methods and the `currency` option. `MIGRATING.md` lists each replacement, and passing a removed server option now throws a `TypeError`.
+
+### Patch Changes
+
+- 1f1a9c3: Fixed the fetch client to refuse a Challenge whose `digest` is not the SHA-256 digest of the request body it would pay for, before any hook or Credential, and to pay a later offer that matches instead.
+- 09873ce: Fixed `mppx/express` routes with `digest` to stop issuing Challenges whose digest covers a parsed body serialized again: when only a parsed body (`express.json()` or `express.urlencoded()` without `req.rawBody`) reaches mppx, a composed route leaves out the digest offer and a route with one offer answers with a 500.
+- 7e8461c: Refactored `Transport.mcp()` and `Transport.mcpSdk()` to share one implementation for reading credentials, building payment challenge errors and attaching receipts. Behavior is unchanged.
+- 5fcd4b5: Fixed Tempo session verification to report out-of-range credential amounts as verification failures instead of internal errors.
+- b3a32fe: Fixed payee-side session settles and closes of MACH channels, which now pay fees in the default fee stablecoins instead of MACH, which cannot pay fees. Channels in other tokens still pay in their own token. An account paying its own fee names a fee token only among the default fee stablecoins, and leaves it to the chain when none is funded or the balances can't be read within 5 seconds.
+- d1bbb93: Fixed Tempo session verification to return HTTP 402 with a `verification-failed` problem for invalid open and top-up calls.
+- 8f0d39d: Fixed the Tempo charge client to pay a charge only when its `currency` is a TIP-20 token address, as the Tempo charge spec requires. Other offers are skipped during selection and refused before spending options, RPC requests or signing.
+- bfe0fd4: Fixed discovery validation to require method, intent, and amount on every payment offer. Proxy offers without an amount now publish `amount: null` for dynamic pricing.
+- e444ef2: Moved the internal x402 header, type, SIWX and Challenge brand modules into `src/x402/internal/`. Public export paths and behavior are unchanged.
+
 ## 0.23.9
 
 ### Patch Changes
