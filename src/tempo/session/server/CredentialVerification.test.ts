@@ -7,6 +7,7 @@ import { Abis } from 'viem/tempo'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import * as Challenge from '../../../Challenge.js'
+import { VerificationFailedError } from '../../../Errors.js'
 import * as Store from '../../../Store.js'
 import { chainId as chainIds } from '../../internal/defaults.js'
 import * as Chain from '../precompile/Chain.js'
@@ -124,6 +125,28 @@ describe('SessionCredentialGuards', () => {
         }),
       ).toThrow('invalid session credential additionalDeposit')
     })
+
+    test.each(['open', 'topUp', 'voucher', 'close'])(
+      'checks the uint96 boundary for %s',
+      (action) => {
+        const field = action === 'topUp' ? 'additionalDeposit' : 'cumulativeAmount'
+        const parse = (value: string) =>
+          requireSessionCredentialPayload({
+            action,
+            channelId,
+            descriptor,
+            transaction,
+            type: 'transaction',
+            signature,
+            closeSignature: signature,
+            [field]: value,
+          })
+        const max = (2n ** 96n - 1n).toString()
+        expect(parse(max)).toMatchObject({ [field]: max })
+        expect(parse('0' + max)).toMatchObject({ [field]: '0' + max })
+        expect(() => parse((2n ** 96n).toString())).toThrow(VerificationFailedError)
+      },
+    )
 
     test('rejects malformed descriptor and raw amount fields', () => {
       expect(() =>

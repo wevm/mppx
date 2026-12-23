@@ -26,6 +26,7 @@ import { readChannelClosedReceiptFields } from '../precompile/Chain.js'
 import * as Channel from '../precompile/Channel.js'
 import {
   createSessionReceipt,
+  parseUint96Amount,
   uint96,
   type ChannelDescriptor,
   type SessionCredentialPayload,
@@ -323,8 +324,14 @@ function readHex(value: unknown, field: string): Hex {
 }
 
 function readRawAmount(value: unknown, field: string): string {
-  if (typeof value === 'string' && /^[0-9]+$/.test(value)) return value
-  throw new VerificationFailedError({ reason: `invalid session credential ${field}` })
+  if (typeof value !== 'string' || !/^[0-9]+$/.test(value))
+    throw new VerificationFailedError({ reason: `invalid session credential ${field}` })
+  // Preserve the wire spelling; only significant digits count toward the uint96 limit.
+  if (parseUint96Amount(value.replace(/^0+(?=\d)/, '')) === undefined)
+    throw new VerificationFailedError({
+      reason: `session credential ${field} outside uint96 bounds`,
+    })
+  return value
 }
 
 function readPayloadObject(payload: unknown): Record<string, unknown> {
