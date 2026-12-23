@@ -617,8 +617,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             : undefined
         // invalid-challenge answering a sent credential can mean it was already settled
         // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
-        // holds for a credential the caller attached to the first request too.
-        if (answersCredential && problemType === invalidChallengeType) {
+        // holds for a credential the caller attached to the first request too. So does
+        // payment-outcome-unknown answering the caller's credential: this client can't send it
+        // again, and its payment may still settle.
+        if (
+          answersCredential &&
+          (problemType === invalidChallengeType ||
+            (problemType === paymentOutcomeUnknownType && sentCredential === undefined))
+        ) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }

@@ -824,6 +824,34 @@ test('a client sends the same credential again after an unknown broadcast outcom
   expect(authorizations[1]).toBe(authorizations[0])
 })
 
+test('a client does not pay again after an unknown outcome answers a credential the caller attached', async () => {
+  // The client can't send the caller's credential again, and its payment may still settle, so the
+  // 402 is final.
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const createCredential = vi.fn(async () =>
+    Credential.serialize(
+      Credential.from({ challenge, payload: { signature: await sign(), type: 'transaction' } }),
+    ),
+  )
+  const attached = await createCredential()
+  createCredential.mockClear()
+  const fetch = Fetch.from({
+    methods: [{ name: 'tempo', intent: 'charge', createCredential }],
+    async fetch(_input, init) {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      return pay(undefined, undefined, authorization ?? undefined)
+    },
+  })
+
+  const response = await fetch('https://example.com', { headers: { Authorization: attached } })
+  expect(response.status).toBe(402)
+  expect(createCredential).not.toHaveBeenCalled()
+})
+
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {
   // A first attempt that found the node already holding the transaction has no evidence this
   // server sent it, so its unknown outcome leaves no broadcast record.

@@ -464,7 +464,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
     try {
       const result = await callTool(params, call.resultSchema, call.requestOptions)
       const paymentRequired = getPaymentRequiredMeta(result)
-      if (paymentRequired && !(credentialSent && isInvalidChallenge(paymentRequired))) {
+      if (paymentRequired && !(credentialSent && isFinalForAttached(paymentRequired))) {
         const pushed = attachedBroadcast(undefined)
         if (pushed) throw pushed
         return retryWithPayment(params, call, paymentRequired, result)
@@ -472,7 +472,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
       return withReceipt(result)
     } catch (error) {
       if (!isPaymentRequiredError(error)) throw error
-      if (credentialSent && isInvalidChallenge(error.data)) throw error
+      if (credentialSent && isFinalForAttached(error.data)) throw error
       const pushed = attachedBroadcast(error)
       if (pushed) throw pushed
       return retryWithPayment(params, call, error.data, error)
@@ -528,6 +528,19 @@ function isInvalidChallenge(data: PaymentRequiredData): boolean {
   return (
     (data as { problem?: { type?: unknown } }).problem?.type ===
     'https://paymentauth.org/problems/invalid-challenge'
+  )
+}
+
+/**
+ * Whether payment-required data answering a Credential the caller attached is final: invalid-challenge
+ * can mean it already settled, and payment-outcome-unknown that it may still settle, so paying a new
+ * Challenge could pay twice.
+ */
+function isFinalForAttached(data: PaymentRequiredData): boolean {
+  return (
+    isInvalidChallenge(data) ||
+    (data as { problem?: { type?: unknown } }).problem?.type ===
+      'https://paymentauth.org/problems/payment-outcome-unknown'
   )
 }
 
