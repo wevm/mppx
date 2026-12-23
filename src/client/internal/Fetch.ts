@@ -552,7 +552,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           prepared?: PreparedCredential | undefined
         }
       | undefined
-    // Set once payment-expired answers a sent Credential: from then on only it may be sent again.
+    // Set once payment-expired or payment-outcome-unknown answers a sent Credential: from then on
+    // only it may be sent again.
     let resendOnly = false
     // The digest of the body a paid retry sends, read once for every offer that binds one.
     let requestDigest: Promise<string | undefined> | undefined
@@ -621,13 +622,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }
-        // payment-expired answering a Credential this client sent doesn't say whether it settled:
-        // a paid request sent again after its Challenge expired gets the same answer. Only that
+        // payment-expired or payment-outcome-unknown answering a Credential this client sent
+        // doesn't say whether it settled: a paid request sent again after its Challenge expired
+        // gets the same answer, and a broadcast whose outcome is unknown may still land. Only that
         // Credential may be sent again, for the same Challenge; paying another could pay twice.
         // That holds for the rest of the request: a later answer without the problem doesn't say
         // the Credential failed either.
         const expired =
-          sentCredential !== undefined && (resendOnly || problemType === paymentExpiredType)
+          sentCredential !== undefined &&
+          (resendOnly ||
+            problemType === paymentExpiredType ||
+            problemType === paymentOutcomeUnknownType)
         if (expired) resendOnly = true
 
         const candidates = AcceptPayment.selectChallengeCandidates(
@@ -2151,6 +2156,9 @@ const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge
  * @internal
  */
 export const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+
+/** Problem type of a Credential whose payment the server could not confirm. */
+const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
 
 /**
  * The problem type a payment-required response carries, as an HTTP problem document or in an MCP

@@ -531,11 +531,16 @@ function isInvalidChallenge(data: PaymentRequiredData): boolean {
   )
 }
 
-/** Whether payment-required data carries a payment-expired problem (an expired Challenge). */
+/**
+ * Whether payment-required data carries a payment-expired problem (an expired Challenge) or a
+ * payment-outcome-unknown problem (a payment that may still settle). Either way, only the
+ * Credential sent may go again.
+ */
 function isPaymentExpired(data: PaymentRequiredData): boolean {
+  const type = (data as { problem?: { type?: unknown } }).problem?.type
   return (
-    (data as { problem?: { type?: unknown } }).problem?.type ===
-    'https://paymentauth.org/problems/payment-expired'
+    type === 'https://paymentauth.org/problems/payment-expired' ||
+    type === 'https://paymentauth.org/problems/payment-outcome-unknown'
   )
 }
 

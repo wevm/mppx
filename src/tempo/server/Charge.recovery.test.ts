@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 
 import { BodyDigest, Challenge, Credential, Errors } from 'mppx'
+import { Fetch } from 'mppx/client'
 import type * as Identity from 'mppx/identity'
 import { Mppx, tempo } from 'mppx/server'
 import {
@@ -246,31 +247,35 @@ async function setup(parameters: {
   memo = bound
     ? Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
     : `0x${'ab'.repeat(32)}`
-  const signature = await signTransaction(client, {
-    account: payer,
-    calls: [
-      {
-        to: currency,
-        data: parameters.plainTransfer
-          ? encodeFunctionData({
-              abi: Abis.tip20,
-              functionName: 'transfer',
-              args: [recipient, 1_000_000n],
-            })
-          : encodeFunctionData({
-              abi: Abis.tip20,
-              functionName: 'transferWithMemo',
-              args: [recipient, 1_000_000n, memo],
-            }),
-      },
-    ],
-    gas: 100_000n,
-    ...(sponsored ? { feePayer: true, feeToken: currency, nonceKey: maxUint256 } : {}),
-    maxFeePerGas: 1_000_000_000n,
-    maxPriorityFeePerGas: 1_000_000_000n,
-    nonce: 0,
-    validBefore: Math.floor(Date.now() / 1_000) + validFor,
-  })
+  // Each call signs a new transaction (its own nonce) for the same payment.
+  let nonce = 0
+  const sign = () =>
+    signTransaction(client, {
+      account: payer,
+      calls: [
+        {
+          to: currency,
+          data: parameters.plainTransfer
+            ? encodeFunctionData({
+                abi: Abis.tip20,
+                functionName: 'transfer',
+                args: [recipient, 1_000_000n],
+              })
+            : encodeFunctionData({
+                abi: Abis.tip20,
+                functionName: 'transferWithMemo',
+                args: [recipient, 1_000_000n, memo],
+              }),
+        },
+      ],
+      gas: 100_000n,
+      ...(sponsored ? { feePayer: true, feeToken: currency, nonceKey: maxUint256 } : {}),
+      maxFeePerGas: 1_000_000_000n,
+      maxPriorityFeePerGas: 1_000_000_000n,
+      nonce: nonce++,
+      validBefore: Math.floor(Date.now() / 1_000) + validFor,
+    })
+  const signature = await sign()
   const credential = Credential.serialize(
     Credential.from({ challenge, payload: { signature, type: 'transaction' } }),
   )
@@ -297,6 +302,7 @@ async function setup(parameters: {
     lookupHashes,
     onPaymentSuccess,
     sends: () => calls.filter((method) => method.startsWith('eth_sendRawTransaction')).length,
+    sign,
     signature,
     signatureHashKey: `mppx:charge:${keccak256(signature)}`,
     sponsorBudgetKey: `mppx:charge:sponsor-budget:${tempoModerato.id}:${sponsor.address.toLowerCase()}`,
@@ -778,6 +784,44 @@ test('a pull retried after an unknown outcome recovers its own duplicate broadca
   state.outcome = 'pending'
   const receipt = await broadcast()
   expect(receipt).toMatchObject({ status: 'success', reference: finalHash() })
+})
+
+test('a client sends the same credential again after an unknown broadcast outcome', async () => {
+  // The first broadcast's outcome is unknown, but the transaction landed. Signing a new
+  // transaction would pay twice; sending the same credential again settles the first.
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const createCredential = vi.fn(async () =>
+    Credential.serialize(
+      Credential.from({ challenge, payload: { signature: await sign(), type: 'transaction' } }),
+    ),
+  )
+  const authorizations: string[] = []
+  const fetch = Fetch.from({
+    methods: [{ name: 'tempo', intent: 'charge', createCredential }],
+    async fetch(_input, init) {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      if (!authorization)
+        return new Response(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        })
+      authorizations.push(authorization)
+      const response = await pay(undefined, undefined, authorization)
+      // From now on the node holds the first transaction.
+      state.error = alreadyKnown
+      state.outcome = 'pending'
+      return response
+    },
+  })
+
+  expect((await fetch('https://example.com')).status).toBe(200)
+  expect(createCredential).toHaveBeenCalledOnce()
+  expect(authorizations).toHaveLength(2)
+  expect(authorizations[1]).toBe(authorizations[0])
 })
 
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {
