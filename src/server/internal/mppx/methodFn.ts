@@ -948,17 +948,31 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         if (!(e instanceof Errors.PaymentError))
           console.error('mppx: internal verification error', e)
         const error =
-          e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
+          e instanceof Errors.PaymentError
+            ? e
+            : e instanceof Errors.BroadcastOutcomeUnknownError
+              ? // The payment may still settle, so the client may only send this Credential again.
+                new Errors.PaymentOutcomeUnknownError({
+                  cause: e,
+                  challenge: credential.challenge,
+                  credential: Credential.serialize(credential),
+                  transactionHash: e.transactionHash,
+                })
+              : new Errors.InternalPaymentError({ cause: e })
+        // An unknown outcome re-offers the Challenge the Credential paid, so the client can send
+        // that Credential again, which settles the same payment rather than a second one.
+        const retryChallenge =
+          error instanceof Errors.PaymentOutcomeUnknownError ? credential.challenge : challenge
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge: challenge,
+          retryChallenge,
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge,
+          challenge: retryChallenge,
           credential: parsedCredential,
           request: parsedRequest,
           error,

@@ -552,7 +552,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           prepared?: PreparedCredential | undefined
         }
       | undefined
-    // Set once payment-expired answers a sent Credential: from then on only it may be sent again.
+    // Set once payment-expired or payment-outcome-unknown answers a sent Credential: from then on
+    // only it may be sent again.
     let resendOnly = false
     // The digest of the body a paid retry sends, read once for every offer that binds one.
     let requestDigest: Promise<string | undefined> | undefined
@@ -600,6 +601,18 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       return response
     }
 
+    /**
+     * payment-outcome-unknown answering the Credential this client sent, which it won't send
+     * again: report that Credential for reconciliation, as an unknown outcome answered with a
+     * server error is.
+     */
+    function finishSent() {
+      const charge = sentCredential && MethodResponse.attachedCharge(sentCredential.credential)
+      return charge
+        ? finishCharge(charge.challenge, charge.credential, sentCredential!.method)
+        : response
+    }
+
     if (initialCredentialSent && !pushedPayment && receiptOn402(response)) {
       const charge = initialCharge(initialHeaders, initialBody)
       if (charge) return finishCharge(charge.challenge, charge.credential)
@@ -616,18 +629,30 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             : undefined
         // invalid-challenge answering a sent credential can mean it was already settled
         // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
-        // holds for a credential the caller attached to the first request too.
-        if (answersCredential && problemType === invalidChallengeType) {
+        // holds for a credential the caller attached to the first request too. So does
+        // payment-outcome-unknown answering the caller's credential: this client can't send it
+        // again, and its payment may still settle.
+        if (
+          answersCredential &&
+          (problemType === invalidChallengeType ||
+            (problemType === paymentOutcomeUnknownType && sentCredential === undefined))
+        ) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
+          if (problemType !== paymentOutcomeUnknownType) return response
+          const charge = initialCharge(initialHeaders, initialBody)
+          return charge ? finishCharge(charge.challenge, charge.credential) : response
         }
-        // payment-expired answering a Credential this client sent doesn't say whether it settled:
-        // a paid request sent again after its Challenge expired gets the same answer. Only that
+        // payment-expired or payment-outcome-unknown answering a Credential this client sent
+        // doesn't say whether it settled: a paid request sent again after its Challenge expired
+        // gets the same answer, and a broadcast whose outcome is unknown may still land. Only that
         // Credential may be sent again, for the same Challenge; paying another could pay twice.
         // That holds for the rest of the request: a later answer without the problem doesn't say
         // the Credential failed either.
         const expired =
-          sentCredential !== undefined && (resendOnly || problemType === paymentExpiredType)
+          sentCredential !== undefined &&
+          (resendOnly ||
+            problemType === paymentExpiredType ||
+            problemType === paymentOutcomeUnknownType)
         if (expired) resendOnly = true
 
         const candidates = AcceptPayment.selectChallengeCandidates(
@@ -716,6 +741,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             : undefined
         if (expired && resend === undefined) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          if (problemType === paymentOutcomeUnknownType) return finishSent()
           return response
         }
         // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
@@ -1126,6 +1152,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         response,
         status: 'rejected',
       })
+      if (
+        sentCredential &&
+        (await responseProblemType(response, transportRequest as RequestInit | undefined)) ===
+          paymentOutcomeUnknownType
+      )
+        return finishSent()
       return response
     } catch (error) {
       await settleAttempt(preparedCredential, {
@@ -2151,6 +2183,9 @@ const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge
  * @internal
  */
 export const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+
+/** Problem type of a Credential whose payment the server could not confirm. */
+export const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
 
 /**
  * The problem type a payment-required response carries, as an HTTP problem document or in an MCP

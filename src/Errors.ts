@@ -562,8 +562,9 @@ export declare namespace PaymentOutcomeUnknownError {
  *
  * Settle it by looking up the receipt for `transactionHash`: once `validBefore` has passed, the
  * transaction can no longer be included, so one lookup after it is final. This is not a
- * `PaymentError`: HTTP handlers still answer with a generic 500 `InternalPaymentError`, whose
- * `cause` is this error.
+ * `PaymentError`: HTTP handlers answer with a 402 `PaymentOutcomeUnknownError`, whose `cause` is
+ * this error, re-offering the Challenge the Credential paid so the client sends that Credential
+ * again rather than paying twice.
  */
 export class BroadcastOutcomeUnknownError extends MppxError {
   override readonly name = 'BroadcastOutcomeUnknownError'
