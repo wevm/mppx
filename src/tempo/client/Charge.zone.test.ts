@@ -70,7 +70,7 @@ async function challenge(
       tempo.charge({
         account: merchant,
         credentialGraceMs,
-        currency,
+        currencies: [currency],
         getClient: () => l1,
         testnet: true,
         zones,
@@ -1401,7 +1401,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
         ],
         polyfill: false,
       })
-      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ account: payer }))
+      mppx.on('challenge.received', async ({ createCredential }) => {
+        await createCredential({ account: payer })
+      })
 
       const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
         requirePayment: true,
@@ -1446,7 +1448,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
         ],
         polyfill: false,
       })
-      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'pull' }))
+      mppx.on('challenge.received', async ({ createCredential }) => {
+        await createCredential({ mode: 'pull' })
+      })
 
       const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
         requirePayment: true,
@@ -2285,7 +2289,7 @@ describe('tempo.charge client zone withdrawal fee', () => {
       methods: [
         tempo.charge({
           account: merchant,
-          currency,
+          currencies: [currency],
           getClient: () => mainnetHarness.l1,
           zones: [3],
         }),
@@ -2363,20 +2367,17 @@ describe('tempo.charge client zone withdrawal fee', () => {
               }),
         ) as never,
         methods: [method],
+        async onChallenge(_challenge, { createCredential }) {
+          try {
+            await createCredential()
+          } catch {
+            // Return a replacement Zone credential after the own reservation was already used.
+          }
+          return replacement
+        },
         polyfill: false,
       })
-      mppx.onChallengeReceived(async ({ createCredential }) => {
-        try {
-          await createCredential()
-        } catch {
-          // Return a replacement Zone credential after the own reservation was already used.
-        }
-        return replacement
-      })
-      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
-        requirePayment: true,
-      })
-      const response = await prepared.payment.pay()
+      const response = await mppx.fetch('https://example.com/resource')
       expect(response.status).toBe(200)
       expect(budget.spent().amount).toBe(2_000_025n)
       expect(budget.reserved().amount).toBe(0n)
@@ -2415,6 +2416,7 @@ describe('tempo.charge client zone withdrawal fee', () => {
               }),
         ) as never,
         methods: [method],
+        onChallenge: async () => replacement,
         polyfill: false,
       })
       // First attempt starts the Zone withdrawal and debits 1_000_005n, leaving 1_000_019n.
@@ -2429,13 +2431,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
       expect(budget.spent().amount).toBe(1_000_005n)
       expect(budget.remaining().amount).toBe(1_000_019n)
 
-      // Second attempt sees resumes=true on prepareRequest, then handler returns the settled replacement
+      // Second attempt resumes the pending withdrawal, then onChallenge returns the settled replacement
       // credential requiring 1_000_020n (> 1_000_019n remaining): must be rejected by Budget.
-      mppx.onChallengeReceived(async () => replacement)
-      const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
-        requirePayment: true,
-      })
-      await expect(prepared.payment.pay()).rejects.toMatchObject({
+      await expect(mppx.fetch('https://example.com/resource')).rejects.toMatchObject({
         limit: 'budget',
         name: 'PaymentLimitExceededError',
         reason: 'amount',
@@ -2474,18 +2472,14 @@ describe('tempo.charge client zone withdrawal fee', () => {
       ) as never,
       funders: [{ fund }],
       methods: [method],
+      async onChallenge(_challenge, { createCredential }) {
+        await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+        return replacement
+      },
       polyfill: false,
     })
 
-    mppx.onChallengeReceived(async ({ createCredential }) => {
-      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
-      return replacement
-    })
-
-    const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
-      requirePayment: true,
-    })
-    const response = await prepared.payment.pay()
+    const response = await mppx.fetch('https://example.com/resource')
     expect(response.status).toBe(200)
     expect(authorize).toHaveBeenCalledTimes(1)
     expect(fund).toHaveBeenCalledTimes(1)
@@ -2576,7 +2570,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
         ],
         polyfill: false,
       })
-      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'push' }))
+      mppx.on('challenge.received', async ({ createCredential }) => {
+        await createCredential({ mode: 'push' })
+      })
 
       const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
         requirePayment: true,
@@ -2613,7 +2609,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
         ],
         polyfill: false,
       })
-      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'push' }))
+      mppx.on('challenge.received', async ({ createCredential }) => {
+        await createCredential({ mode: 'push' })
+      })
 
       const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
         requirePayment: true,
@@ -2663,7 +2661,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
         methods: [methodWithPrep],
         polyfill: false,
       })
-      mppx.onChallengeReceived(async ({ createCredential }) => createCredential({ mode: 'push' }))
+      mppx.on('challenge.received', async ({ createCredential }) => {
+        await createCredential({ mode: 'push' })
+      })
 
       const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
         requirePayment: true,
@@ -2752,9 +2752,9 @@ describe('tempo.charge client zone withdrawal fee', () => {
             }),
       ) as never,
       methods: [chargeMethod],
+      onChallenge: async () => redactedCredential,
       polyfill: false,
     })
-    consumer.onChallengeReceived(async () => redactedCredential)
 
     await expect(consumer.fetch('https://example.com/resource')).rejects.toThrow(
       'cannot be verified',
@@ -2795,17 +2795,14 @@ describe('tempo.charge client zone withdrawal fee', () => {
       ) as never,
       funders: [{ fund }],
       methods: [chargeMethod],
+      async onChallenge(_challenge, { createCredential }) {
+        await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+        return replacementCredential
+      },
       polyfill: false,
     })
-    mppx.onChallengeReceived(async ({ createCredential }) => {
-      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
-      return replacementCredential
-    })
 
-    const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
-      requirePayment: true,
-    })
-    const response = await prepared.payment.pay()
+    const response = await mppx.fetch('https://example.com/resource')
     expect(response.status).toBe(200)
     expect(fundedAmounts).toEqual([1_000_000n])
     expect(budget.spent().amount).toBe(1_000_020n)
@@ -2977,19 +2974,16 @@ describe('tempo.charge client zone withdrawal fee', () => {
       authorize,
       fetch: fetchMock as never,
       methods: [method],
+      async onChallenge(_challenge, { createCredential }) {
+        await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+        return replacement
+      },
       polyfill: false,
     })
-    mppx.onChallengeReceived(async ({ createCredential }) => {
-      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
-      return replacement
-    })
 
-    const prepared = await mppx.prepareRequest(
-      'https://example.com/resource',
-      { signal: controller.signal },
-      { requirePayment: true },
-    )
-    await expect(prepared.payment.pay()).rejects.toBe(abortReason)
+    await expect(
+      mppx.fetch('https://example.com/resource', { signal: controller.signal }),
+    ).rejects.toBe(abortReason)
 
     expect(authorizations).toEqual([
       { amount: 1_000_000n, committed: false, released: true },
@@ -3049,25 +3043,22 @@ describe('tempo.charge client zone withdrawal fee', () => {
       authorize,
       fetch: fetchMock as never,
       methods: [method],
+      async onChallenge(_challenge, { createCredential }) {
+        await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
+        return replacement
+      },
       polyfill: false,
     })
-    mppx.onChallengeReceived(async ({ createCredential }) => {
-      await expect(createCredential({ mode: 'pull' })).rejects.toThrow('No `account` provided')
-      return replacement
-    })
 
-    const prepared = await mppx.prepareRequest(
-      'https://example.com/resource',
-      { signal: controller.signal },
-      { requirePayment: true },
-    )
-    await expect(prepared.payment.pay()).rejects.toBe(abortReason)
+    await expect(
+      mppx.fetch('https://example.com/resource', { signal: controller.signal }),
+    ).rejects.toBe(abortReason)
 
     expect(authorizations).toEqual([{ amount: 1_000_000n, committed: false, released: true }])
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  test('accepts a settled replacement Zone credential on prepareRequest when the live fee exceeds maxPayment', async () => {
+  test('accepts a settled replacement Zone credential when the live fee exceeds maxPayment', async () => {
     const c = await challenge()
     const otherOffer = await challenge({ id: 'other-offer-id' })
     const harness = settledZoneHarness({ initialFee: 5n })
@@ -3108,14 +3099,11 @@ describe('tempo.charge client zone withdrawal fee', () => {
         },
       ],
       methods: [method],
+      onChallenge: async () => replacement,
       polyfill: false,
     })
-    mppx.onChallengeReceived(async () => replacement)
 
-    const prepared = await mppx.prepareRequest('https://example.com/resource', undefined, {
-      requirePayment: true,
-    })
-    const response = await prepared.payment.pay()
+    const response = await mppx.fetch('https://example.com/resource')
     expect(response.status).toBe(200)
     expect(budget.spent().amount).toBe(1_000_005n)
     expect(budget.reserved().amount).toBe(0n)

@@ -453,13 +453,13 @@ async function createHarness(options?: {
     methods: [
       tempo_server.charge({
         account: accounts[0],
-        currency: asset,
+        currencies: [asset],
         chainId: testClient.chain.id,
         getClient: () => testClient,
       }),
       tempo_server.session({
         account: accounts[0],
-        currency: asset,
+        currencies: [asset],
         chainId: testClient.chain.id,
         getClient: () => testClient,
         store: sessionBackingStore,

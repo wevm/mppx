@@ -36,6 +36,8 @@ import type * as Types from '../Types.js'
  * ```
  */
 export function verifier(config: verifier.Config): Identity.Verifier<Types.Verified> {
+  if (typeof config.audience !== 'string')
+    throw new TypeError("Attestation audience must be a string: pass the server's origin.")
   const issuer = config.issuer.replace(/\/+$/, '')
   if (!Token.isIssuer(issuer))
     throw new TypeError('Attestation issuer must be an https URL (http only on localhost).')
@@ -50,9 +52,7 @@ export function verifier(config: verifier.Config): Identity.Verifier<Types.Verif
   return {
     headers: { request: [Constants.header], response: [Constants.requiredHeader] },
     async verify(request) {
-      const audience = origin(
-        typeof config.audience === 'function' ? config.audience(request) : config.audience,
-      )
+      const audience = origin(config.audience)
       // At most `maxCandidates` distinct tokens are verified, latest expiry first,
       // so repeated or forged tokens cost a bounded number of signature checks.
       // A stray forged token does not hide a valid one, but whoever controls the
@@ -110,15 +110,6 @@ export function verifier(config: verifier.Config): Identity.Verifier<Types.Verif
 }
 
 export declare namespace verifier {
-  /**
-   * Derives this server's origin from the request.
-   *
-   * @deprecated Pass the origin as a string. A function is only safe where the platform
-   * guarantees the request's host (such as a Cloudflare Worker route): many Node servers build
-   * the URL from the client's `Host` header, which would let another server's attestation through.
-   */
-  type AudienceFunction = (request: Request) => string
-
   type Config = {
     /** Accepted attestation type, such as `email` or `phone`. */
     readonly type: string
@@ -126,9 +117,9 @@ export declare namespace verifier {
     readonly issuer: string
     /**
      * This server's public origin, such as `https://api.example`, which attestations must be
-     * bound to. The function form is deprecated: see {@link AudienceFunction}.
+     * bound to.
      */
-    readonly audience: string | AudienceFunction
+    readonly audience: string
     /** Resolves issuer keys. Defaults to the issuer's JSON Web Key Set. */
     readonly keyResolver?: Types.KeyResolver | undefined
     /** Fetch used for the default JSON Web Key Set resolver. */

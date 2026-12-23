@@ -53,7 +53,7 @@ function methods() {
         request: z.object({ amount: z.string(), currency: z.string() }),
       },
     }),
-    { verify: verify as never },
+    { broadcast: verify as never },
   )
   return { method, verify }
 }
@@ -268,7 +268,7 @@ test('express: a composed route drops only a digest offer whose body reached mpp
         request: z.object({ amount: z.string(), currency: z.string() }),
       },
     }),
-    { verify: vi.fn() as never },
+    { broadcast: vi.fn() as never },
   )
   const mppx = Mppx.create({ methods: [method, other], realm, secretKey })
   const mixed = mppx.compose([method, routeOptions], [other, { amount: '1', currency: 'USD' }])

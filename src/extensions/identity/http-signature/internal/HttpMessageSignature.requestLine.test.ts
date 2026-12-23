@@ -134,7 +134,7 @@ function method() {
         request: z.object({ amount: z.string(), currency: z.string() }),
       },
     }),
-    { verify: (async () => ({}) as never) as never },
+    { broadcast: (async () => ({}) as never) as never },
   )
 }
 

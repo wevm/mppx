@@ -151,55 +151,6 @@ export type Mppx<
     name: name,
     handler: Fetch.ClientEventHandler<FlattenMethods<methods>, name, EventResponseOf<transport>>,
   ): Fetch.Unsubscribe
-  /**
-   * Register a handler for received payment challenges.
-   *
-   * @deprecated Use `mppx.on('challenge.received', handler)`. Returning a credential from the
-   * handler is also deprecated: decide how to pay in `onChallenge`.
-   */
-  onChallengeReceived(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'challenge.received',
-      EventResponseOf<transport>
-    >,
-  ): Fetch.Unsubscribe
-  /**
-   * Register a handler for created credentials.
-   *
-   * @deprecated Use `mppx.on('credential.created', handler)`. Will be removed in a later release.
-   */
-  onCredentialCreated(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'credential.created',
-      EventResponseOf<transport>
-    >,
-  ): Fetch.Unsubscribe
-  /**
-   * Register a handler for failed automatic payment handling.
-   *
-   * @deprecated Use `mppx.on('payment.failed', handler)`. Will be removed in a later release.
-   */
-  onPaymentFailed(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'payment.failed',
-      EventResponseOf<transport>
-    >,
-  ): Fetch.Unsubscribe
-  /**
-   * Register a handler for payment retry responses.
-   *
-   * @deprecated Use `mppx.on('payment.response', handler)`. Will be removed in a later release.
-   */
-  onPaymentResponse(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'payment.response',
-      EventResponseOf<transport>
-    >,
-  ): Fetch.Unsubscribe
 }
 
 /**
@@ -282,46 +233,6 @@ export function create<
   const fetch = Fetch.from<FlattenMethods<methods>>(config_fetch)
 
   if (polyfill) Fetch.polyfill(config_fetch)
-
-  function onChallengeReceived(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'challenge.received',
-      EventResponseOf<transport>
-    >,
-  ) {
-    return events.on('challenge.received', handler)
-  }
-
-  function onCredentialCreated(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'credential.created',
-      EventResponseOf<transport>
-    >,
-  ) {
-    return events.on('credential.created', handler)
-  }
-
-  function onPaymentFailed(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'payment.failed',
-      EventResponseOf<transport>
-    >,
-  ) {
-    return events.on('payment.failed', handler)
-  }
-
-  function onPaymentResponse(
-    handler: Fetch.ClientEventHandler<
-      FlattenMethods<methods>,
-      'payment.response',
-      EventResponseOf<transport>
-    >,
-  ) {
-    return events.on('payment.response', handler)
-  }
 
   async function preparePayment(
     response: Transport.ResponseOf<transport>,
@@ -422,12 +333,11 @@ export function create<
             if (selectedChallenge.expires)
               Expires.assert(selectedChallenge.expires, selectedChallenge.id)
 
-            let checkedCredential: Promise<string> | undefined
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
               (overrideContext) => {
                 const credentialContext = overrideContext ?? context
                 // Spending limits, authorization and funding run before signing.
-                return (checkedCredential = spend.track(
+                return spend.track(
                   (constraints) =>
                     createCredentialForMethod(
                       selectedChallenge,
@@ -438,10 +348,10 @@ export function create<
                       responseUrl && MethodResponse.resourceOf(responseUrl),
                     ),
                   credentialContext,
-                ))
+                )
               },
             )
-            const eventCredential = await events.emit(
+            await events.emit(
               'challenge.received',
               createChallengeReceivedPayload({
                 challenge: selectedChallenge,
@@ -451,16 +361,8 @@ export function create<
                 response: eventResponse,
               }),
             )
-            const credential = eventCredential ?? (await createCredential())
+            const credential = await createCredential()
             Fetch.validateCredentialHeaderValue(credential)
-            // A credential an event handler made itself is checked against the offer it pays
-            // before it is returned. For the selected offer it takes the reservation already
-            // prepared, so funders run once.
-            if (
-              !checkedCredential ||
-              (await checkedCredential.catch(() => undefined)) !== credential
-            )
-              await spend.commitReplacement(credential, challengeSnapshots)
             await events.emit(
               'credential.created',
               createCredentialCreatedPayload({
@@ -634,10 +536,6 @@ export function create<
     methods,
     transport,
     on: events.on,
-    onChallengeReceived,
-    onCredentialCreated,
-    onPaymentFailed,
-    onPaymentResponse,
     preparePayment,
     prepareRequest: prepareRequest as never,
     async createCredential(

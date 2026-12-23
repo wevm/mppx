@@ -17,12 +17,6 @@ export type KnownAsset = Asset & {
   network: EvmNetwork
 }
 
-/**
- * Viem token metadata from `viem/tokens`.
- * @deprecated Use `Token` from `viem/tokens`.
- */
-export type ViemToken = Token
-
 /** Currency accepted by EVM and x402 payment config: any mppx `Currency`, or a known asset. */
 export type Currency = Currency_.Currency | KnownAsset
 
@@ -48,7 +42,7 @@ export declare namespace define {
 }
 
 /** Creates x402 asset metadata from a `viem/tokens` token definition. */
-export function fromToken(token: ViemToken, parameters: fromToken.Parameters): KnownAsset {
+export function fromToken(token: Token, parameters: fromToken.Parameters): KnownAsset {
   const resolved = token(parameters.chainId)
   return define({
     address: resolved.address,
@@ -222,10 +216,7 @@ export function toChainId(network: EvmNetwork): number {
   return Number(network.slice('eip155:'.length))
 }
 
-function withTokenDefaults(
-  transfer: fromToken.Transfer,
-  token: ReturnType<ViemToken>,
-): ExactTransfer {
+function withTokenDefaults(transfer: fromToken.Transfer, token: ReturnType<Token>): ExactTransfer {
   if (transfer.type !== 'eip3009') return transfer
   if (transfer.name) return { ...transfer, name: transfer.name }
   if (!token.name) throw new Error('EIP-3009 token assets require a token name.')

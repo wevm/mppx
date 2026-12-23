@@ -162,10 +162,10 @@ describe('preparePayment', () => {
     const { createCredential, method } = paymentMethod()
     const mppx = Mppx.create({ methods: [method], polyfill: false })
     const events: string[] = []
-    mppx.onChallengeReceived(({ challenge }) => {
+    mppx.on('challenge.received', ({ challenge }) => {
       events.push(`challenge:${challenge.id}`)
     })
-    mppx.onCredentialCreated(({ challenge }) => {
+    mppx.on('credential.created', ({ challenge }) => {
       events.push(`credential:${challenge.id}`)
     })
     const challenge = paymentChallenge('selected')
@@ -274,10 +274,10 @@ describe('preparePayment', () => {
       { headers: { 'content-type': 'text/event-stream', 'x-context': 'preserved' } },
     )
     const snapshots: Response[] = []
-    mppx.onChallengeReceived(({ response }) => {
+    mppx.on('challenge.received', ({ response }) => {
       snapshots.push(response)
     })
-    mppx.onCredentialCreated(({ response }) => {
+    mppx.on('credential.created', ({ response }) => {
       if (!response) throw new Error('Missing payment response context')
       snapshots.push(response)
     })
@@ -390,7 +390,7 @@ describe('preparePayment', () => {
     const { createCredential, method } = paymentMethod()
     const mppx = Mppx.create({ methods: [method], polyfill: false })
     const paymentFailed = vi.fn()
-    mppx.onPaymentFailed(paymentFailed)
+    mppx.on('payment.failed', paymentFailed)
     const challenge = {
       ...paymentChallenge('expiring'),
       expires: '2026-01-01T00:00:01.000Z',
@@ -889,15 +889,15 @@ describe('createCredential', () => {
       polyfill: false,
       methods: [method],
     })
-    mppx.onCredentialCreated((payload) => {
+    mppx.on('credential.created', (payload) => {
       events.push(`credential:${payload.credential.startsWith('Payment ')}`)
     })
-    const offCredential = mppx.onCredentialCreated(() => {
+    const offCredential = mppx.on('credential.created', () => {
       events.push('removed')
     })
-    const offChallenge = mppx.onChallengeReceived((payload) => {
+    const offChallenge = mppx.on('challenge.received', async (payload) => {
       events.push(`runtime:${payload.method.intent}`)
-      return payload.createCredential()
+      await payload.createCredential()
     })
     mppx.on('*', (event) => {
       events.push(`*:${event.name}`)
@@ -933,6 +933,51 @@ describe('createCredential', () => {
       'credential:true',
       '*:credential.created',
     ])
+  })
+
+  test('behavior: a challenge.received handler returning createCredential() pays once', async () => {
+    const createCredential = vi.fn(async ({ challenge }) =>
+      Credential.serialize({
+        challenge,
+        payload: { signature: '0xsignature', type: 'transaction' },
+      }),
+    )
+    const method = Method.toClient(Methods.charge, { createCredential })
+    const mppx = Mppx.create({
+      polyfill: false,
+      methods: [method],
+    })
+    // A handler written for the earlier API, which sent the Credential it returned.
+    let returned: string | undefined
+    mppx.on('challenge.received', (async ({
+      createCredential,
+    }: {
+      createCredential: () => Promise<string>
+    }) => {
+      returned = await createCredential()
+      return returned
+    }) as never)
+
+    const challenge = Challenge.fromMethod(Methods.charge, {
+      realm,
+      secretKey,
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      request: {
+        amount: '1000',
+        currency: asset,
+        decimals: 6,
+        recipient: '0x1234567890123456789012345678901234567890',
+      },
+    })
+    const response = new Response(null, {
+      status: 402,
+      headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+    })
+
+    const credential = await mppx.createCredential(response)
+
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(credential).toBe(returned)
   })
 
   test('behavior: createCredential memoizes event helper calls', async () => {
@@ -974,41 +1019,13 @@ describe('createCredential', () => {
     expect(createCredential).toHaveBeenCalledTimes(1)
   })
 
-  test('behavior: createCredential validates event credentials', async () => {
-    const mppx = Mppx.create({
-      polyfill: false,
-      methods: [tempo({ account: accounts[1], getClient: () => client })],
-    })
-    mppx.onChallengeReceived(() => 'Payment invalid\r\nX-Injected: true')
-
-    const challenge = Challenge.fromMethod(Methods.charge, {
-      realm,
-      secretKey,
-      expires: new Date(Date.now() + 60_000).toISOString(),
-      request: {
-        amount: '1000',
-        currency: asset,
-        decimals: 6,
-        recipient: '0x1234567890123456789012345678901234567890',
-      },
-    })
-    const response = new Response(null, {
-      status: 402,
-      headers: {
-        'WWW-Authenticate': Challenge.serialize(challenge),
-      },
-    })
-
-    await expect(mppx.createCredential(response)).rejects.toThrow('illegal newline')
-  })
-
   test('behavior: throws when method not found', async () => {
     const events: string[] = []
     const mppx = Mppx.create({
       polyfill: false,
       methods: [tempo({ account: accounts[1], getClient: () => client })],
     })
-    mppx.onPaymentFailed((payload) => {
+    mppx.on('payment.failed', (payload) => {
       events.push(
         `failed:${payload.challenge === undefined}:${payload.challenges?.length}:${payload.error instanceof Error}`,
       )
@@ -1444,7 +1461,7 @@ describe('createCredential', () => {
       },
     }
     const seen: unknown[] = []
-    mppx.onChallengeReceived((event) => {
+    mppx.on('challenge.received', (event) => {
       seen.push(event.response)
     })
 
@@ -1458,7 +1475,7 @@ const server = Mppx_server.create({
   methods: [
     tempo_server.charge({
       chainId: client.chain.id,
-      currency: asset,
+      currencies: [asset],
       getClient: () => client,
       recipient: accounts[0].address,
     }),

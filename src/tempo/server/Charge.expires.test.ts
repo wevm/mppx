@@ -22,7 +22,7 @@ function create(parameters: { feePayer?: boolean } = {}) {
       tempo.charge({
         ...(sponsored ? { feePayer: 'https://sponsor.example.com' } : {}),
         chainId: 42431,
-        currency,
+        currencies: [currency],
         getClient: () => client,
         recipient,
       }),
@@ -99,7 +99,7 @@ describe('sponsored challenge expiry floor', () => {
   test('does not apply the issuance floor to an echoed credential', async () => {
     const [method] = tempo.charge({
       chainId: 42431,
-      currency,
+      currencies: [currency],
       feePayer: 'https://sponsor.example.com',
       getClient: () => client,
       recipient,

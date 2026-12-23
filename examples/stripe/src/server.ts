@@ -20,7 +20,7 @@ function createMppx(env: Env) {
   return Mppx.create({
     secretKey: env.MPP_SECRET_KEY,
     methods: [
-      stripe.charge({
+      stripe.spt({
         client: new Stripe(env.STRIPE_SECRET_KEY),
         html: {
           createTokenUrl: '/api/create-spt',

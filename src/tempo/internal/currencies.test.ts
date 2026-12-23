@@ -47,7 +47,12 @@ describe('resolve', () => {
   test('deduplicates addresses across strings and definitions, preserving first occurrence', () => {
     expect(
       resolve({
-        currencies: [tokens.usdc, ousd, tokens.ousd.toLowerCase(), tokens.usdc.toLowerCase()],
+        currencies: [
+          tokens.usdc,
+          ousd,
+          tokens.ousd.toLowerCase() as `0x${string}`,
+          tokens.usdc.toLowerCase() as `0x${string}`,
+        ],
       }),
     ).toEqual(resolve({ currencies: [tokens.usdc, tokens.ousd] }))
   })
@@ -108,7 +113,10 @@ describe('resolve', () => {
       parameters: { currencies: [ousd], chainId: 31337 },
       message: 'No accepted USD currencies for chain 31337',
     },
-    { parameters: { currencies: ['invalid'] }, message: 'Invalid Tempo currency address' },
+    {
+      parameters: { currencies: ['invalid' as `0x${string}`] },
+      message: 'Invalid Tempo currency address',
+    },
     {
       parameters: { currencies: [ousd], decimals: 18 },
       message: 'must match each token definition',

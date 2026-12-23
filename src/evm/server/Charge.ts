@@ -26,6 +26,7 @@ export function charge(
   parameters: charge.NativeConfig,
 ): Method.Server<typeof Methods.charge, charge.Defaults, ServerTransport.Http>
 export function charge(parameters: charge.NativeConfig): Method.AnyServer {
+  Method.assertNoOnPaymentSuccess('evm/charge', parameters)
   const config = resolveConfig(parameters)
   const paths = createPaths(config)
   const transport = httpTransport(paths)
@@ -35,7 +36,6 @@ export function charge(parameters: charge.NativeConfig): Method.AnyServer {
     {
       ...(config.x402.siwx ? { authorize: siwxAuthorize(config.x402.siwx) } : {}),
       canOffer: parameters.canOffer,
-      onPaymentSuccess: parameters.onPaymentSuccess,
       defaults: {
         chainId: config.chainId,
         currency: config.currency,

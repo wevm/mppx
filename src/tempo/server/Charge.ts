@@ -83,6 +83,14 @@ export function charge<const parameters extends charge.Parameters>(
     charge.Parameters
   >,
 ): Method.Server<typeof Methods.charge, charge.DeriveDefaults<parameters>> {
+  Method.assertNoOnPaymentSuccess('tempo/charge', parameters)
+  Method.assertNoRemovedOptions('tempo/charge', parameters, {
+    zoneCredentialGraceMs: 'Use credentialGraceMs.',
+  })
+  Method.assertNoRemovedOptions('tempo/charge feePayerPolicy', parameters.feePayerPolicy, {
+    maxInFlightReservations: 'Use sponsorBudget.',
+    maxInFlightTotalFee: 'Use sponsorBudget.',
+  })
   const {
     machineTokenEnabled,
     allowedFeeTokens: configuredAllowedFeeTokens,
@@ -108,7 +116,7 @@ export function charge<const parameters extends charge.Parameters>(
   // gas for a revert.
   const simulateBeforeBroadcast =
     parameters.simulateBeforeBroadcast !== false || !waitForConfirmation
-  const credentialGraceMs = parameters.credentialGraceMs ?? parameters.zoneCredentialGraceMs ?? 0
+  const credentialGraceMs = parameters.credentialGraceMs ?? 0
   if (
     !Number.isFinite(credentialGraceMs) ||
     credentialGraceMs < 0 ||
@@ -163,16 +171,10 @@ export function charge<const parameters extends charge.Parameters>(
       'Tempo charge requires a custom store with atomic releaseClaim support. Migrate the store before use.',
     )
   const store = Store.from(rawStore, { keyPrefix: storeKeyPrefix })
-  const {
-    maxInFlightReservations: legacyMaxInFlightReservations,
-    maxInFlightTotalFee: legacyMaxInFlightTotalFee,
-    ...transactionFeePayerPolicy
-  } = feePayerPolicy ?? {}
+  const transactionFeePayerPolicy = feePayerPolicy ?? {}
   const sponsorBudgetConfig = sponsorBudget === false ? undefined : (sponsorBudget ?? {})
-  const maxInFlightReservations =
-    sponsorBudgetConfig?.maxInFlightReservations ?? legacyMaxInFlightReservations ?? 100
-  const configuredMaxInFlightTotalFee =
-    sponsorBudgetConfig?.maxInFlightTotalFee ?? legacyMaxInFlightTotalFee
+  const maxInFlightReservations = sponsorBudgetConfig?.maxInFlightReservations ?? 100
+  const configuredMaxInFlightTotalFee = sponsorBudgetConfig?.maxInFlightTotalFee
   // A policy that allows no sponsored fee derives a zero default, which only rules out sponsorship.
   const maxInFlightTotalFee =
     configuredMaxInFlightTotalFee ?? FeePayer.maxPolicyTotalFee(transactionFeePayerPolicy) * 10n
@@ -775,7 +777,6 @@ export function charge<const parameters extends charge.Parameters>(
   type Defaults = charge.DeriveDefaults<parameters>
   const method = Method.toServer<typeof Methods.charge, Defaults>(Methods.charge, {
     canOffer: parameters.canOffer,
-    onPaymentSuccess: parameters.onPaymentSuccess,
     defaults: {
       machineTokenEnabled,
       amount,
@@ -1634,10 +1635,6 @@ export declare namespace charge {
      * @default 0
      */
     credentialGraceMs?: number | undefined
-    /**
-     * @deprecated Use `credentialGraceMs`, which this sets when `credentialGraceMs` is not given.
-     */
-    zoneCredentialGraceMs?: number | undefined
   } & Client.getResolver.Parameters &
     Account.resolve.Parameters &
     Defaults &
@@ -1652,19 +1649,7 @@ export declare namespace charge {
     }
   >
 
-  type FeePayerPolicy = Partial<FeePayer.Policy> & {
-    /**
-     * Maximum number of sponsored transactions awaiting a terminal receipt.
-     * @deprecated Use `sponsorBudget.maxInFlightReservations`.
-     */
-    maxInFlightReservations?: number | undefined
-    /**
-     * Maximum aggregate declared fee exposure awaiting terminal receipts.
-     *
-     * @deprecated Use `sponsorBudget.maxInFlightTotalFee`.
-     */
-    maxInFlightTotalFee?: bigint | undefined
-  }
+  type FeePayerPolicy = Partial<FeePayer.Policy>
 
   type SponsorBudgetConfig = {
     /** Maximum number of sponsored transactions awaiting a terminal receipt. @default 100 */

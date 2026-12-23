@@ -1,6 +1,7 @@
 import type * as Challenge from '../../../Challenge.js'
 import * as Constants from '../../../Constants.js'
 import * as Credential from '../../../Credential.js'
+import * as Method from '../../../Method.js'
 import {
   createSessionReceipt,
   deserializeSessionReceipt,
@@ -17,7 +18,6 @@ import {
 } from '../precompile/Protocol.js'
 import * as ChannelStore from './ChannelStore.js'
 import type { MeteredStreamOptions, SessionController } from './MeteredStream.js'
-import type { SettleChargedSessionChannel } from './Settlement.js'
 export type { SessionController } from './MeteredStream.js'
 export type { Socket } from './Transports.js'
 import { meterIterable } from './MeteredStream.js'
@@ -107,6 +107,9 @@ type ServeRuntime = {
  * HTTP-specific context beyond the `Authorization` header.
  */
 export async function serve(options: serve.Options): Promise<void> {
+  Method.assertNoRemovedOptions('tempo.Ws.serve', options, {
+    settleScheduled: 'Use onChargeCommitted.',
+  })
   const {
     amount: expectedAmount,
     generate,
@@ -194,7 +197,7 @@ export async function serve(options: serve.Options): Promise<void> {
         tickCost: context.tickCost,
         generate,
         beforeCharge: () => options.beforeCharge?.(context.channelId),
-        onChargeCommitted: options.onChargeCommitted ?? options.settleScheduled,
+        onChargeCommitted: options.onChargeCommitted,
         pollIntervalMs,
         signal: abortController.signal,
         emitNeedVoucher: (message) => sendFrame(message),
@@ -392,8 +395,6 @@ export declare namespace serve {
     beforeCharge?: ((channelId: StreamContext['channelId']) => void | Promise<void>) | undefined
     /** Callback invoked after each nonzero stream charge is committed. */
     onChargeCommitted?: MeteredStreamOptions['onChargeCommitted']
-    /** @deprecated Use `onChargeCommitted`. */
-    settleScheduled?: SettleChargedSessionChannel | undefined
     /** Whether the client connected over TLS, to this server or to a TLS-terminating proxy.
      *  Synthetic requests then go to `https:`, so a route with `requireHttps` accepts in-band
      *  Credentials; `false` sends them to `http:`. Synthetic requests carry no forwarding

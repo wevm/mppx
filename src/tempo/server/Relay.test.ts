@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
+import { validateAndBroadcast } from '~test/Method.js'
 
 import * as Challenge from '../../Challenge.js'
 import * as Credential from '../../Credential.js'
@@ -18,7 +19,11 @@ const credential = {
     intent: 'charge',
     method: 'tempo',
     realm,
-    request: { amount: '100', currency: '0x123', recipient: '0x456' },
+    request: {
+      amount: '100',
+      currency: '0x1230000000000000000000000000000000000000',
+      recipient: '0x456',
+    },
   },
   payload: { signature: '0x1234', type: 'transaction' },
   source: 'did:pkh:eip155:42431:0x123',
@@ -40,7 +45,7 @@ function mockRelay(handler: RelayHandler): typeof globalThis.fetch {
 
 function methods(fetch: typeof globalThis.fetch, url = apiBaseUrl) {
   return tempo({
-    currency: '0x123',
+    currencies: ['0x1230000000000000000000000000000000000000'],
     machineTokenEnabled: true,
     recipient: '0x456',
     relay: { apiBaseUrl: url, apiKey: 'tempo_api_key', fetch },
@@ -107,11 +112,11 @@ describe('relay boundary', () => {
   test('rejects a Zone credential grace, which a relay cannot check', () => {
     expect(() =>
       tempo.charge({
-        currency: '0x20c0000000000000000000000000000000000001',
+        currencies: ['0x20c0000000000000000000000000000000000001'],
         recipient: '0x2222222222222222222222222222222222222222',
         relay: { apiKey: 'tempo_api_key' },
         testnet: true,
-        zoneCredentialGraceMs: 60_000,
+        credentialGraceMs: 60_000,
       }),
     ).toThrow('`credentialGraceMs` is not supported with `relay`.')
   })
@@ -121,7 +126,7 @@ describe('relay boundary', () => {
     (options) => {
       expect(() =>
         tempo.charge({
-          currency: '0x20c0000000000000000000000000000000000001',
+          currencies: ['0x20c0000000000000000000000000000000000001'],
           recipient: '0x2222222222222222222222222222222222222222',
           relay: { apiKey: 'tempo_api_key' },
           testnet: true,
@@ -137,7 +142,12 @@ describe('relay boundary', () => {
 
     const result = await method.validate!({
       credential,
-      request: { amount: '1', currency: '0x123', decimals: 6, recipient: '0x456' },
+      request: {
+        amount: '1',
+        currency: '0x1230000000000000000000000000000000000000',
+        decimals: 6,
+        recipient: '0x456',
+      },
     } as never)
 
     expect(result).toMatchObject({
@@ -167,7 +177,7 @@ describe('relay boundary', () => {
   test('uses the default Tempo API base URL and omits an absent source', async () => {
     const fetch = mockRelay(() => Response.json({ success: true }))
     const [method] = tempo({
-      currency: '0x123',
+      currencies: ['0x1230000000000000000000000000000000000000'],
       recipient: '0x456',
       relay: { apiKey: 'tempo_api_key', fetch },
     })
@@ -246,7 +256,7 @@ describe('relay boundary', () => {
     const pushedCredential = { ...credential, payload: pushedPayload }
 
     await expect(
-      method.verify({
+      validateAndBroadcast(method, {
         credential: pushedCredential,
         request: credential.challenge.request,
       } as never),
@@ -309,27 +319,14 @@ describe('relay boundary', () => {
         credential: { ...credential, payload: { ...credential.payload, type } },
         request: credential.challenge.request,
       } as never
-      const results = await Promise.allSettled([method.verify!(input), method.verify!(input)])
+      const results = await Promise.allSettled([
+        validateAndBroadcast(method, input),
+        validateAndBroadcast(method, input),
+      ])
       expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
       expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1)
     },
   )
-
-  test('preserves the legacy combined verify hook', async () => {
-    const calls: string[] = []
-    const fetch = mockRelay((url) => {
-      calls.push(url.pathname)
-      return url.pathname === '/v1/mpp/validate'
-        ? Response.json({ success: true })
-        : successReceipt()
-    })
-    const [method] = methods(fetch)
-
-    await expect(
-      method.verify({ credential, request: credential.challenge.request } as never),
-    ).resolves.toMatchObject({ method: 'tempo', status: 'success' })
-    expect(calls).toEqual(['/v1/mpp/validate', '/v1/mpp/broadcast'])
-  })
 
   test.each([
     ['validate', () => Promise.reject(new TypeError('relay DNS failure'))],

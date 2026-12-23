@@ -49,13 +49,13 @@ function mockReceipt(name: string) {
 }
 
 const alphaMethod = Method.toServer(mockChargeA, {
-  async verify() {
+  async broadcast() {
     return mockReceipt('alpha')
   },
 })
 
 const betaMethod = Method.toServer(mockChargeB, {
-  async verify() {
+  async broadcast() {
     return mockReceipt('beta')
   },
 })
@@ -69,7 +69,7 @@ const alphaMethodWithExtension = Method.toServer<
   extensions: {
     renew: () => 'renewed',
   },
-  async verify() {
+  async broadcast() {
     return mockReceipt('alpha')
   },
 })

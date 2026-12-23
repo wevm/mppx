@@ -69,9 +69,9 @@ export declare namespace verifier {
     readonly issuer: string
     /**
      * This server's public origin, such as `https://api.example`, which attestations must be
-     * bound to. The function form is deprecated: see `Attestation.Server.verifier.AudienceFunction`.
+     * bound to.
      */
-    readonly audience: string | Attestation.verifier.AudienceFunction
+    readonly audience: string
     /**
      * Accepted World IdP authentication classes (`Constants.acr`). Defaults to any the issuer
      * attests.

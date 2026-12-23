@@ -72,7 +72,6 @@ test('tempo.session() accepts getClient and feePayer without casts', () => {
     },
     sse: true,
     settlementSchedule: { amount: '0.01' },
-    onSessionSettlement: async () => {},
   })
 
   expectTypeOf(session).toHaveProperty('name')
@@ -154,7 +153,6 @@ test('additional() accepts tempo.session and base with full params', async () =>
       session: {
         sse: true,
         settlementSchedule: { amount: '0.01' },
-        onSessionSettlement: async () => {},
         getClient: () => ({}) as Client,
       },
     },

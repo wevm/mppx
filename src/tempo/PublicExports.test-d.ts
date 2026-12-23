@@ -130,21 +130,16 @@ test('tempo session public barrel hides internal session drivers', () => {
   expectTypeOf<SessionServerPublic>().not.toHaveProperty('Chain')
 })
 
-test('tempo legacy namespace retains channel primitives only', () => {
+test('tempo exposes no legacy session namespace', () => {
   type LegacySessionPublic = typeof import('./legacy/session/index.js')
-  type LegacyNamespacePublic = typeof import('./legacy/index.js')
 
-  expectTypeOf(Tempo.SessionLegacy.Session.Chain).toBeObject()
-  expectTypeOf(Tempo.SessionLegacy.Session.Channel).toBeObject()
-  expectTypeOf(Tempo.SessionLegacy.Session.Voucher).toBeObject()
+  expectTypeOf<typeof Tempo>().not.toHaveProperty('SessionLegacy')
 
   expectTypeOf<typeof Client>().not.toHaveProperty('sessionLegacy')
   expectTypeOf<typeof Client>().not.toHaveProperty('sessionLegacyManager')
   expectTypeOf<typeof TempoClient>().not.toHaveProperty('sessionLegacy')
   expectTypeOf<typeof TempoClient>().not.toHaveProperty('sessionLegacyManager')
   expectTypeOf(TempoClient.tempo).not.toHaveProperty('sessionLegacy')
-  expectTypeOf<LegacyNamespacePublic>().not.toHaveProperty('Client')
-  expectTypeOf<LegacyNamespacePublic>().not.toHaveProperty('Server')
   expectTypeOf<LegacySessionPublic>().not.toHaveProperty('ChannelStore')
   expectTypeOf<LegacySessionPublic>().not.toHaveProperty('Receipt')
   expectTypeOf<LegacySessionPublic>().not.toHaveProperty('Sse')

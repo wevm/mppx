@@ -1,7 +1,3 @@
-/** @deprecated Use `assets` instead. */
-export * as Assets from './Assets.js'
-/** @deprecated Use `chains` instead. */
-export * as Chains from './Chains.js'
 export * as Methods from './Methods.js'
 export * as Types from './Types.js'
 export * as assets from './Assets.js'

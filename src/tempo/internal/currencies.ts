@@ -10,8 +10,8 @@ export type Currency = Currency_.Currency
 export function resolve(parameters: {
   chainId?: number | undefined
   testnet?: boolean | undefined
-  /** Accepted currencies. A plain string is a token address (the deprecated `currency` option). */
-  currencies?: readonly (Currency | (string & {}))[] | undefined
+  /** Accepted currencies. */
+  currencies?: readonly Currency[] | undefined
   decimals?: number | undefined
 }) {
   const chainId =

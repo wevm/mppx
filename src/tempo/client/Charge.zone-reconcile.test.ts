@@ -148,7 +148,7 @@ async function challenge(request: Record<string, unknown> = {}, grace = true) {
       tempo.charge({
         account: merchant,
         credentialGraceMs: grace ? 5 * 60_000 : 0,
-        currency,
+        currencies: [currency],
         getClient: () => l1,
         testnet: true,
         zones: [3],

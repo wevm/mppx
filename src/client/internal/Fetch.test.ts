@@ -1424,7 +1424,7 @@ describe('Fetch.from: 402 retry path', () => {
     expect(new Headers(calls[0]!.init?.headers).get('Authorization')).toBeNull()
   })
 
-  test('emits client events and allows challenge handler to provide credential', async () => {
+  test('emits client events', async () => {
     const events: string[] = []
     const createCredential = vi.fn(async () => 'method-credential')
     let callCount = 0
@@ -1443,7 +1443,6 @@ describe('Fetch.from: 402 retry path', () => {
     })
     eventDispatcher.on('challenge.received', async (payload) => {
       events.push(`challenge:${payload.challenge.id}`)
-      return 'event-credential'
     })
     eventDispatcher.on('credential.created', (payload) => {
       events.push(`credential:${payload.credential}`)
@@ -1463,53 +1462,17 @@ describe('Fetch.from: 402 retry path', () => {
     const response = await fetch('https://example.com/api')
 
     expect(response.status).toBe(200)
-    expect(createCredential).not.toHaveBeenCalled()
+    expect(createCredential).toHaveBeenCalledOnce()
     const retryHeaders = new Headers((calls[1]!.init as RequestInit).headers)
-    expect(retryHeaders.get('Authorization')).toBe('event-credential')
+    expect(retryHeaders.get('Authorization')).toBe('method-credential')
     expect(events).toEqual([
       'challenge:abc',
       '*:challenge.received',
-      'credential:event-credential',
+      'credential:method-credential',
       '*:credential.created',
       'response:200',
       '*:payment.response',
     ])
-  })
-
-  test('uses the first challenge event credential', async () => {
-    const events: string[] = []
-    const createCredential = vi.fn(async () => 'method-credential')
-    const method = { ...noopMethod, createCredential }
-    let callCount = 0
-    const calls: { init: RequestInit | undefined }[] = []
-    const mockFetch: typeof globalThis.fetch = async (_input, init) => {
-      calls.push({ init })
-      callCount++
-      if (callCount === 1) return make402()
-      return new Response('OK', { status: 200 })
-    }
-    const eventDispatcher = Fetch.createEventDispatcher<[typeof method]>()
-    eventDispatcher.on('challenge.received', () => {
-      events.push('first')
-      return 'first-credential'
-    })
-    eventDispatcher.on('challenge.received', () => {
-      events.push('second')
-      return 'second-credential'
-    })
-
-    const fetch = Fetch.from({
-      eventDispatcher,
-      fetch: mockFetch,
-      methods: [method],
-    })
-
-    await fetch('https://example.com/api')
-
-    expect(createCredential).not.toHaveBeenCalled()
-    const retryHeaders = new Headers((calls[1]!.init as RequestInit).headers)
-    expect(retryHeaders.get('Authorization')).toBe('first-credential')
-    expect(events).toEqual(['first'])
   })
 
   test('does not emit payment.response for non-ok retry responses', async () => {
@@ -1854,34 +1817,6 @@ describe('Fetch.from: 402 retry path', () => {
     expect(reconciled).toEqual(['reconciled'])
   })
 
-  test('ignores empty challenge event credentials and continues handlers', async () => {
-    const createCredential = vi.fn(async () => 'method-credential')
-    const method = { ...noopMethod, createCredential }
-    let callCount = 0
-    const calls: { init: RequestInit | undefined }[] = []
-    const mockFetch: typeof globalThis.fetch = async (_input, init) => {
-      calls.push({ init })
-      callCount++
-      if (callCount === 1) return make402()
-      return new Response('OK', { status: 200 })
-    }
-    const eventDispatcher = Fetch.createEventDispatcher<[typeof method]>()
-    eventDispatcher.on('challenge.received', () => '')
-    eventDispatcher.on('challenge.received', () => 'second-credential')
-
-    const fetch = Fetch.from({
-      eventDispatcher,
-      fetch: mockFetch,
-      methods: [method],
-    })
-
-    await fetch('https://example.com/api')
-
-    expect(createCredential).not.toHaveBeenCalled()
-    const retryHeaders = new Headers((calls[1]!.init as RequestInit).headers)
-    expect(retryHeaders.get('Authorization')).toBe('second-credential')
-  })
-
   test('memoizes createCredential across wildcard observers and fallback', async () => {
     const createCredential = vi.fn(async () => 'method-credential')
     const method = { ...noopMethod, createCredential }
@@ -1905,6 +1840,58 @@ describe('Fetch.from: 402 retry path', () => {
     await fetch('https://example.com/api')
 
     expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test('sends a Credential a challenge.received handler created without asking onChallenge', async () => {
+    const createCredential = vi.fn(async () => 'method-credential')
+    const method = { ...noopMethod, createCredential }
+    const authorizations: (string | null)[] = []
+    const mockFetch: typeof globalThis.fetch = async (_input, init) => {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      authorizations.push(authorization)
+      if (!authorization) return make402()
+      return new Response('OK', { status: 200 })
+    }
+    const eventDispatcher = Fetch.createEventDispatcher<[typeof method]>()
+    eventDispatcher.on('challenge.received', async (payload) => {
+      await payload.createCredential()
+    })
+
+    const onChallenge = vi.fn(async () => false as const)
+    const fetch = Fetch.from({
+      eventDispatcher,
+      fetch: mockFetch,
+      methods: [method],
+      onChallenge,
+    })
+
+    const response = await fetch('https://example.com/api')
+
+    expect(response.status).toBe(200)
+    expect(createCredential).toHaveBeenCalledTimes(1)
+    expect(onChallenge).not.toHaveBeenCalled()
+    expect(authorizations).toEqual([null, 'method-credential'])
+  })
+
+  test('returns the 402 when onChallenge declines and no handler created a Credential', async () => {
+    const createCredential = vi.fn(async () => 'method-credential')
+    const method = { ...noopMethod, createCredential }
+    const eventDispatcher = Fetch.createEventDispatcher<[typeof method]>()
+    const received = vi.fn()
+    eventDispatcher.on('challenge.received', received)
+
+    const fetch = Fetch.from({
+      eventDispatcher,
+      fetch: async () => make402(),
+      methods: [method],
+      onChallenge: async () => false,
+    })
+
+    const response = await fetch('https://example.com/api')
+
+    expect(response.status).toBe(402)
+    expect(received).toHaveBeenCalledTimes(1)
+    expect(createCredential).not.toHaveBeenCalled()
   })
 
   test('does not expose live challenges or init headers to observers', async () => {

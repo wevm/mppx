@@ -23,7 +23,7 @@ function createRoute(options: { granted?: readonly string[] } = {}) {
   const mppx = Mppx.create({
     methods: [
       evm({
-        currency: evm.assets.baseSepolia.USDC,
+        currencies: [evm.assets.baseSepolia.USDC],
         recipient,
         x402: {
           facilitator: {
@@ -316,7 +316,7 @@ describe('x402 sign-in-with-x', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -362,7 +362,7 @@ describe('Siwx grant', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -400,7 +400,7 @@ describe('Siwx grant', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -441,7 +441,7 @@ describe('Siwx grant', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator: {
@@ -727,8 +727,8 @@ describe('x402 sign-in-with-x in composed routes', () => {
     const siwx = { grant: () => true, origin, store }
     const mppx = Mppx.create({
       methods: [
-        evm({ currency: evm.assets.baseSepolia.USDC, recipient, x402: { facilitator, siwx } }),
-        evm({ currency: evm.assets.base.USDC, recipient, x402: { facilitator, siwx } }),
+        evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator, siwx } }),
+        evm({ currencies: [evm.assets.base.USDC], recipient, x402: { facilitator, siwx } }),
       ],
       secretKey,
     })
@@ -759,7 +759,7 @@ describe('x402 sign-in-with-x in composed routes', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator,
@@ -767,7 +767,7 @@ describe('x402 sign-in-with-x in composed routes', () => {
           },
         }),
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: account.address,
           x402: { facilitator, siwx: { grant: () => (grants.push('grant'), true), origin, store } },
         }),
@@ -799,12 +799,12 @@ describe('x402 sign-in-with-x in composed routes', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: { facilitator, siwx: { grant: () => false, origin, store: Store.memory() } },
         }),
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: account.address,
           x402: { facilitator, siwx: { grant: () => true, origin, store: Store.memory() } },
         }),
@@ -833,7 +833,7 @@ describe('x402 sign-in-with-x in composed routes', () => {
     const mppx = Mppx.create({
       methods: [
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient,
           x402: {
             facilitator,
@@ -841,7 +841,7 @@ describe('x402 sign-in-with-x in composed routes', () => {
           },
         }),
         evm({
-          currency: evm.assets.baseSepolia.USDC,
+          currencies: [evm.assets.baseSepolia.USDC],
           recipient: account.address,
           x402: {
             facilitator,

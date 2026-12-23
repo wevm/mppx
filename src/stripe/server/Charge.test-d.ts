@@ -8,7 +8,7 @@ const client = {} as StripeClient
 const secretKey = 'test-secret-key-test-secret-key-32'
 
 test('accepts a typed constructor canOffer policy', () => {
-  stripe.charge({
+  stripe.spt({
     client,
     canOffer({ input, request }) {
       expectTypeOf(input).toEqualTypeOf<Request>()
@@ -25,7 +25,7 @@ test('accepts a typed constructor canOffer policy', () => {
 test('requires request fields not configured as Stripe defaults', () => {
   const server = Mppx.create({
     methods: [
-      stripe.charge({
+      stripe.spt({
         client,
         networkId: 'internal',
         paymentMethodTypes: ['card'],
@@ -43,7 +43,7 @@ test('requires request fields not configured as Stripe defaults', () => {
 test('allows request fields configured as Stripe defaults', () => {
   const server = Mppx.create({
     methods: [
-      stripe.charge({
+      stripe.spt({
         client,
         decimals: 2,
         networkId: 'internal',
@@ -60,7 +60,7 @@ test('allows request fields configured as Stripe defaults', () => {
 test('accepts a typed PaymentIntent options resolver', () => {
   const server = Mppx.create({
     methods: [
-      stripe.charge({
+      stripe.spt({
         client,
         networkId: 'internal',
         paymentMethodTypes: ['card'],
@@ -93,7 +93,7 @@ test('does not treat optional properties on widened config as defaults', () => {
     paymentMethodTypes: ['card'],
   }
   const server = Mppx.create({
-    methods: [stripe.charge(parameters)],
+    methods: [stripe.spt(parameters)],
     realm: 'api.example.com',
     secretKey,
   })

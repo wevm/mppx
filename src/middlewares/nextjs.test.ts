@@ -127,7 +127,7 @@ function createChargeHarness(feePayer: boolean) {
       tempo_server.charge({
         chainId: client.chain.id,
         getClient: () => client,
-        currency: asset,
+        currencies: [asset],
         account: accounts[0],
         ...(feePayer ? { feePayer: true } : {}),
       }),
@@ -236,7 +236,7 @@ describe('charge', () => {
         tempo_server.charge({
           account: accounts[0],
           getClient: () => client,
-          ...(isTestnet ? {} : { currency: mainnetCurrency }),
+          ...(isTestnet ? {} : { currencies: [mainnetCurrency] }),
           recipient: accounts[0].address,
           testnet: isTestnet,
         }),
@@ -320,7 +320,7 @@ describe('session', () => {
           chainId: client.chain.id,
           getClient: () => client,
           account: accounts[0],
-          currency: asset,
+          currencies: [asset],
           ...(feePayer ? { feePayer: accounts[1] } : {}),
         } as any),
       ],

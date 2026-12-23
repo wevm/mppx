@@ -5,7 +5,7 @@ import { Method } from './index.js'
 import * as Methods from './tempo/Methods.js'
 
 const method = Method.toServer(Methods.charge, {
-  async verify() {
+  async broadcast() {
     return {
       method: 'tempo',
       reference: '0x123',

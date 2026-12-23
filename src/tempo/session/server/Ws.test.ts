@@ -691,92 +691,35 @@ describe('isows', () => {
     expect(socket.sent.some((message) => message.includes('priced-response'))).toBe(true)
   })
 
-  test.each(['onChargeCommitted', 'settleScheduled'] as const)(
-    'runs %s after each committed charge and before emitting its message',
-    async (hookName) => {
-      const socket = new MockSocket()
-      const store = memoryChannelStore()
-      const committed: Array<{ emitted: number; spent: bigint; units: number }> = []
-      await seedChannel(store, 2n)
-
-      const hook = async (channel: ChannelStore.State) => {
-        committed.push({
-          emitted: socket.sent.filter((message) => Ws.parseMessage(message)?.mpp === 'message')
-            .length,
-          spent: channel.spent,
-          units: channel.units,
-        })
-        return undefined
-      }
-
-      await Ws.serve({
-        socket,
-        store,
-        url: 'ws://example.test/stream',
-        route: acceptingRoute(2n),
-        generate: async function* (stream) {
-          await stream.charge()
-
-          yield 'first'
-          await stream.charge()
-          yield 'second'
-        },
-        ...(hookName === 'onChargeCommitted'
-          ? { onChargeCommitted: hook }
-          : { settleScheduled: hook }),
-      })
-
-      socket.receive(
-        Ws.formatAuthorizationMessage(
-          makeCredential({
-            action: 'open',
-            channelId,
-            cumulativeAmount: '2',
-            signature: `0x${'77'.repeat(65)}`,
-            transaction: '0x01',
-            type: 'transaction',
-          }),
-        ),
-      )
-
-      await sleep(10)
-
-      expect(committed).toEqual([
-        { emitted: 0, spent: 1n, units: 1 },
-        { emitted: 1, spent: 2n, units: 2 },
-      ])
-      expect(
-        socket.sent
-          .map((message) => Ws.parseMessage(message))
-          .filter((message) => message?.mpp === 'message')
-          .map((message) => (message?.mpp === 'message' ? message.data : undefined)),
-      ).toEqual(['first', 'second'])
-    },
-  )
-
-  test('prefers onChargeCommitted over the deprecated settlement callback', async () => {
+  test('runs onChargeCommitted after each committed charge and before emitting its message', async () => {
     const socket = new MockSocket()
     const store = memoryChannelStore()
-    const callbacks: string[] = []
-    await seedChannel(store, 1n)
+    const committed: Array<{ emitted: number; spent: bigint; units: number }> = []
+    await seedChannel(store, 2n)
+
+    const hook = async (channel: ChannelStore.State) => {
+      committed.push({
+        emitted: socket.sent.filter((message) => Ws.parseMessage(message)?.mpp === 'message')
+          .length,
+        spent: channel.spent,
+        units: channel.units,
+      })
+      return undefined
+    }
 
     await Ws.serve({
       socket,
       store,
       url: 'ws://example.test/stream',
-      route: acceptingRoute(1n),
+      route: acceptingRoute(2n),
       generate: async function* (stream) {
         await stream.charge()
 
-        yield 'message'
+        yield 'first'
+        await stream.charge()
+        yield 'second'
       },
-      onChargeCommitted() {
-        callbacks.push('current')
-      },
-      async settleScheduled() {
-        callbacks.push('deprecated')
-        return undefined
-      },
+      onChargeCommitted: hook,
     })
 
     socket.receive(
@@ -784,7 +727,7 @@ describe('isows', () => {
         makeCredential({
           action: 'open',
           channelId,
-          cumulativeAmount: '1',
+          cumulativeAmount: '2',
           signature: `0x${'77'.repeat(65)}`,
           transaction: '0x01',
           type: 'transaction',
@@ -794,7 +737,16 @@ describe('isows', () => {
 
     await sleep(10)
 
-    expect(callbacks).toEqual(['current'])
+    expect(committed).toEqual([
+      { emitted: 0, spent: 1n, units: 1 },
+      { emitted: 1, spent: 2n, units: 2 },
+    ])
+    expect(
+      socket.sent
+        .map((message) => Ws.parseMessage(message))
+        .filter((message) => message?.mpp === 'message')
+        .map((message) => (message?.mpp === 'message' ? message.data : undefined)),
+    ).toEqual(['first', 'second'])
   })
 
   test('closes without emitting a charged message when the post-commit hook fails', async () => {
