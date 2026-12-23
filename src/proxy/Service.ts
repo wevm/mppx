@@ -78,7 +78,7 @@ export type EndpointMetadata = {
   /**
    * Discovery offers emitted in `/openapi.json` instead of the ones derived from the payment
    * handler, for a handler whose price depends on the request. Omit `amount` for a price computed
-   * per request. Discovery is advisory: the handler's 402 Challenge stays authoritative.
+   * per request; discovery publishes it as `null`. The handler's 402 Challenge stays authoritative.
    */
   offers?: readonly Discovery.PaymentOffer[] | undefined
   /** Per-endpoint config overrides passed to request hooks via `ctx`. */
@@ -318,7 +318,7 @@ export function getHandler(endpoint: Endpoint): IntentHandler | undefined {
 export function paymentOf(endpoint: Endpoint): Record<string, unknown> | null {
   const handler = getHandler(endpoint)
   if (handler && typeof endpoint === 'object' && endpoint.offers?.length)
-    return { offers: [...endpoint.offers] }
+    return { offers: endpoint.offers.map((offer) => ({ ...offer, amount: offer.amount ?? null })) }
   if (!handler || !('_internal' in handler)) return null
   const metadata = handler._internal as Metadata.Metadata | undefined
   if (!metadata) return null

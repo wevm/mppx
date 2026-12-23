@@ -6,6 +6,7 @@ import { tempoNetwork } from '~test/config.js'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
 
+import { validate } from '../discovery/Validate.js'
 import { sessionManager } from '../tempo/session/client/SessionManager.js'
 import { deserializeSessionReceipt } from '../tempo/session/precompile/Protocol.js'
 import * as ApiProxy from './Proxy.js'
@@ -373,8 +374,9 @@ describe('create', () => {
     expect(body.paths['/api/v1/internal']).toBeUndefined()
     expect(body.paths['/api/v1/search'].get.parameters).toEqual(parameters)
     expect(body.paths['/api/v1/generate'].post['x-payment-info']).toEqual({
-      offers: [{ currency: asset, intent: 'charge', method: 'tempo' }],
+      offers: [{ amount: null, currency: asset, intent: 'charge', method: 'tempo' }],
     })
+    expect(validate(body).filter((issue) => issue.severity === 'error')).toEqual([])
     // A hidden route still serves requests.
     const res = await fetch(`${proxyServer.url}/api/v1/internal`)
     expect(res.status).toBe(200)

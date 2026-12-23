@@ -1,4 +1,4 @@
-/** Client-side session method, session manager, state machine, and transport drivers. */
+/** Client-side session manager, state machine, and transport drivers. */
 export * as Client from './client/index.js'
 export { deserializeSnapshot, serializeSnapshot } from './Snapshot.js'
 /** Shared TIP-1034 precompile primitives: chain calls, channel IDs, vouchers, ABI, and types. */

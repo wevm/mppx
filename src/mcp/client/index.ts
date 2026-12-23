@@ -1,2 +1,2 @@
-export * as tempo from '../../tempo/client/index.js'
+export { tempo } from '../../tempo/client/Methods.js'
 export * as McpClient from './McpClient.js'

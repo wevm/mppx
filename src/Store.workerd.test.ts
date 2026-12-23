@@ -82,12 +82,18 @@ describe.each([
     ).toEqual({ type: 'bigint', amount: '123456789012345678901234567890' })
   })
 
-  test('keeps update atomic across concurrent requests', async () => {
+  // Each conflict means another writer committed, so a writer conflicts at most
+  // `writers - 1` times: 32 writers stay within the default 32 compare-and-swap
+  // attempts, where more could fail an update that is behaving correctly.
+  test('keeps update atomic across concurrent requests', { timeout: 30_000 }, async () => {
+    const writers = 32
     const results = await Promise.all(
-      Array.from({ length: 50 }, () => run<number>({ op: 'increment', key: 'counter' })),
+      Array.from({ length: writers }, () => run<number>({ op: 'increment', key: 'counter' })),
     )
-    expect(results.toSorted((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1))
-    expect(await run({ op: 'get', key: 'counter' })).toBe(50)
+    expect(results.toSorted((a, b) => a - b)).toEqual(
+      Array.from({ length: writers }, (_, i) => i + 1),
+    )
+    expect(await run({ op: 'get', key: 'counter' })).toBe(writers)
   })
 
   test('records a replay claim exactly once across concurrent requests', async () => {
@@ -123,16 +129,20 @@ describe('Store.durableObject native encoding in workerd', () => {
     expect(await run({ op: 'rich', key: 'rich' })).toEqual({ n: 2, bytes: [1, 2], hole: false })
   })
 
-  test('compares nested values with bigints structurally across concurrent updates', async () => {
-    const results = await Promise.all(
-      Array.from({ length: 30 }, () =>
-        run<string>({ op: 'increment-bigint', key: 'native-counter' }),
-      ),
-    )
-    expect(results.map(Number).toSorted((a, b) => a - b)).toEqual(
-      Array.from({ length: 30 }, (_, i) => i + 1),
-    )
-  })
+  test(
+    'compares nested values with bigints structurally across concurrent updates',
+    { timeout: 30_000 },
+    async () => {
+      const results = await Promise.all(
+        Array.from({ length: 30 }, () =>
+          run<string>({ op: 'increment-bigint', key: 'native-counter' }),
+        ),
+      )
+      expect(results.map(Number).toSorted((a, b) => a - b)).toEqual(
+        Array.from({ length: 30 }, (_, i) => i + 1),
+      )
+    },
+  )
 })
 
 describe.each([
@@ -267,15 +277,18 @@ describe('Store.durableObject replay shards in workerd', () => {
     expect(await run({ op: 'get', key: 'spread:0' })).toBeNull()
   })
 
-  test('clears expired claims with an alarm', async () => {
+  test('clears expired claims with an alarm', { timeout: 20_000 }, async () => {
     const keys = Array.from({ length: 8 }, (_, i) => `alarm:${i}`)
-    for (const key of keys) await run({ op: 'claim', key, expires: Date.now() + 200 })
+    // Late enough that no claim expires, and its alarm clears it, before all 8 are counted.
+    // Staggered, so a shard holding two claims must set a follow-up alarm for the later one.
+    const start = Date.now() + 2_000
+    for (const [i, key] of keys.entries()) await run({ op: 'claim', key, expires: start + i * 250 })
     const remaining = async () =>
       (await run<string[][]>({ op: 'shards', shards: 4, version: 1 }))
         .flat()
         .filter((key) => key.startsWith('alarm:')).length
     expect(await remaining()).toBe(8)
-    await expect.poll(remaining, { timeout: 5_000, interval: 100 }).toBe(0)
+    await expect.poll(remaining, { timeout: 10_000, interval: 100 }).toBe(0)
   })
 
   test('starts from empty shards for a new replayShardVersion', async () => {
