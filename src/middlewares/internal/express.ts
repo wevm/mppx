@@ -53,7 +53,7 @@ export function toRequest(request: ExpressRequest, protocol = request.protocol):
   const parsed = rawBody(request) ?? request.body
   // A body parser can leave a placeholder (such as `{}`) on a request that declared an empty body.
   const body =
-    request.get('content-length') === '0' &&
+    /^0+$/.test(request.get('content-length') ?? '') &&
     request.get('transfer-encoding') === undefined &&
     !NodeRequest.isBodyInit(parsed)
       ? undefined

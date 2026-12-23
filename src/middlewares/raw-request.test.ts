@@ -227,6 +227,34 @@ test('express: a digest route binds no digest to an empty body a parser replaced
   })
   expect(issued.status).toBe(402)
   expect(Challenge.fromResponse(issued).digest).toBeUndefined()
+
+  // `Content-Length: 00` declares an empty body too.
+  const { port } = new URL(server.url)
+  const padded = await new Promise<{ status: number; challenge: string | undefined }>(
+    (resolve, reject) => {
+      const req = http.request(
+        {
+          headers: { 'content-length': '00', 'content-type': 'application/json' },
+          host: '127.0.0.1',
+          method: 'POST',
+          path,
+          port,
+        },
+        (res) => {
+          res.resume()
+          resolve({
+            challenge: res.headers['www-authenticate'] as string | undefined,
+            status: res.statusCode!,
+          })
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    },
+  )
+  expect(padded.status).toBe(402)
+  expect(padded.challenge).toBeDefined()
+  expect(padded.challenge).not.toContain('digest=')
 })
 
 test('express: a composed route drops only a digest offer whose body reached mppx parsed', async () => {
