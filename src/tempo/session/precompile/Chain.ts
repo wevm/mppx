@@ -14,7 +14,7 @@ import { Abis, Addresses, Transaction } from 'viem/tempo'
 
 import { BadRequestError, VerificationFailedError } from '../../../Errors.js'
 import * as FeePayer from '../../internal/fee-payer.js'
-import { resolveFeeToken } from '../../internal/fee-token.js'
+import { defaultFeeBudget, defaultFeeTokens, resolveFeeToken } from '../../internal/fee-token.js'
 import * as ChannelOps from '../server/ChannelOps.js'
 import * as ChannelUtils from './Channel.js'
 import type { ChannelDescriptor } from './Channel.js'
@@ -471,7 +471,7 @@ export async function readbackWithRetry<T>(
 export type ChannelTransactionOptions = {
   /** Account used to send the transaction when the viem client has no default account. */
   account?: Account | undefined
-  /** Candidate fee tokens used when resolving a fee token for fee-sponsored transactions. */
+  /** Candidate fee tokens used when resolving a fee token for the fee payer, or for the account when it pays its own fee (then only the default fee stablecoins among them). */
   candidateFeeTokens?: readonly Address[] | undefined
   /** Fee-payer account, or `true` when the client transport uses a configured hosted fee-payer service. */
   feePayer?: Account | true | undefined
@@ -1335,6 +1335,30 @@ function descriptorTuple(descriptor: ChannelDescriptor) {
   } as const
 }
 
+/**
+ * How long an account paying its own fee, without a fee payer, looks for a funded fee token
+ * before leaving the choice to the chain.
+ */
+const ownFeeTokenTimeoutMs = 5_000
+
+/** Resolves `promise`, or `undefined` when `timeoutMs` passes first. */
+async function orUndefinedAfter<value>(
+  promise: Promise<value>,
+  timeoutMs: number,
+): Promise<value | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function sendPrecompileTransaction(
   client: Client,
   to: Address,
@@ -1367,6 +1391,9 @@ async function sendPrecompileTransaction(
         account: feePayer.address,
         candidateTokens: options.candidateFeeTokens,
         client,
+        // A balance that cannot cover a fee loses to a later candidate that can.
+        minBalance: defaultFeeBudget,
+        minBalanceIsEstimate: true,
       }))
     const prepared = await prepareFeePayerCallTransaction(client, {
       account,
@@ -1391,15 +1418,37 @@ async function sendPrecompileTransaction(
     return receipt.transactionHash
   }
 
+  // An account paying its own fee picks a funded token among its preference, the chain's, then
+  // the candidates, as a sponsor does. Without a fee payer, only candidates that are default fee
+  // stablecoins count (another channel token may not pay fees), and unless one's balance covers
+  // the fee budget within `ownFeeTokenTimeoutMs` (the transaction's `validBefore` is already set)
+  // the chain still picks the token, as it did before candidates were read.
+  const ownCandidates = options?.candidateFeeTokens?.filter((token) =>
+    defaultFeeTokens(client.chain?.id).some((feeToken) => isAddressEqual(feeToken, token)),
+  )
   const feeToken =
     options?.feeToken ??
-    (selfSponsored
+    (account && selfSponsored
       ? await resolveFeeToken({
           account: account.address,
           candidateTokens: options?.candidateFeeTokens,
           client,
+          minBalance: defaultFeeBudget,
+          minBalanceIsEstimate: true,
         })
-      : undefined)
+      : account && ownCandidates?.length
+        ? await orUndefinedAfter(
+            resolveFeeToken({
+              account: account.address,
+              candidateTokens: ownCandidates,
+              client,
+              minBalance: defaultFeeBudget,
+              minBalanceIsEstimate: true,
+              requireMinBalance: true,
+            }),
+            ownFeeTokenTimeoutMs,
+          )
+        : undefined)
 
   return sendPrecompileContractCall(client, {
     account,

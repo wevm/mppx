@@ -18,6 +18,7 @@ import { tempo } from 'viem/tempo/chains'
 import { describe, expect, test, vi } from 'vp/test'
 
 import { VerificationFailedError } from '../../../Errors.js'
+import * as FeeToken from '../../internal/fee-token.js'
 import * as ServerChannelOps from '../server/ChannelOps.js'
 import * as Chain from './Chain.js'
 import * as Channel from './Channel.js'
@@ -481,6 +482,222 @@ describe('precompile server transactions', () => {
 
     expect(rpcMethods).toContain('eth_sendTransaction')
     expect(rpcMethods).not.toContain('eth_sendRawTransactionSync')
+  })
+
+  test('pays the fee in a funded candidate rather than one holding only dust', async () => {
+    const dust = '0x20c0000000000000000000000000000000000002' as const
+    const funded = '0x20c0000000000000000000000000000000000000' as const
+    const sent: { feeToken?: string }[] = []
+    const client = createClient({
+      account: feePayer,
+      chain: tempo,
+      transport: custom({
+        async request(args) {
+          if (args.method === 'eth_chainId') return `0x${tempo.id.toString(16)}`
+          if (args.method === 'eth_sendTransaction') {
+            sent.push((args.params as [{ feeToken?: string }])[0])
+            return txHash
+          }
+          if (args.method === 'eth_call') {
+            const { data, to } = (args.params as [{ data: string; to: string }])[0]
+            const word = (value: bigint) => `0x${value.toString(16).padStart(64, '0')}`
+            // `decimals()`: every token has 6.
+            if (data.startsWith('0x313ce567')) return word(6n)
+            // Token balances by contract; the fee manager reports no fee-token preference.
+            const balance =
+              to.toLowerCase() === dust ? 1n : to.toLowerCase() === funded ? 1_000_000n : 0n
+            return word(balance)
+          }
+          throw new Error(`unexpected rpc request: ${args.method}`)
+        },
+      }),
+    })
+    const sender = { address: feePayer.address, type: 'json-rpc' } as const
+
+    await Chain.closeOnChain(
+      client,
+      descriptor,
+      1n,
+      1n,
+      `0x${'11'.repeat(65)}`,
+      tip20ChannelEscrow,
+      {
+        account: sender,
+        candidateFeeTokens: [dust, funded],
+        feePayer,
+      },
+    )
+
+    expect(FeeToken.defaultFeeBudget).toBeGreaterThan(1n)
+    expect(sent.map(({ feeToken }) => feeToken?.toLowerCase())).toEqual([funded])
+  })
+
+  test('pays the fee in a funded candidate when the account pays it', async () => {
+    const dust = '0x20c0000000000000000000000000000000000002' as const
+    const funded = '0x20c0000000000000000000000000000000000000' as const
+    const sent: { feeToken?: string }[] = []
+    const client = createClient({
+      chain: tempo,
+      transport: custom({
+        async request(args) {
+          if (args.method === 'eth_chainId') return `0x${tempo.id.toString(16)}`
+          if (args.method === 'eth_sendTransaction') {
+            sent.push((args.params as [{ feeToken?: string }])[0])
+            return txHash
+          }
+          if (args.method === 'eth_call') {
+            const { data, to } = (args.params as [{ data: string; to: string }])[0]
+            const word = (value: bigint) => `0x${value.toString(16).padStart(64, '0')}`
+            if (data.startsWith('0x313ce567')) return word(6n)
+            const balance =
+              to.toLowerCase() === dust ? 1n : to.toLowerCase() === funded ? 1_000_000n : 0n
+            return word(balance)
+          }
+          throw new Error(`unexpected rpc request: ${args.method}`)
+        },
+      }),
+    })
+    const sender = { address: feePayer.address, type: 'json-rpc' } as const
+
+    await Chain.closeOnChain(
+      client,
+      descriptor,
+      1n,
+      1n,
+      `0x${'11'.repeat(65)}`,
+      tip20ChannelEscrow,
+      { account: sender, candidateFeeTokens: [dust, funded] },
+    )
+
+    expect(sent.map(({ feeToken }) => feeToken?.toLowerCase())).toEqual([funded])
+  })
+
+  test('leaves the fee token to the chain when an account paying its own fee holds only dust', async () => {
+    const dust = '0x20c0000000000000000000000000000000000002' as const
+    const sent: { feeToken?: string }[] = []
+    const client = createClient({
+      chain: tempo,
+      transport: custom({
+        async request(args) {
+          if (args.method === 'eth_chainId') return `0x${tempo.id.toString(16)}`
+          if (args.method === 'eth_sendTransaction') {
+            sent.push((args.params as [{ feeToken?: string }])[0])
+            return txHash
+          }
+          if (args.method === 'eth_call') {
+            const { data } = (args.params as [{ data: string }])[0]
+            const word = (value: bigint) => `0x${value.toString(16).padStart(64, '0')}`
+            if (data.startsWith('0x313ce567')) return word(6n)
+            const { to } = (args.params as [{ to: string }])[0]
+            return word(to.toLowerCase() === dust ? 1n : 0n)
+          }
+          throw new Error(`unexpected rpc request: ${args.method}`)
+        },
+      }),
+    })
+    const sender = { address: feePayer.address, type: 'json-rpc' } as const
+
+    await Chain.closeOnChain(
+      client,
+      descriptor,
+      1n,
+      1n,
+      `0x${'11'.repeat(65)}`,
+      tip20ChannelEscrow,
+      { account: sender, candidateFeeTokens: [dust] },
+    )
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.feeToken).toBeUndefined()
+  })
+
+  test('leaves the fee token to the chain for an account paying its own fee in a channel token that is not a fee stablecoin', async () => {
+    const eurc = '0x20c0000000000000000000000000000000000007' as const
+    const sent: { feeToken?: string }[] = []
+    const reads: string[] = []
+    const client = createClient({
+      chain: tempo,
+      transport: custom({
+        async request(args) {
+          if (args.method === 'eth_chainId') return `0x${tempo.id.toString(16)}`
+          if (args.method === 'eth_sendTransaction') {
+            sent.push((args.params as [{ feeToken?: string }])[0])
+            return txHash
+          }
+          if (args.method === 'eth_call') {
+            const { data, to } = (args.params as [{ data: string; to: string }])[0]
+            const word = (value: bigint) => `0x${value.toString(16).padStart(64, '0')}`
+            if (data.startsWith('0x313ce567')) return word(6n)
+            reads.push(to.toLowerCase())
+            // Only the channel token is funded; the fee manager reports no fee-token preference.
+            return word(to.toLowerCase() === eurc ? 1_000_000n : 0n)
+          }
+          throw new Error(`unexpected rpc request: ${args.method}`)
+        },
+      }),
+    })
+    const sender = { address: feePayer.address, type: 'json-rpc' } as const
+
+    await Chain.closeOnChain(
+      client,
+      descriptor,
+      1n,
+      1n,
+      `0x${'11'.repeat(65)}`,
+      tip20ChannelEscrow,
+      { account: sender, candidateFeeTokens: [eurc] },
+    )
+
+    expect(reads).not.toContain(eurc)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.feeToken).toBeUndefined()
+  })
+
+  test('leaves the fee token to the chain when an account paying its own fee cannot read its fee tokens in time', async () => {
+    const sent: { feeToken?: string }[] = []
+    let stalled!: () => void
+    const reading = new Promise<void>((resolve) => {
+      stalled = resolve
+    })
+    const client = createClient({
+      chain: tempo,
+      transport: custom({
+        async request(args) {
+          if (args.method === 'eth_chainId') return `0x${tempo.id.toString(16)}`
+          if (args.method === 'eth_sendTransaction') {
+            sent.push((args.params as [{ feeToken?: string }])[0])
+            return txHash
+          }
+          if (args.method === 'eth_call') {
+            stalled()
+            return new Promise(() => {})
+          }
+          throw new Error(`unexpected rpc request: ${args.method}`)
+        },
+      }),
+    })
+    const sender = { address: feePayer.address, type: 'json-rpc' } as const
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closed = Chain.closeOnChain(
+        client,
+        descriptor,
+        1n,
+        1n,
+        `0x${'11'.repeat(65)}`,
+        tip20ChannelEscrow,
+        { account: sender, candidateFeeTokens: [FeeToken.defaultFeeTokens(tempo.id)[0]!] },
+      )
+      await reading
+      await vi.advanceTimersByTimeAsync(5_000)
+      await closed
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.feeToken).toBeUndefined()
   })
 })
 
