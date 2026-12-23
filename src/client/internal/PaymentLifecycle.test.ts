@@ -6,568 +6,212 @@ import * as PaymentLifecycle from './PaymentLifecycle.js'
 const invalidChallenge = 'https://paymentauth.org/problems/invalid-challenge'
 const paymentExpired = 'https://paymentauth.org/problems/payment-expired'
 const now = Date.parse('2025-01-15T12:00:00Z')
-const future = '2025-01-15T12:05:00Z'
 const past = '2025-01-15T11:55:00Z'
 
 type State = PaymentLifecycle.State
 type Event = PaymentLifecycle.Event
 
+const base = { maxRounds: 3, resendOnly: false, rounds: 0 }
+/** A Credential mppx sent for Challenge `a`. */
+const sentA = { attached: false, key: 'a' }
+
 /** State fixtures, named by what they set up. */
 const states = {
-  idle: PaymentLifecycle.initial({ maxRounds: 3 }),
-  idleNoRounds: PaymentLifecycle.initial({ maxRounds: 0 }),
-  challenged: { maxRounds: 3, resendOnly: false, rounds: 0, status: 'challenged' },
-  challengedAttached: {
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    sent: { attached: true },
-    status: 'challenged',
-  },
-  challengedSent: {
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 1,
-    sent: { attached: false, key: 'a' },
-    status: 'challenged',
-  },
-  challengedResendOnly: {
-    maxRounds: 3,
-    resendOnly: true,
-    rounds: 1,
-    sent: { attached: false, key: 'a' },
-    status: 'challenged',
-  },
-  selected: {
-    challenge: { expires: future, id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: false,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    status: 'selected',
-  },
-  selectedCreating: {
-    challenge: { expires: future, id: 'a', key: 'a' },
-    creating: true,
-    matchesSent: false,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    status: 'selected',
-  },
-  selectedAfterSend: {
-    challenge: { id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: true,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 1,
-    sent: { attached: false, key: 'a' },
-    status: 'selected',
-  },
-  selectedAfterAttached: {
-    challenge: { id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: false,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    sent: { attached: true },
-    status: 'selected',
-  },
+  waiting: { ...base, status: 'waiting' },
+  waitingAttached: { ...base, sent: { attached: true }, status: 'waiting' },
+  waitingSent: { ...base, rounds: 1, sent: sentA, status: 'waiting' },
+  waitingLastRound: { ...base, rounds: 3, sent: sentA, status: 'waiting' },
+  challenged: { ...base, status: 'challenged' },
+  challengedResendOnly: { ...base, resendOnly: true, rounds: 1, sent: sentA, status: 'challenged' },
+  selected: { ...base, key: 'a', status: 'selected' },
+  selectedSent: { ...base, key: 'a', rounds: 1, sent: sentA, status: 'selected' },
   selectedResendOnly: {
-    challenge: { expires: past, id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: true,
-    maxRounds: 3,
+    ...base,
+    key: 'a',
     resendOnly: true,
     rounds: 1,
-    sent: { attached: false, key: 'a' },
+    sent: sentA,
     status: 'selected',
   },
-  selectedNoExpiry: {
-    challenge: { id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: false,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    status: 'selected',
-  },
-  selectedExpired: {
-    challenge: { expires: past, id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: false,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    status: 'selected',
-  },
-  selectedMalformed: {
-    challenge: { expires: 'not a date', id: 'a', key: 'a' },
-    creating: false,
-    matchesSent: false,
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    status: 'selected',
-  },
-  sentAttached: {
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 0,
-    sent: { attached: true },
-    status: 'sent',
-  },
-  sent: {
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 1,
-    sent: { attached: false, key: 'a' },
-    status: 'sent',
-  },
-  sentLastRound: {
-    maxRounds: 3,
-    resendOnly: false,
-    rounds: 3,
-    sent: { attached: false, key: 'a' },
-    status: 'sent',
-  },
-  sentResendOnly: {
-    maxRounds: 3,
-    resendOnly: true,
-    rounds: 1,
-    sent: { attached: false, key: 'a' },
-    status: 'sent',
-  },
-  settled: { maxRounds: 3, resendOnly: false, rounds: 1, status: 'settled' },
-  refused: { maxRounds: 3, reason: 'declined', resendOnly: false, rounds: 0, status: 'refused' },
-  outcomeUnknown: {
-    maxRounds: 3,
-    reason: 'send-failed',
-    resendOnly: false,
-    rounds: 1,
-    status: 'outcome-unknown',
-  },
-  expired: { maxRounds: 3, reason: 'expired', resendOnly: false, rounds: 0, status: 'expired' },
+  paying: { ...base, key: 'a', status: 'paying' },
+  done: { ...base, reason: 'declined', status: 'done' },
 } satisfies Record<string, State>
 
 /** One event of each type. */
 const events = {
-  'payment-required': { type: 'payment-required' },
-  problem: { type: 'problem', problem: undefined },
-  broadcast: { type: 'broadcast' },
-  select: { type: 'select', challenge: { id: 'a', key: 'a' } },
-  validate: { type: 'validate', now },
-  create: { type: 'create', round: 0 },
+  challenge: { type: 'challenge' },
+  answer: { type: 'answer' },
+  failed: { type: 'failed' },
+  select: { type: 'select', key: 'a', now },
+  create: { type: 'create' },
+  send: { type: 'send', key: 'a' },
   decline: { type: 'decline' },
-  send: { type: 'send', source: 'supplied', key: 'a' },
-  'send-failed': { type: 'send-failed' },
-  receipt: { type: 'receipt' },
-  response: { type: 'response' },
 } satisfies { [type in Event['type']]: Extract<Event, { type: type }> }
 
-/** Every defined transition, by the row of the table in `PaymentLifecycle.ts` it covers. */
-const defined: {
-  name: string
-  from: State
-  event: Event
-  to: Partial<State> & Record<string, unknown>
-  effects?: readonly PaymentLifecycle.Effect[]
-}[] = [
+/** One case per row of the table in `PaymentLifecycle.ts`. */
+const rules: { name: string; from: State; event: Event; to: Partial<State> }[] = [
   {
-    name: 'a first 402 starts a round',
-    from: states.idle,
-    event: events['payment-required'],
-    to: { rounds: 0, status: 'challenged' },
+    name: 'a 402 after the last round is final',
+    from: states.waitingLastRound,
+    event: events.challenge,
+    to: { reason: 'exhausted', status: 'done' },
   },
   {
-    name: 'a first 402 with no rounds allowed is final',
-    from: states.idleNoRounds,
-    event: events['payment-required'],
-    to: { reason: 'exhausted', status: 'refused' },
-  },
-  {
-    name: 'a first 402 with a round limit that is not a number is final',
-    from: PaymentLifecycle.initial({ maxRounds: Number.NaN }),
-    event: events['payment-required'],
-    to: { reason: 'exhausted', status: 'refused' },
-  },
-  {
-    name: 'a caller-attached Credential goes out with the first request',
-    from: states.idle,
-    event: { type: 'send', source: 'attached' },
-    to: { rounds: 0, sent: { attached: true }, status: 'sent' },
-  },
-  {
-    name: 'a first answer without a 402 settles',
-    from: states.idle,
-    event: events.response,
-    to: { status: 'settled' },
-  },
-  {
-    name: 'invalid-challenge answering a Credential mppx sent is final',
-    from: states.challengedSent,
-    event: { type: 'problem', problem: invalidChallenge },
-    to: { reason: 'invalid-challenge', status: 'refused' },
-  },
-  {
-    name: 'invalid-challenge answering a caller-attached Credential is final',
-    from: states.challengedAttached,
-    event: { type: 'problem', problem: invalidChallenge },
-    to: { reason: 'invalid-challenge', status: 'refused' },
-  },
-  {
-    name: 'payment-expired answering a Credential mppx sent allows only resending it',
-    from: states.challengedSent,
-    event: { type: 'problem', problem: paymentExpired },
-    to: { resendOnly: true, status: 'challenged' },
-  },
-  {
-    name: 'payment-expired answering a caller-attached Credential changes nothing',
-    from: states.challengedAttached,
-    event: { type: 'problem', problem: paymentExpired },
-    to: { resendOnly: false, status: 'challenged' },
-  },
-  {
-    name: 'another problem answering a Credential changes nothing',
-    from: states.challengedSent,
-    event: { type: 'problem', problem: 'https://paymentauth.org/problems/verification-failed' },
-    to: { resendOnly: false, status: 'challenged' },
-  },
-  {
-    name: 'resend-only stays set whatever the next problem',
-    from: states.challengedResendOnly,
-    event: { type: 'problem', problem: undefined },
-    to: { resendOnly: true, status: 'challenged' },
+    name: 'invalid-challenge answering a Credential is final: it may have settled',
+    from: states.waitingSent,
+    event: { type: 'challenge', problem: invalidChallenge },
+    to: { reason: 'invalid-challenge', status: 'done' },
   },
   {
     name: 'a 402 answering a push payment leaves its outcome unknown',
-    from: states.challengedSent,
-    event: events.broadcast,
-    to: { reason: 'broadcast', status: 'outcome-unknown' },
+    from: states.waitingSent,
+    event: { type: 'challenge', broadcast: true },
+    to: { reason: 'broadcast', status: 'done' },
   },
   {
-    name: 'a 402 answering a caller-attached push payment leaves its outcome unknown',
-    from: states.challengedAttached,
-    event: events.broadcast,
-    to: { reason: 'broadcast', status: 'outcome-unknown' },
+    name: 'payment-expired answering a Credential mppx sent allows only resending it',
+    from: states.waitingSent,
+    event: { type: 'challenge', problem: paymentExpired },
+    to: { resendOnly: true, status: 'challenged' },
+  },
+  {
+    name: 'a first 402 starts a round, whatever problem it carries',
+    from: states.waiting,
+    event: { type: 'challenge', broadcast: true, problem: invalidChallenge },
+    to: { resendOnly: false, rounds: 0, status: 'challenged' },
+  },
+  {
+    name: 'a Receipt on a 402 leaves the outcome unknown',
+    from: states.waitingSent,
+    event: { type: 'answer', receipt: true },
+    to: { reason: 'receipt', status: 'done' },
+  },
+  {
+    name: 'an answer without a 402 ends the request',
+    from: states.waitingSent,
+    event: events.answer,
+    to: { reason: 'answered', status: 'done' },
+  },
+  {
+    name: 'a paid request that fails without a response leaves the outcome unknown',
+    from: states.waitingSent,
+    event: events.failed,
+    to: { reason: 'failed', status: 'done' },
+  },
+  {
+    name: 'after payment-expired, another Challenge ends the request',
+    from: states.challengedResendOnly,
+    event: { type: 'select', key: 'b', now },
+    to: { reason: 'resend-only', status: 'done' },
   },
   {
     name: 'selects a Challenge',
     from: states.challenged,
-    event: { type: 'select', challenge: { expires: future, id: 'a', key: 'a' } },
-    to: {
-      challenge: { expires: future, id: 'a', key: 'a' },
-      creating: false,
-      matchesSent: false,
-      status: 'selected',
-    },
-  },
-  {
-    name: 'selects the Challenge the Credential sent last pays',
-    from: states.challengedSent,
-    event: { type: 'select', challenge: { id: 'a', key: 'a' } },
-    to: { matchesSent: true, status: 'selected' },
-  },
-  {
-    name: 'selects another Challenge after a Credential was sent',
-    from: states.challengedSent,
-    event: { type: 'select', challenge: { id: 'b', key: 'b' } },
-    to: { matchesSent: false, status: 'selected' },
-  },
-  {
-    name: 'a Challenge without a key never matches the Credential sent last',
-    from: states.challengedSent,
-    event: { type: 'select', challenge: { id: 'a' } },
-    to: { matchesSent: false, status: 'selected' },
-  },
-  {
-    name: 'resend-only selects only the Challenge the Credential sent pays',
-    from: states.challengedResendOnly,
-    event: { type: 'select', challenge: { id: 'a', key: 'a' } },
-    to: { matchesSent: true, resendOnly: true, status: 'selected' },
-  },
-  {
-    name: 'resend-only refuses another Challenge',
-    from: states.challengedResendOnly,
-    event: { type: 'select', challenge: { id: 'b', key: 'b' } },
-    to: { reason: 'resend-only', status: 'refused' },
-  },
-  {
-    name: 'resend-only refuses a Challenge without a key',
-    from: states.challengedResendOnly,
-    event: { type: 'select', challenge: { id: 'a' } },
-    to: { reason: 'resend-only', status: 'refused' },
-  },
-  {
-    name: 'a Challenge that has not expired stays selected',
-    from: states.selected,
-    event: events.validate,
-    to: states.selected,
-  },
-  {
-    name: 'a Challenge without expires stays selected',
-    from: states.selectedNoExpiry,
-    event: events.validate,
-    to: states.selectedNoExpiry,
-  },
-  {
-    name: 'a Challenge expiring now has expired',
-    from: { ...states.selected, challenge: { expires: new Date(now).toISOString(), id: 'a' } },
-    event: events.validate,
-    to: { reason: 'expired', status: 'expired' },
-    effects: [
-      {
-        type: 'reject',
-        challengeId: 'a',
-        error: 'payment-expired',
-        expires: new Date(now).toISOString(),
-      },
-    ],
-  },
-  {
-    name: 'an expired Challenge is not paid',
-    from: states.selectedExpired,
-    event: events.validate,
-    to: { reason: 'expired', status: 'expired' },
-    effects: [{ type: 'reject', challengeId: 'a', error: 'payment-expired', expires: past }],
-  },
-  {
-    name: 'a Challenge whose expires can not be read is not paid',
-    from: states.selectedMalformed,
-    event: events.validate,
-    to: { reason: 'malformed', status: 'expired' },
-    effects: [
-      { type: 'reject', challengeId: 'a', error: 'invalid-challenge', expires: 'not a date' },
-    ],
-  },
-  {
-    name: 'a Challenge that expires while mppx creates its Credential fails only that creation',
-    from: { ...states.selectedExpired, creating: true },
-    event: events.validate,
-    to: { ...states.selectedExpired, creating: true },
-    effects: [{ type: 'reject', challengeId: 'a', error: 'payment-expired', expires: past }],
-  },
-  {
-    name: 'a malformed expires found while mppx creates its Credential fails only that creation',
-    from: { ...states.selectedMalformed, creating: true },
-    event: events.validate,
-    to: { ...states.selectedMalformed, creating: true },
-    effects: [
-      { type: 'reject', challengeId: 'a', error: 'invalid-challenge', expires: 'not a date' },
-    ],
-  },
-  {
-    name: 'a Credential sent again skips the expiry check',
-    from: states.selectedResendOnly,
-    event: events.validate,
-    to: states.selectedResendOnly,
+    event: { type: 'select', expires: '2025-01-15T12:05:00Z', id: 'a', key: 'a', now },
+    to: { key: 'a', status: 'selected' },
   },
   {
     name: 'creates mppx’s own Credential',
     from: states.selected,
     event: events.create,
-    to: { creating: true, status: 'selected' },
-    effects: [{ type: 'createCredential' }],
+    to: { key: 'a', status: 'paying' },
   },
   {
-    name: 'creates a new Credential for the Challenge already paid when the server asks again',
-    from: states.selectedAfterSend,
-    event: { type: 'create', round: 1 },
-    to: { creating: true, status: 'selected' },
-    effects: [{ type: 'createCredential' }],
+    name: 'sends the Credential mppx sent last again, keeping its Challenge',
+    from: states.selectedSent,
+    event: { type: 'send', resent: true },
+    to: { rounds: 2, sent: sentA, status: 'waiting' },
   },
   {
-    name: 'declines before creating',
+    name: 'sends a new Credential, mppx’s own or one a hook supplied',
+    from: states.paying,
+    event: { type: 'send', key: 'b' },
+    to: { rounds: 1, sent: { attached: false, key: 'b' }, status: 'waiting' },
+  },
+  {
+    name: 'declines to pay',
     from: states.selected,
     event: events.decline,
-    to: { reason: 'declined', status: 'refused' },
+    to: { reason: 'declined', status: 'done' },
   },
   {
-    name: 'declines after creating',
-    from: states.selectedCreating,
+    name: 'declines to pay after mppx created its own Credential',
+    from: states.paying,
     event: events.decline,
-    to: { reason: 'declined', status: 'refused' },
-  },
-  {
-    name: 'sends mppx’s own Credential',
-    from: states.selectedCreating,
-    event: { type: 'send', source: 'own', key: 'a' },
-    to: { rounds: 1, sent: { attached: false, key: 'a' }, status: 'sent' },
-  },
-  {
-    name: 'sends a supplied Credential',
-    from: states.selected,
-    event: { type: 'send', source: 'supplied', key: 'a' },
-    to: { rounds: 1, sent: { attached: false, key: 'a' }, status: 'sent' },
-  },
-  {
-    name: 'sends a supplied Credential after creating its own',
-    from: states.selectedCreating,
-    event: { type: 'send', source: 'supplied' },
-    to: { rounds: 1, sent: { attached: false }, status: 'sent' },
-  },
-  {
-    name: 'sends a Credential again',
-    from: states.selectedAfterSend,
-    event: { type: 'send', source: 'resent', key: 'a' },
-    to: { rounds: 2, sent: { attached: false, key: 'a' }, status: 'sent' },
-  },
-  {
-    name: 'sends a Credential again in resend-only',
-    from: states.selectedResendOnly,
-    event: { type: 'send', source: 'resent', key: 'a' },
-    to: { resendOnly: true, rounds: 2, sent: { attached: false, key: 'a' }, status: 'sent' },
-  },
-  {
-    name: 'a 402 answering a Credential starts the next round',
-    from: states.sent,
-    event: events['payment-required'],
-    to: { rounds: 1, status: 'challenged' },
-  },
-  {
-    name: 'a 402 answering a caller-attached Credential starts the first round',
-    from: states.sentAttached,
-    event: events['payment-required'],
-    to: { rounds: 0, sent: { attached: true }, status: 'challenged' },
-  },
-  {
-    name: 'a 402 after the last round is final',
-    from: states.sentLastRound,
-    event: events['payment-required'],
-    to: { reason: 'exhausted', status: 'refused' },
-  },
-  {
-    name: 'resend-only carries into the next round',
-    from: states.sentResendOnly,
-    event: events['payment-required'],
-    to: { resendOnly: true, status: 'challenged' },
-  },
-  {
-    name: 'a Receipt on a 402 leaves the outcome unknown',
-    from: states.sent,
-    event: events.receipt,
-    to: { reason: 'receipt', status: 'outcome-unknown' },
-  },
-  {
-    name: 'a Receipt on a 402 answering a caller-attached Credential leaves the outcome unknown',
-    from: states.sentAttached,
-    event: events.receipt,
-    to: { reason: 'receipt', status: 'outcome-unknown' },
-  },
-  {
-    name: 'a paid request that fails without a response leaves the outcome unknown',
-    from: states.sent,
-    event: events['send-failed'],
-    to: { reason: 'send-failed', status: 'outcome-unknown' },
-  },
-  {
-    name: 'an answer without a 402 settles',
-    from: states.sent,
-    event: events.response,
-    to: { status: 'settled' },
+    to: { reason: 'declined', status: 'done' },
   },
 ]
 
-/** Events a state accepts only under a guard, sent where the guard fails. */
+/** Events a state allows only under a guard, sent where the guard fails. */
 const guarded: { name: string; from: State; event: Event }[] = [
+  { name: 'create after payment-expired', from: states.selectedResendOnly, event: events.create },
+  { name: 'a second create for the same Challenge', from: states.paying, event: events.create },
   {
-    name: 'a problem before any Credential was sent',
-    from: states.challenged,
-    event: { type: 'problem', problem: invalidChallenge },
-  },
-  {
-    name: 'a broadcast before any Credential was sent',
-    from: states.challenged,
-    event: events.broadcast,
-  },
-  {
-    name: 'a second create for the same Challenge',
-    from: states.selectedCreating,
-    event: events.create,
-  },
-  { name: 'create in resend-only', from: states.selectedResendOnly, event: events.create },
-  {
-    name: 'create for a round that already ended',
-    from: states.selectedAfterSend,
-    event: { type: 'create', round: 0 },
-  },
-  { name: 'decline in resend-only', from: states.selectedResendOnly, event: events.decline },
-  {
-    name: 'sending mppx’s own Credential before creating it',
-    from: states.selected,
-    event: { type: 'send', source: 'own' },
-  },
-  {
-    name: 'sending a supplied Credential in resend-only',
+    name: 'a new Credential after payment-expired',
     from: states.selectedResendOnly,
-    event: { type: 'send', source: 'supplied' },
+    event: events.send,
   },
   {
-    name: 'sending mppx’s own Credential in resend-only',
-    from: { ...states.selectedResendOnly, creating: true },
-    event: { type: 'send', source: 'own' },
-  },
-  {
-    name: 'resending before mppx sent any Credential',
+    name: 'resending before mppx sent a Credential',
     from: states.selected,
-    event: { type: 'send', source: 'resent' },
+    event: { type: 'send', resent: true },
   },
   {
     name: 'resending a caller-attached Credential',
-    from: states.selectedAfterAttached,
-    event: { type: 'send', source: 'resent' },
+    from: { ...states.selected, sent: { attached: true } },
+    event: { type: 'send', resent: true },
   },
   {
-    name: 'attaching a Credential after the first request',
-    from: states.selected,
-    event: { type: 'send', source: 'attached' },
+    name: 'resending for another Challenge than the one it pays',
+    from: { ...states.selectedSent, key: 'b' },
+    event: { type: 'send', resent: true },
+  },
+  {
+    name: 'resending for a Challenge without a key',
+    from: { ...states.selectedSent, key: undefined, sent: { attached: false } },
+    event: { type: 'send', resent: true },
+  },
+  {
+    name: 'resending after creating a new Credential',
+    from: { ...states.selectedSent, status: 'paying' },
+    event: { type: 'send', resent: true },
   },
 ]
 
-/** Event types each status accepts under some guard; every other pair is undefined. */
-const accepts: Record<State['status'], readonly Event['type'][]> = {
-  idle: ['payment-required', 'send', 'response'],
-  challenged: ['problem', 'broadcast', 'select'],
-  selected: ['validate', 'create', 'decline', 'send'],
-  sent: ['payment-required', 'receipt', 'send-failed', 'response'],
-  settled: [],
-  refused: [],
-  'outcome-unknown': [],
-  expired: [],
+/** Event types each status allows under some guard; every other pair is undefined. */
+const allows: Record<State['status'], readonly Event['type'][]> = {
+  waiting: ['challenge', 'answer', 'failed'],
+  challenged: ['select'],
+  selected: ['create', 'send', 'decline'],
+  paying: ['send', 'decline'],
+  done: [],
 }
 
 /** One fixture per status. */
 const byStatus: Record<State['status'], State> = {
-  idle: states.idle,
-  challenged: states.challengedSent,
-  selected: states.selectedCreating,
-  sent: states.sent,
-  settled: states.settled,
-  refused: states.refused,
-  'outcome-unknown': states.outcomeUnknown,
-  expired: states.expired,
+  waiting: states.waitingSent,
+  challenged: states.challenged,
+  selected: states.selected,
+  paying: states.paying,
+  done: states.done,
 }
 
 describe('transition', () => {
-  test.each(defined)('$name', ({ effects = [], event, from, to }) => {
-    const result = PaymentLifecycle.transition(from, event)
-    expect(result.state).toMatchObject(to)
-    expect(result.effects).toEqual(effects)
+  test.each(rules)('$name', ({ event, from, to }) => {
+    expect(PaymentLifecycle.transition(from, event)).toMatchObject(to)
   })
 
-  test('only create asks for a Credential', () => {
-    for (const { event, effects = [] } of defined)
-      expect(
-        effects.some((effect) => effect.type === 'createCredential'),
-        event.type,
-      ).toBe(event.type === 'create')
+  test('covers every allowed status and event pair', () => {
+    for (const [status, types] of Object.entries(allows))
+      for (const type of types)
+        expect(
+          rules.some(({ event, from }) => from.status === status && event.type === type),
+          `${status} + ${type}`,
+        ).toBe(true)
   })
 
   test('does not change the state it is given', () => {
-    for (const { event, from } of defined) {
+    for (const { event, from } of rules) {
       const snapshot = structuredClone(from)
       PaymentLifecycle.transition(from, event)
       expect(from).toEqual(snapshot)
@@ -582,7 +226,7 @@ describe('transition', () => {
 
   const undefinedPairs = Object.entries(byStatus).flatMap(([status, state]) =>
     Object.values(events)
-      .filter((event) => !accepts[status as State['status']].includes(event.type))
+      .filter((event) => !allows[status as State['status']].includes(event.type))
       .map((event) => ({ event, state, status, type: event.type })),
   )
 
@@ -592,74 +236,107 @@ describe('transition', () => {
     )
   })
 
-  test('covers every status and event type', () => {
-    const statuses = new Set(defined.map(({ from }) => from.status))
-    for (const status of ['idle', 'challenged', 'selected', 'sent'] as const)
-      expect(statuses.has(status), status).toBe(true)
-    const types = new Set(defined.map(({ event }) => event.type))
-    for (const type of Object.keys(events))
-      expect(types.has(type as Event['type']), type).toBe(true)
-    for (const [status, types] of Object.entries(accepts))
-      for (const type of types)
-        expect(
-          defined.some(({ event, from }) => from.status === status && event.type === type),
-          `${status} + ${type}`,
-        ).toBe(true)
+  describe('select checks expires', () => {
+    const select = (expires: string) =>
+      PaymentLifecycle.transition(states.challenged, { type: 'select', expires, id: 'a', now })
+
+    test('an expired Challenge is not paid', () => {
+      expect(() => select(past)).toThrowError(new PaymentExpiredError({ expires: past }))
+    })
+
+    test('a Challenge expiring now has expired', () => {
+      const expires = new Date(now).toISOString()
+      expect(() => select(expires)).toThrowError(new PaymentExpiredError({ expires }))
+    })
+
+    test('a Challenge whose expires can not be read is not paid', () => {
+      expect(() => select('soon')).toThrowError(
+        new InvalidChallengeError({ id: 'a', reason: 'malformed expires timestamp' }),
+      )
+    })
+
+    test('a Credential sent again after payment-expired skips the check', () => {
+      expect(
+        PaymentLifecycle.transition(states.challengedResendOnly, {
+          type: 'select',
+          expires: past,
+          key: 'a',
+          now,
+        }),
+      ).toMatchObject({ key: 'a', status: 'selected' })
+    })
   })
 })
 
-describe('create', () => {
-  test('keeps the state between events', () => {
+// Requests that paid twice, or could have, before the rule that stops them.
+describe('double-pay regressions', () => {
+  function paid() {
     const lifecycle = PaymentLifecycle.create({ maxRounds: 3 })
-    lifecycle.dispatch({ type: 'payment-required' })
-    lifecycle.dispatch({ type: 'select', challenge: { id: 'a', key: 'a' } })
-    expect(lifecycle.state).toMatchObject({ status: 'selected' })
-    expect(() => lifecycle.dispatch({ type: 'payment-required' })).toThrowError(
-      PaymentLifecycle.TransitionError,
-    )
-    expect(lifecycle.state).toMatchObject({ status: 'selected' })
-  })
-
-  test('runs a paid round and a resend after payment-expired', () => {
-    const lifecycle = PaymentLifecycle.create({ maxRounds: 3 })
-    lifecycle.dispatch({ type: 'payment-required' })
-    lifecycle.dispatch({ type: 'select', challenge: { id: 'a', key: 'a' } })
-    lifecycle.dispatch({ type: 'create', round: 0 })
-    lifecycle.dispatch({ type: 'send', source: 'own', key: 'a' })
-    lifecycle.dispatch({ type: 'payment-required' })
-    lifecycle.dispatch({ type: 'problem', problem: paymentExpired })
-    lifecycle.dispatch({ type: 'select', challenge: { id: 'a', key: 'a' } })
-    expect(() => lifecycle.dispatch({ type: 'create', round: 1 })).toThrowError(
-      PaymentLifecycle.TransitionError,
-    )
-    lifecycle.dispatch({ type: 'send', source: 'resent', key: 'a' })
-    lifecycle.dispatch({ type: 'response' })
-    expect(lifecycle.state).toMatchObject({ rounds: 2, status: 'settled' })
-  })
-})
-
-describe('validate', () => {
-  function selected(expires: string | undefined) {
-    const lifecycle = PaymentLifecycle.create({ maxRounds: 3 })
-    lifecycle.dispatch({ type: 'payment-required' })
-    lifecycle.dispatch({ type: 'select', challenge: { expires, id: 'a' } })
+    lifecycle.dispatch({ type: 'challenge' })
+    lifecycle.dispatch({ type: 'select', key: 'a', now })
+    lifecycle.dispatch({ type: 'create' })
+    lifecycle.dispatch({ type: 'send', key: 'a' })
     return lifecycle
   }
 
-  test('passes a Challenge that has not expired', () => {
-    expect(() => PaymentLifecycle.validate(selected(future), now)).not.toThrow()
+  test('after payment-expired only the same Credential goes again, for the rest of the request', () => {
+    const lifecycle = paid()
+    lifecycle.dispatch({ type: 'challenge', problem: paymentExpired })
+    lifecycle.dispatch({ type: 'select', key: 'a', now })
+    expect(() => lifecycle.dispatch({ type: 'create' })).toThrowError(
+      PaymentLifecycle.TransitionError,
+    )
+    expect(() => lifecycle.dispatch({ type: 'send', key: 'a' })).toThrowError(
+      PaymentLifecycle.TransitionError,
+    )
+    lifecycle.dispatch({ type: 'send', resent: true })
+    // A later answer without the problem doesn't say the Credential failed either.
+    lifecycle.dispatch({ type: 'challenge' })
+    expect(lifecycle.dispatch({ type: 'select', key: 'b', now })).toMatchObject({
+      reason: 'resend-only',
+      status: 'done',
+    })
   })
 
-  test('throws PaymentExpiredError for an expired Challenge', () => {
-    expect(() => PaymentLifecycle.validate(selected(past), now)).toThrowError(
-      new PaymentExpiredError({ expires: past }),
-    )
+  test('a Credential sent again keeps the Challenge it pays', () => {
+    const lifecycle = paid()
+    lifecycle.dispatch({ type: 'challenge', problem: paymentExpired })
+    lifecycle.dispatch({ type: 'select', key: 'a', now })
+    expect(lifecycle.dispatch({ type: 'send', resent: true }).sent).toEqual(sentA)
+    lifecycle.dispatch({ type: 'challenge' })
+    expect(lifecycle.dispatch({ type: 'select', key: 'a', now })).toMatchObject({
+      status: 'selected',
+    })
   })
 
-  test('throws InvalidChallengeError for a malformed expires', () => {
-    expect(() => PaymentLifecycle.validate(selected('soon'), now)).toThrowError(
-      new InvalidChallengeError({ id: 'a', reason: 'malformed expires timestamp' }),
-    )
+  test('invalid-challenge answering a caller-attached Credential is final', () => {
+    const lifecycle = PaymentLifecycle.create({ attached: true, maxRounds: 3 })
+    expect(lifecycle.dispatch({ type: 'challenge', problem: invalidChallenge })).toMatchObject({
+      reason: 'invalid-challenge',
+      status: 'done',
+    })
+  })
+
+  test('payment-expired answering a caller-attached Credential lets mppx pay', () => {
+    const lifecycle = PaymentLifecycle.create({ attached: true, maxRounds: 3 })
+    lifecycle.dispatch({ type: 'challenge', problem: paymentExpired })
+    lifecycle.dispatch({ type: 'select', key: 'a', now })
+    expect(lifecycle.dispatch({ type: 'create' })).toMatchObject({ status: 'paying' })
+  })
+
+  test('a push payment a 402 answers is not paid again, even with payment-expired', () => {
+    const lifecycle = paid()
+    expect(
+      lifecycle.dispatch({ type: 'challenge', broadcast: true, problem: paymentExpired }),
+    ).toMatchObject({ reason: 'broadcast', status: 'done' })
+  })
+
+  test('stops after maxRounds Credentials, a round limit that is not a number included', () => {
+    for (const maxRounds of [0, Number.NaN])
+      expect(PaymentLifecycle.create({ maxRounds }).dispatch({ type: 'challenge' })).toMatchObject({
+        reason: 'exhausted',
+        status: 'done',
+      })
   })
 })
 
@@ -674,9 +351,8 @@ describe('createCredential', () => {
 
   function selected() {
     const lifecycle = PaymentLifecycle.create({ maxRounds: 3 })
-    lifecycle.dispatch({ type: 'payment-required' })
-    lifecycle.dispatch({ type: 'select', challenge: { id: 'a', key: 'a' } })
-    return lifecycle
+    lifecycle.dispatch({ type: 'challenge' })
+    return { lifecycle, state: lifecycle.dispatch({ type: 'select', key: 'a', now }) }
   }
 
   test('calls the method once the lifecycle allows it', async () => {
@@ -689,20 +365,22 @@ describe('createCredential', () => {
         return 'credential'
       },
     } as never
-    const lifecycle = selected()
+    const { lifecycle, state } = selected()
     await expect(
-      PaymentLifecycle.createCredential(lifecycle, 0, (create) => create(method, { challenge })),
+      PaymentLifecycle.createCredential(lifecycle, state, (create) =>
+        create(method, { challenge }),
+      ),
     ).resolves.toBe('credential')
     expect(calls).toEqual([{ challenge }])
-    expect(lifecycle.state).toMatchObject({ creating: true, status: 'selected' })
+    expect(lifecycle.state).toMatchObject({ status: 'paying' })
   })
 
-  test('rejects a second Credential for the same Challenge without calling the method', async () => {
-    const lifecycle = selected()
-    await PaymentLifecycle.createCredential(lifecycle, 0, async () => 'credential')
+  test('creates nothing a second time for the same Challenge', async () => {
+    const { lifecycle, state } = selected()
+    await PaymentLifecycle.createCredential(lifecycle, state, async () => 'credential')
     let ran = false
     await expect(
-      PaymentLifecycle.createCredential(lifecycle, 0, async () => {
+      PaymentLifecycle.createCredential(lifecycle, state, async () => {
         ran = true
         return 'second'
       }),
@@ -710,23 +388,28 @@ describe('createCredential', () => {
     expect(ran).toBe(false)
   })
 
-  test('rejects before a Challenge is selected', async () => {
-    const lifecycle = PaymentLifecycle.create({ maxRounds: 3 })
+  test('creates nothing from a helper kept from an earlier round', async () => {
+    const { lifecycle, state } = selected()
+    lifecycle.dispatch({ type: 'send', key: 'a' })
+    lifecycle.dispatch({ type: 'challenge' })
+    const next = lifecycle.dispatch({ type: 'select', key: 'b', now })
     await expect(
-      PaymentLifecycle.createCredential(lifecycle, 0, async () => 'credential'),
-    ).rejects.toThrowError('Payment lifecycle: "create" is not allowed in state "idle".')
-  })
-
-  test('rejects a helper from a round that already ended', async () => {
-    const lifecycle = selected()
-    lifecycle.dispatch({ type: 'send', source: 'supplied', key: 'a' })
-    lifecycle.dispatch({ type: 'payment-required' })
-    lifecycle.dispatch({ type: 'select', challenge: { id: 'a', key: 'a' } })
-    await expect(
-      PaymentLifecycle.createCredential(lifecycle, 0, async () => 'stale'),
+      PaymentLifecycle.createCredential(lifecycle, state, async () => 'stale'),
     ).rejects.toThrowError(PaymentLifecycle.TransitionError)
     await expect(
-      PaymentLifecycle.createCredential(lifecycle, 1, async () => 'credential'),
+      PaymentLifecycle.createCredential(lifecycle, next, async () => 'credential'),
     ).resolves.toBe('credential')
+  })
+
+  test('creates nothing after payment-expired', async () => {
+    const lifecycle = PaymentLifecycle.create({ maxRounds: 3 })
+    lifecycle.dispatch({ type: 'challenge' })
+    lifecycle.dispatch({ type: 'select', key: 'a', now })
+    lifecycle.dispatch({ type: 'send', key: 'a' })
+    lifecycle.dispatch({ type: 'challenge', problem: paymentExpired })
+    const state = lifecycle.dispatch({ type: 'select', key: 'a', now })
+    await expect(
+      PaymentLifecycle.createCredential(lifecycle, state, async () => 'credential'),
+    ).rejects.toThrowError(PaymentLifecycle.TransitionError)
   })
 })

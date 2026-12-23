@@ -4176,6 +4176,37 @@ describe('Fetch.from: input passthrough', () => {
     expect(receivedInputs[0]).toBe(url)
     expect(receivedInputs[1]).toBe(url)
   })
+
+  test('binds the Credential and the paid retry to the URL read before paying', async () => {
+    let callCount = 0
+    const receivedUrls: string[] = []
+    const resources: (string | undefined)[] = []
+    const url = new URL('https://example.com/resource')
+    const fetch = Fetch.from({
+      fetch: async (input) => {
+        receivedUrls.push(String(input))
+        callCount++
+        if (callCount === 1) return make402()
+        return new Response('OK', { status: 200 })
+      },
+      methods: [
+        {
+          ...noopMethod,
+          async createCredential(parameters: object) {
+            resources.push(MethodResponse.getResource(parameters))
+            // The caller changes its URL object before the paid retry goes out.
+            url.pathname = '/other'
+            return 'credential'
+          },
+        },
+      ],
+    })
+
+    await fetch(url)
+
+    expect(resources).toEqual(['https://example.com/resource'])
+    expect(receivedUrls).toEqual(['https://example.com/resource', 'https://example.com/resource'])
+  })
 })
 
 describe('Fetch.polyfill', () => {

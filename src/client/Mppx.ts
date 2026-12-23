@@ -1,6 +1,7 @@
 import * as Challenge from '../Challenge.js'
 import * as Constants from '../Constants.js'
 import * as Errors from '../Errors.js'
+import * as Expires from '../Expires.js'
 import * as IdentityClient from '../identity/Client.js'
 import * as IdentityHeaders from '../identity/Headers.js'
 import type * as Identity from '../identity/Types.js'
@@ -396,13 +397,13 @@ export function create<
       mi = selected.method as FlattenMethods<methods>[number]
       // One round: the caller sends the Credential itself.
       const lifecycle = PaymentLifecycle.create({ maxRounds: 1 })
-      lifecycle.dispatch({ type: 'payment-required' })
-      lifecycle.dispatch({
+      lifecycle.dispatch({ type: 'challenge' })
+      const selection = lifecycle.dispatch({
         type: 'select',
-        challenge: { expires: challenge.expires, id: challenge.id },
+        expires: challenge.expires,
+        id: challenge.id,
+        now: Date.now(),
       })
-      PaymentLifecycle.validate(lifecycle)
-      const selectedRound = lifecycle.state.rounds
       const responseUrl = resolveResponseUrl(response)
       if (responseUrl) ProofRealm.assert(challenge, responseUrl, trustedTempoProofRealms)
       // The MCP transport has no origin that could own the realm. Custom transports, such as the
@@ -426,8 +427,8 @@ export function create<
       const createPreparedCredential = memoizeCreateCredential<FlattenMethods<methods>>(
         async (context) => {
           try {
-            // The Credential may be created long after the Challenge was selected.
-            PaymentLifecycle.validate(lifecycle)
+            if (selectedChallenge.expires)
+              Expires.assert(selectedChallenge.expires, selectedChallenge.id)
 
             let checkedCredential: Promise<string> | undefined
             const createCredential = memoizeCreateCredential<FlattenMethods<methods>>(
@@ -435,7 +436,7 @@ export function create<
                 const credentialContext = overrideContext ?? context
                 return (checkedCredential = PaymentLifecycle.createCredential(
                   lifecycle,
-                  selectedRound,
+                  selection,
                   (create) =>
                     // Spending limits, authorization and funding run before signing.
                     spend.track(

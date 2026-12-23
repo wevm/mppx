@@ -562,8 +562,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
       | undefined
     // Decides which Challenge may be paid and when a Credential may be created or sent again.
-    const lifecycle = PaymentLifecycle.create({ maxRounds: maxPaymentRetries })
-    if (initialCredentialSent) lifecycle.dispatch({ type: 'send', source: 'attached' })
+    const lifecycle = PaymentLifecycle.create({
+      attached: initialCredentialSent,
+      maxRounds: maxPaymentRetries,
+    })
     // Keys a Challenge with the method that pays it: only the same method may send its Credential
     // again for it.
     const methodIds = new Map<methods[number], number>()
@@ -619,16 +621,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     if (initialCredentialSent && !pushedPayment && receiptOn402(response)) {
       const charge = initialCharge(initialHeaders, initialBody)
       if (charge) {
-        lifecycle.dispatch({ type: 'receipt' })
+        lifecycle.dispatch({ type: 'answer', receipt: true })
         return finishCharge(charge.challenge, charge.credential)
       }
     }
 
     try {
       for (let retry = 0; ; retry++) {
-        // A 402 after the last paid retry is the server's final answer.
-        if (lifecycle.dispatch({ type: 'payment-required' }).state.status === 'refused') break
-        challenges = await transport.getChallenges(response, transportRequest as never)
         // invalid-challenge answering a sent credential can mean it was already settled
         // (a replay): paying the fresh Challenge would pay twice, so the 402 is final. That
         // holds for a credential the caller attached to the first request too.
@@ -637,17 +636,18 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // Credential may be sent again, for the same Challenge; paying another could pay twice.
         // That holds for the rest of the request: a later answer without the problem doesn't say
         // the Credential failed either.
-        if (
-          lifecycle.state.sent !== undefined &&
-          lifecycle.dispatch({
-            type: 'problem',
-            // Read once: the body has no size limit.
-            problem: await responseProblemType(
-              response,
-              transportRequest as RequestInit | undefined,
-            ),
-          }).state.status === 'refused'
-        ) {
+        const { reason } = lifecycle.dispatch({
+          type: 'challenge',
+          broadcast: pushedPayment !== undefined,
+          // Read once: the body has no size limit.
+          problem: lifecycle.state.sent
+            ? await responseProblemType(response, transportRequest as RequestInit | undefined)
+            : undefined,
+        })
+        // A 402 after the last paid retry is the server's final answer.
+        if (reason === 'exhausted') break
+        challenges = await transport.getChallenges(response, transportRequest as never)
+        if (reason === 'invalid-challenge') {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return response
         }
@@ -686,29 +686,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // A push payment moved funds before the server answered: paying the new Challenge
         // would pay twice, so hand back its transaction hash to reconcile instead.
         if (pushedPayment) {
-          lifecycle.dispatch({ type: 'broadcast' })
           response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
           outcomeUnknown = pushedPayment
           throw pushedPayment
         }
         const selectionKey = lifecycleKey(selected.method, selected.challenge)
-        // After payment-expired, only the Challenge the sent Credential pays may be selected.
-        if (
-          lifecycle.dispatch({
-            type: 'select',
-            challenge: {
-              expires: selected.challenge.expires,
-              id: selected.challenge.id,
-              key: selectionKey,
-            },
-          }).state.status === 'refused'
-        ) {
-          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
-        }
         const resend = expired ? sentCredential?.credential : undefined
-        // A `createCredential` helper called after this round ended creates nothing.
-        const selectedRound = lifecycle.state.rounds
         // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
         // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
         // the Challenge of a Credential this client can send again.
@@ -730,9 +713,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         const selectedChallenge = selected.challenge
         challenge = selectedChallenge
         mi = selected.method
-        // A Credential sent again goes as it is: whether its Challenge has since expired is the
-        // server's to answer, since it may already have settled. The lifecycle skips the check then.
-        PaymentLifecycle.validate(lifecycle)
+        // After payment-expired, only the Challenge the sent Credential pays may be selected, and
+        // its Credential goes again as it is. Otherwise an expired Challenge is not paid.
+        const selection = lifecycle.dispatch({
+          type: 'select',
+          expires: selectedChallenge.expires,
+          id: selectedChallenge.id,
+          key: selectionKey,
+          now: Date.now(),
+        })
+        if (selection.status === 'done') {
+          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          return response
+        }
         await identity?.challenge(
           response,
           { challenge: selectedChallenge },
@@ -745,11 +738,15 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           initialRequest.input,
           fetchInit as RequestInit,
         )
-        // With HTTPS required, a copy of a caller's URL object: a change the caller makes to it
-        // while the Credential is created does not reach the paid retry, which goes to the URL
-        // checked here. Otherwise the caller's input passes through as given.
-        const paymentInput =
-          requireHttps && retryInput instanceof URL ? new URL(retryInput.href) : retryInput
+        // The paid request's URL, read once: the checks below, the Credential, a resumed Zone
+        // withdrawal and the paid retry all use it, so a change the caller makes to its URL object
+        // meanwhile reaches none of them. Without HTTPS required, the caller's object still goes
+        // with the paid retry while it is unchanged.
+        const paymentInput = retryInput instanceof URL ? new URL(retryInput.href) : retryInput
+        const retryTarget = () =>
+          !requireHttps && retryInput instanceof URL && retryInput.href === String(paymentInput)
+            ? retryInput
+            : paymentInput
         // Refused before any credential is created, so nothing is signed or paid.
         if (requireHttps)
           Https.assertSecureUrl(paymentInput instanceof Request ? paymentInput.url : paymentInput)
@@ -820,7 +817,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               const target = requestOrigin(paymentInput)
               checkedCredential = PaymentLifecycle.createCredential(
                 lifecycle,
-                selectedRound,
+                selection,
                 (create) =>
                   // Spending limits, authorization and funding run before any signing work.
                   spend.track(
@@ -862,7 +859,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                   signal: resolveRequestSignal(input, init),
                 }),
             }
-            const promise = PaymentLifecycle.createCredential(lifecycle, selectedRound, (create) =>
+            const promise = PaymentLifecycle.createCredential(lifecycle, selection, (create) =>
               // Spending limits, authorization and funding run before any signing work.
               spend.track(
                 (constraints) =>
@@ -987,25 +984,24 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           // Runtimes do not strip custom payment headers on cross-origin redirects.
           redirect: 'manual',
         }
-        sentHead = requestMethod(paymentInput, paidInit) === 'HEAD'
-        lifecycle.dispatch({
-          type: 'send',
-          source:
-            resend !== undefined || (ownCredential && reused)
-              ? 'resent'
-              : ownCredential
-                ? 'own'
-                : 'supplied',
-          // Unset when the Credential pays another offer than the one selected.
-          key: paidChallenge.id === selectedChallenge.id ? selectionKey : undefined,
-        })
+        const paidInput = retryTarget()
+        sentHead = requestMethod(paidInput, paidInit) === 'HEAD'
+        lifecycle.dispatch(
+          resend !== undefined || (ownCredential && reused)
+            ? { type: 'send', resent: true }
+            : {
+                type: 'send',
+                // Unset when the Credential pays another offer than the one selected.
+                key: paidChallenge.id === selectedChallenge.id ? selectionKey : undefined,
+              },
+        )
         try {
-          ;({ response, headers: identityHeaders } = await send(paymentInput, paidInit, {
+          ;({ response, headers: identityHeaders } = await send(paidInput, paidInit, {
             challenge: paidChallenge,
             headers: identityHeaders,
           }))
         } catch (cause) {
-          lifecycle.dispatch({ type: 'send-failed' })
+          lifecycle.dispatch({ type: 'failed' })
           outcomeUnknown = unknownOutcome(cause)
           throw cause
         }
@@ -1030,12 +1026,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           paidChallenge.intent === Constants.Intents.charge &&
           receiptOn402(response)
         ) {
-          lifecycle.dispatch({ type: 'receipt' })
+          lifecycle.dispatch({ type: 'answer', receipt: true })
           await settleAttempt(prepared, { response, status: 'pending' })
           return finishCharge(paidChallenge, credential, selected.method)
         }
         if (!paymentRequired) {
-          lifecycle.dispatch({ type: 'response' })
+          lifecycle.dispatch({ type: 'answer' })
           await settleAttempt(prepared, {
             response,
             // A redirect does not tell us whether the paid request was accepted.
@@ -1105,7 +1101,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             fetch: baseFetch,
             headers: initialRequest.headers,
-            input: paymentInput,
+            input: paidInput,
             ...(canRefetch
               ? {
                   refetch: () => request(cloneRequestInput(initialRequest.input), init, false),
