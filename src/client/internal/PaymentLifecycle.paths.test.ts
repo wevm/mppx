@@ -23,9 +23,10 @@ import * as PaymentLifecycle from './PaymentLifecycle.js'
 const src = path.resolve(import.meta.dirname, '../..')
 
 /**
- * Every `<receiver>.createCredential(` call (`?.` included) in the library, outside tests and
- * comment lines, as `<path from src, with forward slashes>: <receiver>`. Only whole comment lines
- * are dropped, so a call can't hide in what looks like a comment inside a string.
+ * Every `<receiver>.createCredential` call or read (`?.` included) in the library, outside tests
+ * and comment lines, as `<path from src, with forward slashes>: <receiver>`, marked `(read)` when
+ * it isn't called there, so a signer kept under another name is listed too. Only whole comment
+ * lines are dropped, so a call can't hide in what looks like a comment inside a string.
  */
 function createCredentialCalls(): string[] {
   const calls: string[] = []
@@ -41,9 +42,9 @@ function createCredentialCalls(): string[] {
           .join('\n')
         const relative = path.relative(src, file).split(path.sep).join('/')
         for (const match of code.matchAll(
-          /([\w$]+(?:\??\.[\w$]+)*)\s*\??\.\s*createCredential\s*(?:\?\.)?\s*\(/g,
+          /([\w$]+(?:\??\.[\w$]+)*)\s*\??\.\s*createCredential\b(\s*(?:\?\.)?\s*\()?/g,
         ))
-          calls.push(`${relative}: ${match[1]}`)
+          calls.push(`${relative}: ${match[1]}${match[2] ? '' : ' (read)'}`)
       }
     }
   }
@@ -79,9 +80,18 @@ describe('one payment path', () => {
         // A CLI plugin's own signer (the `tempo` CLI). The request loop runs it through the executor.
         'cli/cli.ts: pluginResult',
         'cli/cli.ts: pluginResult',
+        'cli/cli.ts: pluginResult (read)',
+        'cli/cli.ts: pluginResult (read)',
+        // `mppx validate` keeps a plugin's own signer to sign its one validation Credential.
+        'cli/validate/payment.ts: pluginResult (read)',
+        'cli/validate/payment.ts: pluginResult (read)',
+        // Hook payloads pass on the flow's own `createCredential` helper.
+        'client/Mppx.ts: parameters (read)',
+        'client/internal/Fetch.ts: parameters (read)',
         // Payment methods composing the methods they wrap.
         'evm/client/Charge.ts: x402_Exact',
         'tempo/client/Charge.ts: method',
+        'tempo/client/Charge.ts: method (read)',
         'tempo/session/client/Session.ts: method',
         // The Tempo session manager opens and tops up its own channels.
         'tempo/session/client/SessionManager.ts: chargeMethod',

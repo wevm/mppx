@@ -24,8 +24,8 @@ test('the CLI creates its Credential through the payment lifecycle', async () =>
   fs.writeFileSync(
     configPath,
     `
-import { Credential, Method, z } from '${mppxModuleUrl}'
-import { defineConfig } from '${cliModuleUrl}'
+import { Credential, Method, z } from ${JSON.stringify(mppxModuleUrl)}
+import { defineConfig } from ${JSON.stringify(cliModuleUrl)}
 
 const method = Method.toClient(Method.from({
   name: 'mock',
