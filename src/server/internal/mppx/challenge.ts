@@ -1,6 +1,7 @@
 import * as BodyDigest from '../../../BodyDigest.js'
 import * as Challenge from '../../../Challenge.js'
 import * as Credential from '../../../Credential.js'
+import * as Errors from '../../../Errors.js'
 import * as ChallengeMeta from '../../../internal/challengeMeta.js'
 import * as CredentialExpiry from '../../../internal/CredentialExpiry.js'
 import { warnOnce } from '../../../internal/warnOnce.js'
@@ -68,14 +69,18 @@ const bodyDigests = new WeakMap<globalThis.Request, Promise<string>>()
 
 /**
  * Computes the body digest a Challenge binds for an HTTP request with a body. Reads a clone, so
- * the body stays available to the route. Throws for a request whose adapter recorded that it does
- * not carry the body as the client sent it: a digest of other bytes would not match the client's.
+ * the body stays available to the route. Throws `OfferUnavailableError` for a request whose
+ * adapter recorded that it does not carry the body as the client sent it, since a digest of other
+ * bytes would not match the client's: a composed route drops only that offer, and a route with
+ * one offer fails.
  */
 export async function computeBodyDigest(input: unknown): Promise<string | undefined> {
   if (!(input instanceof globalThis.Request) || input.body === null) return undefined
   const unavailable = RequestBody.unavailable(input)
   if (unavailable)
-    throw new TypeError(`A route with \`digest\` needs the request body as sent. ${unavailable}`)
+    throw new Errors.OfferUnavailableError(
+      `A route with \`digest\` needs the request body as sent. ${unavailable}`,
+    )
   let digest = bodyDigests.get(input)
   if (!digest) {
     if (input.bodyUsed)

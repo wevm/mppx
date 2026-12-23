@@ -5,7 +5,7 @@ import { Elysia } from 'elysia'
 import express from 'express'
 import { BodyDigest, Challenge, Credential, Method, Store, z } from 'mppx'
 import { Mppx as Mppx_elysia } from 'mppx/elysia'
-import { Mppx as Mppx_express } from 'mppx/express'
+import { Mppx as Mppx_express, payment } from 'mppx/express'
 import * as Tap from 'mppx/extensions/identity/tap'
 import type * as Identity from 'mppx/identity'
 import { Mppx } from 'mppx/server'
@@ -210,6 +210,55 @@ test.each([
     expect(errors).toHaveLength(2)
   },
 )
+
+test('express: a composed route drops only a digest offer whose body reached mppx parsed', async () => {
+  const { method } = methods()
+  const other = Method.toServer(
+    Method.from({
+      name: 'other',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string() }),
+      },
+    }),
+    { verify: vi.fn() as never },
+  )
+  const mppx = Mppx.create({ methods: [method, other], realm, secretKey })
+  const mixed = mppx.compose([method, routeOptions], [other, { amount: '1', currency: 'USD' }])
+  const digestOnly = mppx.compose([method, routeOptions])
+  const errors: unknown[] = []
+  const app = express()
+  app.use(express.json())
+  app.post('/mixed', payment((() => mixed) as never, {} as never), (req, res) => res.json(req.body))
+  app.post('/digest-only', payment((() => digestOnly) as never, {} as never), (req, res) =>
+    res.json(req.body),
+  )
+  app.use(
+    (error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      errors.push(error)
+      res.status(500).send('Internal Server Error')
+    },
+  )
+  const server = await listen(app)
+  const send = (target: string) =>
+    fetch(`${server.url}${target}`, {
+      body,
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+
+  const issued = await send('/mixed')
+  expect(issued.status).toBe(402)
+  const challenges = Challenge.fromResponseList(issued)
+  expect(challenges.map((challenge) => challenge.method)).toEqual(['other'])
+  expect(challenges[0]!.digest).toBeUndefined()
+  expect(errors).toHaveLength(0)
+
+  // With no other offer left, the route fails as a route with one offer does.
+  expect((await send('/digest-only')).status).toBe(500)
+  expect(String(errors[0])).toContain('A route with `digest` needs the request body as sent.')
+})
 
 test("elysia: a guarded route with parse: 'none' verifies the raw body and query", async () => {
   const { method, verify } = methods()

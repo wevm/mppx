@@ -2,4 +2,4 @@
 'mppx': patch
 ---
 
-Fixed `mppx/express` routes with `digest` to answer a body that reached mppx only as a parsed value (`express.json()` or `express.urlencoded()` without `req.rawBody`) with a 500 instead of issuing a Challenge whose digest covers the body serialized again.
+Fixed `mppx/express` routes with `digest` to stop issuing Challenges whose digest covers a parsed body serialized again: when only a parsed body (`express.json()` or `express.urlencoded()` without `req.rawBody`) reaches mppx, a composed route leaves out the digest offer and a route with one offer answers with a 500.
