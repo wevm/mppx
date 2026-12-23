@@ -639,10 +639,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         const { reason } = lifecycle.dispatch({
           type: 'challenge',
           broadcast: pushedPayment !== undefined,
-          // Read once: the body has no size limit.
-          problem: lifecycle.state.sent
-            ? await responseProblemType(response, transportRequest as RequestInit | undefined)
-            : undefined,
+          // Read once, and not for the answer to the last round, which is final whatever it says:
+          // the body has no size limit.
+          problem:
+            lifecycle.state.sent && lifecycle.state.rounds < lifecycle.state.maxRounds
+              ? await responseProblemType(response, transportRequest as RequestInit | undefined)
+              : undefined,
         })
         // A 402 after the last paid retry is the server's final answer.
         if (reason === 'exhausted') break
@@ -795,6 +797,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         let reused = false
         const createCredential = memoizeCreateCredential(
           async (overrideContext?: AnyContextFor<methods>) => {
+            // A helper kept from an earlier round creates nothing and leaves this round's attempt
+            // alone.
+            if (lifecycle.state !== selection)
+              throw new PaymentLifecycle.TransitionError(lifecycle.state, { type: 'create' })
             if (overrideContext === undefined && canReusePrevious && previousCredential) {
               reused = true
               checkedCredential = previousCredential.promise
