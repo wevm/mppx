@@ -18,6 +18,7 @@ import * as IdentityClient from '../../identity/Client.js'
 import * as Fetch from './Fetch.js'
 import * as MethodChallenge from './MethodChallenge.js'
 import * as MethodResponse from './MethodResponse.js'
+import * as PaymentLifecycle from './PaymentLifecycle.js'
 
 const realm = 'api.example.com'
 const secretKey = 'test-secret-key-test-secret-key-32'
@@ -4162,6 +4163,86 @@ describe('Fetch.from: input passthrough', () => {
 
     expect(receivedInputs[0]).toBe(url)
     expect(receivedInputs[1]).toBe(url)
+  })
+
+  test('returns the 402 answering the last paid retry without reading its body', async () => {
+    let callCount = 0
+    const fetch = Fetch.from({
+      fetch: async () => {
+        callCount++
+        if (callCount === 1) return make402()
+        // The answer to the last paid retry streams a problem body that never ends.
+        const headers = new Headers(make402().headers)
+        headers.set('Content-Type', 'application/problem+json')
+        return new Response(new ReadableStream({ pull() {} }), { headers, status: 402 })
+      },
+      maxPaymentRetries: 1,
+      methods: [noopMethod],
+    })
+
+    expect((await fetch('https://example.com/resource')).status).toBe(402)
+    expect(callCount).toBe(2)
+  })
+
+  test('a createCredential helper kept from an earlier round leaves the live attempt to settle', async () => {
+    const settlements: MethodResponse.AttemptOutcome['status'][] = []
+    let callCount = 0
+    let kept: (() => Promise<string>) | undefined
+    let stale: unknown
+    const fetch = Fetch.from({
+      fetch: async () => {
+        callCount++
+        if (callCount === 1) return make402({ id: 'first' })
+        if (callCount === 2) return make402({ id: 'second' })
+        return new Response('OK', { status: 200 })
+      },
+      methods: [trackedMethod(settlements)],
+      onChallenge: async (_challenge, { createCredential }) => {
+        // The first round keeps its helper and pays with a Credential of its own.
+        if (!kept) {
+          kept = createCredential
+          return 'supplied'
+        }
+        const credential = await createCredential()
+        stale = await kept().catch((error) => error)
+        return credential
+      },
+    })
+
+    expect((await fetch('https://example.com/resource')).status).toBe(200)
+    expect(stale).toBeInstanceOf(PaymentLifecycle.TransitionError)
+    expect(settlements).toEqual(['accepted'])
+  })
+
+  test('binds the Credential and the paid retry to the URL read before paying', async () => {
+    let callCount = 0
+    const receivedUrls: string[] = []
+    const resources: (string | undefined)[] = []
+    const url = new URL('https://example.com/resource')
+    const fetch = Fetch.from({
+      fetch: async (input) => {
+        receivedUrls.push(String(input))
+        callCount++
+        if (callCount === 1) return make402()
+        return new Response('OK', { status: 200 })
+      },
+      methods: [
+        {
+          ...noopMethod,
+          async createCredential(parameters: object) {
+            resources.push(MethodResponse.getResource(parameters))
+            // The caller changes its URL object before the paid retry goes out.
+            url.pathname = '/other'
+            return 'credential'
+          },
+        },
+      ],
+    })
+
+    await fetch(url)
+
+    expect(resources).toEqual(['https://example.com/resource'])
+    expect(receivedUrls).toEqual(['https://example.com/resource', 'https://example.com/resource'])
   })
 })
 
