@@ -465,6 +465,10 @@ function createPaymentAwareCallTool<methods extends Methods>(
       getPaymentRequiredMeta(retryResult) ?? getOutcomeUnknownMeta(retryResult)
     if (!nextPaymentRequired) {
       lifecycle.dispatch({ type: 'answer' })
+      // A tool error without a Receipt settles nothing: after payment-outcome-unknown, the payment
+      // may still settle.
+      if (retryResult.isError && !retryResult._meta?.[core_Mcp.receiptMetaKey])
+        return stop(payment, { cause: retryResult, final: () => withReceipt(retryResult) })
       return withReceipt(retryResult)
     }
     return answer(

@@ -802,6 +802,42 @@ test('an unknown broadcast outcome answers payment-outcome-unknown without a Cha
   expect(problem.detail).toContain(challenge.id)
 })
 
+test('a sponsored credential sent again after an unknown outcome resumes its budget reservation', async () => {
+  // The first broadcast leaves its fee reserved while its receipt isn't visible. The same
+  // credential sent again broadcasts the same transaction and checks its receipt rather than
+  // being refused for that reservation.
+  const { finalHash, lookupHashes, onPaymentSuccess, pay, sends, sponsorBudgetKey, state, store } =
+    await setup({ error: transportTimeout, sponsored: true })
+  const outcomeUnknown = async () => {
+    const response = await pay()
+    expect(response.status).toBe(402)
+    expect(response.headers.get('WWW-Authenticate')).toBeNull()
+    expect(await response.json()).toMatchObject({
+      type: 'https://paymentauth.org/problems/payment-outcome-unknown',
+    })
+  }
+  state.outcome = 'missing'
+  await outcomeUnknown()
+  expect(sends()).toBe(1)
+  expect(await store.get(sponsorBudgetKey)).not.toBeNull()
+
+  // The node now holds the first broadcast, still without a visible receipt.
+  state.error = alreadyKnown
+  await outcomeUnknown()
+  expect(sends()).toBe(2)
+
+  // Its receipt appears while the third attempt polls.
+  lookupHashes.length = 0
+  state.outcome = 'pending'
+  const response = await pay()
+  expect(response.status).toBe(200)
+  expect(response.headers.get('Payment-Receipt')).not.toBeNull()
+  expect(sends()).toBe(3)
+  expect(new Set(lookupHashes)).toEqual(new Set([finalHash()]))
+  expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  expect(await store.get(sponsorBudgetKey)).toBeNull()
+})
+
 test('a client that pays only an offered Challenge does not pay again after an unknown outcome', async () => {
   // A client that knows nothing of payment-outcome-unknown signs a new payment only for a
   // Challenge the 402 offers, and the answer offers none.

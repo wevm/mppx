@@ -624,6 +624,10 @@ function findService(
   })
 }
 
+/** Said when payment-outcome-unknown answered the credential sent and nothing settled it since. */
+const paymentOutcomeUnknownMessage =
+  'Payment outcome unknown: the payment may still settle. Check it before paying again.'
+
 const cli = Cli.create('mppx', {
   mcp: { tools: { discovery: 'direct' } },
   version,
@@ -764,6 +768,8 @@ const cli = Cli.create('mppx', {
     const fetchUrl = initialTarget.url
     if (initialTarget.host) headers.Host = initialTarget.host
 
+    // The request's payment lifecycle, once it starts, so every exit can tell an unknown outcome.
+    let paymentLifecycle: PaymentLifecycle.Lifecycle | undefined
     try {
       const methodOpts = parseMethodOpts(c.options.methodOpt)
       const sessionRegistry = createSessionRegistry()
@@ -844,11 +850,15 @@ const cli = Cli.create('mppx', {
       // whether it settled.
       const lifecycle = PaymentLifecycle.create({ maxRounds: maxPaymentRounds })
       lifecycle.dispatch({ type: 'challenge' })
-      // Once payment-outcome-unknown answered the credential sent, its payment may still settle.
+      paymentLifecycle = lifecycle
+      // Once payment-outcome-unknown answered the credential sent, its payment may still settle, so
+      // every exit without a settled payment says so.
       const rejectedMessage = () =>
+        lifecycle.state.unknown ? paymentOutcomeUnknownMessage : 'Payment rejected'
+      const httpErrorMessage = (status: number) =>
         lifecycle.state.unknown
-          ? 'Payment outcome unknown: the payment may still settle. Check it before paying again.'
-          : 'Payment rejected'
+          ? `HTTP error ${status}. ${paymentOutcomeUnknownMessage}`
+          : `HTTP error ${status}`
       // The credential last sent.
       let lastSent: string | undefined
       for (let round = 0; ; round++) {
@@ -907,7 +917,7 @@ const cli = Cli.create('mppx', {
           const answered = challenges.filter((offer) => answeredChallengeKey(offer) === answeredKey)
           if (!answered.length) {
             if (c.options.fail)
-              return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+              return c.error({ code: 'HTTP_ERROR', message: httpErrorMessage(402), exitCode: 22 })
             return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
           }
           challenges.splice(0, challenges.length, ...answered)
@@ -941,7 +951,7 @@ const cli = Cli.create('mppx', {
           (!resend || (configMethod && isTempoSessionChallenge(challenge)))
         ) {
           if (c.options.fail)
-            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+            return c.error({ code: 'HTTP_ERROR', message: httpErrorMessage(402), exitCode: 22 })
           return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
         }
         // After payment-expired the round only sends the same credential again: no plugin, session
@@ -953,7 +963,7 @@ const cli = Cli.create('mppx', {
           (selection.status === 'done' || (configMethod && isTempoSessionChallenge(challenge)))
         ) {
           if (c.options.fail)
-            return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
+            return c.error({ code: 'HTTP_ERROR', message: httpErrorMessage(402), exitCode: 22 })
           return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
         }
         const isX402Challenge = x402_ChallengeBrand.is(challenge)
@@ -1355,11 +1365,16 @@ const cli = Cli.create('mppx', {
         if (c.options.fail && credentialResponse.status >= 400)
           return c.error({
             code: 'HTTP_ERROR',
-            message: `HTTP error ${credentialResponse.status}`,
+            message: httpErrorMessage(credentialResponse.status),
             exitCode: 22,
           })
 
-        if (credentialResponse.status === 402) {
+        // An error that answers a credential sent again after payment-outcome-unknown leaves the
+        // payment unsettled, as a 402 does.
+        if (
+          credentialResponse.status === 402 ||
+          (lifecycle.state.unknown && credentialResponse.status >= 400)
+        ) {
           // A body that fails to read must not hide the broadcast transaction reported below.
           const body = await credentialResponse.text().catch(() => '')
           info(`${pc.bold(pc.red('Payment Rejected'))}\n`)
@@ -1456,6 +1471,14 @@ const cli = Cli.create('mppx', {
     } catch (err) {
       // Re-throw IncurError so incur's error handler formats it properly
       if (err instanceof Errors.IncurError) throw err
+
+      // A request that failed after payment-outcome-unknown leaves a payment that may still settle.
+      if (paymentLifecycle?.state.unknown)
+        return c.error({
+          code: 'PAYMENT_REJECTED',
+          message: `${paymentOutcomeUnknownMessage} (Request failed: ${err instanceof Error ? err.message : String(err)})`,
+          exitCode: 75,
+        })
 
       // TODO: revert cast when https://github.com/wevm/zile/pull/26 is merged
       const errCause =

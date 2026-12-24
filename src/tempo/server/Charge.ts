@@ -1202,6 +1202,9 @@ export function charge<const parameters extends charge.Parameters>(
                   maxReservations: maxInFlightReservations,
                   maxTotalFee: maxInFlightTotalFee,
                   owner: globalThis.crypto.randomUUID(),
+                  // The same Credential sent again after an unknown outcome takes over the
+                  // reservation its earlier broadcast left pending.
+                  resume: await isOwnBroadcast(store, finalHash, challenge.id),
                   sponsor,
                   transactionHash: finalHash,
                   waitUntil,

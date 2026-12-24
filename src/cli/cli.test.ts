@@ -2074,6 +2074,10 @@ export default defineConfig({ methods: [alpha] })
       invalid?: boolean
       expired?: boolean
       unknown?: boolean
+      /** Drops the connection without an answer. */
+      drop?: boolean
+      /** Answers with this non-402 error status. */
+      error?: number
     },
   ) {
     const requests: RecordedRequest[] = []
@@ -2091,6 +2095,15 @@ export default defineConfig({ methods: [alpha] })
       const answer = respond(credential, requests.length - 1)
       if (answer.paid !== undefined) {
         res.end(answer.paid)
+        return
+      }
+      if (answer.drop) {
+        req.socket.destroy()
+        return
+      }
+      if (answer.error !== undefined) {
+        res.statusCode = answer.error
+        res.end('server error')
         return
       }
       res.statusCode = 402
@@ -2632,6 +2645,43 @@ export default defineConfig({ methods: [push] })
       config.cleanup()
     }
   })
+
+  test.each([
+    { name: 'a failed resend', args: [], answer: { drop: true }, exitCode: 75 },
+    { name: 'an error answering the resend', args: [], answer: { error: 500 }, exitCode: 75 },
+    { name: 'an error with --fail', args: ['--fail'], answer: { error: 500 }, exitCode: 22 },
+    {
+      name: 'the last round with --fail',
+      args: ['--fail'],
+      answer: { unknown: true },
+      exitCode: 22,
+    },
+  ])(
+    'after payment-outcome-unknown, $name says the payment may still settle',
+    async ({ answer, args, exitCode: expectedExitCode }) => {
+      const config = writeAlphaConfig()
+      const first = alphaChallenge()
+      const { httpServer, requests } = await roundsServer((_credential, index) => {
+        if (index === 0) return { challenges: [first] }
+        if (index === 1) return { unknown: true }
+        return answer
+      })
+      try {
+        const { exitCode, output } = await serve([
+          httpServer.url,
+          '--config',
+          config.configPath,
+          ...args,
+        ])
+        expect(exitCode, output).toBe(expectedExitCode)
+        expect(output).toContain('the payment may still settle')
+        expect(new Set(requests.slice(1).map((request) => request.authorization)).size).toBe(1)
+      } finally {
+        httpServer.close()
+        config.cleanup()
+      }
+    },
+  )
 
   test('after payment-expired, a later 402 does not get a fresh challenge paid', async () => {
     const config = writeAlphaConfig()

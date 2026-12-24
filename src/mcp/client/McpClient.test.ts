@@ -651,6 +651,11 @@ describe('McpClient.wrap: payment-outcome-unknown', () => {
       calls: 3,
     },
     { name: 'a later call fails', later: () => new Error('connection reset'), calls: 3 },
+    {
+      name: 'a later tool error carries no Receipt',
+      later: () => ({ content: [{ type: 'text', text: 'failed' }], isError: true }),
+      calls: 3,
+    },
   ])('throws PaymentOutcomeUnknownError when $name', async ({ later, declines, calls }) => {
     const challenge = createChallenge()
     let offered = 0
