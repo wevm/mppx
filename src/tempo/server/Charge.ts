@@ -1035,16 +1035,47 @@ export function charge<const parameters extends charge.Parameters>(
           let broadcastAttempted = false
           // Set when the transaction was already included and reverted before this attempt.
           let revertedBeforeBroadcast = false
+          // Set when this server's own earlier broadcast was already included, so it settles
+          // from that receipt without sending again.
+          let settlingIncluded = false
           // Set when the node definitively rejected this attempt's send: nothing of ours is pending.
           let sendRejected = false
           // Set when the node already held the transaction from someone else,
           // so an unknown outcome is not remembered as this server's own.
           let duplicateElsewhere = false
+          // Whether an earlier attempt left this server's broadcast record for the final
+          // hash, read before this attempt writes its own.
+          let hadOwnRecord = false
+          // Set once this attempt wrote its broadcast record.
+          let recordWritten = false
           let finalHash: `0x${string}` | undefined
           // Set only after this request claims the final hash, so cleanup never
           // releases a marker that another request holds.
           let claimedFinalHash: `0x${string}` | undefined
           let reservation: SponsorBudget.Handle | undefined
+
+          // Checks that a receipt for the signed transaction pays this Challenge.
+          const assertReceiptPays = async (receipt: TransactionReceipt) => {
+            const matchedLogs = await assertTransferLogs(receipt, {
+              currency,
+              sender: transaction.from! as `0x${string}`,
+              settlementSenders,
+              transfers,
+            })
+            assertChallengeBoundMemo(matchedLogs, {
+              challengeId: challenge.id,
+              realm: challenge.realm,
+              required: boundMemoRequired,
+            })
+            if (!isFeePayerTx && transfers.length > 1) {
+              const bound = boundMemoMatcher({
+                challengeId: challenge.id,
+                realm: challenge.realm,
+              })
+              if (matchedLogs.some((log) => log.kind !== 'memo' || !bound(log.args.memo)))
+                assertNoOtherChallenge(receipt, { currency, isBound: bound })
+            }
+          }
 
           try {
             const { allowedFeeTokens } = context
@@ -1208,6 +1239,28 @@ export function charge<const parameters extends charge.Parameters>(
                   reason:
                     'Transaction was already included onchain before this server broadcast it',
                 })
+              // This server's own earlier broadcast landed: settle from its receipt. Simulating
+              // or sending it again would fail now that its nonce is used.
+              settlingIncluded = true
+              await assertReceiptPays(included)
+              await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
+              // Free the fee its earlier broadcast left reserved, now that its receipt is visible.
+              if (isFeePayerTx && sponsorBudgetStore && completedTransaction.sponsor)
+                await SponsorBudget.reconcile(sponsorBudgetStore, {
+                  chainId: chainId ?? client.chain!.id,
+                  getReceipt: (transactionHash) =>
+                    getTransactionReceipt(client, { hash: transactionHash }),
+                  sponsor: completedTransaction.sponsor,
+                }).catch(() =>
+                  // The reservation expires on its own. The store's error may carry backend
+                  // details, so it is not logged.
+                  console.error('mppx: sponsor budget cleanup error'),
+                )
+              return settled(
+                credential,
+                envelope,
+                toReceipt(included.transactionHash, fundingCurrency),
+              )
             }
 
             if (isFeePayerTx) {
@@ -1296,6 +1349,31 @@ export function charge<const parameters extends charge.Parameters>(
             // Authorize before the irreversible send; expiry must not turn a paid
             // request into a fresh payment challenge while settlement completes.
             Expires.assert(expires, challenge.id)
+            // Remember this server's broadcast for this challenge before sending it, so a retry
+            // after an unknown outcome that finds it already included or held by the node
+            // recovers it as this server's own. A record that can't be written aborts with
+            // nothing sent.
+            // A failed read aborts with nothing sent, so this attempt never mistakes an earlier
+            // attempt's record for its own and removes it.
+            hadOwnRecord = await isOwnBroadcast(store, finalHash, challenge.id, { strict: true })
+            const recordExpires =
+              Math.max(
+                expires ? Date.parse(expires) : Date.now() + 3_600_000,
+                (transaction.validBefore ?? 0) * 1_000,
+              ) + 60_000
+            // The record keeps its own expiry, which every reader checks: the store sets only its
+            // backend's expiry, so it drops an abandoned record, and stores the record as is, so
+            // servers that predate `ttlMs` still read it.
+            const recordOptions: Expiring.OwnExpiryOptions = {
+              [Expiring.ownExpiry]: true,
+              ttlMs: Math.max(1, recordExpires - Date.now()),
+            }
+            await store.put(
+              getBroadcastStoreKey(finalHash),
+              { challengeId: challenge.id, expires: recordExpires, type: 'mppx:broadcast' },
+              recordOptions,
+            )
+            recordWritten = true
             broadcastAttempted = true
             if (waitForConfirmation) {
               const start = Date.now()
@@ -1326,9 +1404,7 @@ export function charge<const parameters extends charge.Parameters>(
                 }
                 // A duplicate of this server's own earlier broadcast for this
                 // challenge, whose outcome was unknown, is not someone else's.
-                duplicateElsewhere =
-                  isDuplicateBroadcastError(broadcastError) &&
-                  !(await isOwnBroadcast(store, finalHash, challenge.id))
+                duplicateElsewhere = isDuplicateBroadcastError(broadcastError) && !hadOwnRecord
                 // The node may have accepted the transaction, so poll for its receipt.
                 const timeout = Math.min(deadline, validUntil) - Date.now()
                 let recovered: TransactionReceipt | undefined
@@ -1353,10 +1429,6 @@ export function charge<const parameters extends charge.Parameters>(
                     validBefore: transaction.validBefore,
                   })
                 receipt = recovered
-                // The record of this server's own broadcast may have landed while
-                // polling, written by the request whose outcome was unknown.
-                if (duplicateElsewhere && (await isOwnBroadcast(store, finalHash, challenge.id)))
-                  duplicateElsewhere = false
               }
               if (reservation) await SponsorBudget.release(sponsorBudgetStore!, reservation)
               // A reverted receipt for the signed hash is final: the transaction can never
@@ -1369,25 +1441,7 @@ export function charge<const parameters extends charge.Parameters>(
                   details: { revertedTransaction: finalHash },
                   reason: 'transaction reverted',
                 })
-              const matchedLogs = await assertTransferLogs(receipt, {
-                currency,
-                sender: transaction.from! as `0x${string}`,
-                settlementSenders,
-                transfers,
-              })
-              assertChallengeBoundMemo(matchedLogs, {
-                challengeId: challenge.id,
-                realm: challenge.realm,
-                required: boundMemoRequired,
-              })
-              if (!isFeePayerTx && transfers.length > 1) {
-                const bound = boundMemoMatcher({
-                  challengeId: challenge.id,
-                  realm: challenge.realm,
-                })
-                if (matchedLogs.some((log) => log.kind !== 'memo' || !bound(log.args.memo)))
-                  assertNoOtherChallenge(receipt, { currency, isBound: bound })
-              }
+              await assertReceiptPays(receipt)
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({
                   reason: 'Broadcast transaction hash does not match the signed transaction',
@@ -1417,8 +1471,7 @@ export function charge<const parameters extends charge.Parameters>(
               // A node already holding this server's own earlier broadcast for this challenge,
               // whose outcome was unknown, has accepted it: that is all this path waits for.
               if (isDuplicateBroadcastError(broadcastError)) {
-                if (await isOwnBroadcast(store, transactionHash, challenge.id))
-                  return transactionHash
+                if (hadOwnRecord) return transactionHash
                 duplicateElsewhere = true
               }
               throw new BroadcastOutcomeUnknownError({
@@ -1438,6 +1491,7 @@ export function charge<const parameters extends charge.Parameters>(
               throw new VerificationFailedError({
                 reason: 'Sponsor budget reservation ownership was lost after broadcast',
               })
+            await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
             return settled(credential, envelope, toReceipt(reference, fundingCurrency))
           } catch (error) {
             if (reservation) {
@@ -1453,26 +1507,15 @@ export function charge<const parameters extends charge.Parameters>(
                 console.error('mppx: sponsor budget cleanup error', budgetError)
               }
             }
-            // Remember a broadcast of this server's own that did not settle, for
-            // this challenge only, so a retry that finds it already included or
-            // held by the node recovers it as this server's own. It is written
-            // before the claims are released, so a concurrent retry that takes a
-            // released claim already sees it.
-            // A send the node rejected, or a duplicate of someone else's
-            // submission, leaves no record: this server has no evidence it sent
-            // the transaction.
-            if (broadcastAttempted && !sendRejected && finalHash && !duplicateElsewhere)
-              await store
-                .put(getBroadcastStoreKey(finalHash), {
-                  challengeId: challenge.id,
-                  expires:
-                    Math.max(
-                      expires ? Date.parse(expires) : Date.now() + 3_600_000,
-                      (transaction.validBefore ?? 0) * 1_000,
-                    ) + 60_000,
-                  type: 'mppx:broadcast',
-                })
-                .catch(() => {})
+            // This attempt's broadcast record stays while a transaction it sent may still land
+            // without settling, so a retry that finds it already included or held by the node
+            // recovers it as this server's own; it expires on its own. A send the node rejected,
+            // or a duplicate of someone else's submission, leaves no record: this server has no
+            // evidence it sent the transaction. A record an earlier attempt left is never removed
+            // here. It is removed before the claims are released, so it never removes the record
+            // of a retry that takes a released claim.
+            if (recordWritten && !hadOwnRecord && (sendRejected || duplicateElsewhere) && finalHash)
+              await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
             // Only a successful settlement consumes the credential. A signed
             // transaction can be mined at most once, so a retry re-broadcasts it
             // and recovers the receipt instead of being rejected as a replay.
@@ -1484,7 +1527,7 @@ export function charge<const parameters extends charge.Parameters>(
               console.error(
                 'mppx: replay claim cleanup failed; claims remain consumed until expiry',
               )
-            if (broadcastAttempted || revertedBeforeBroadcast) throw error
+            if (broadcastAttempted || revertedBeforeBroadcast || settlingIncluded) throw error
             throw await explainMachineTokenFailure(error, {
               amount,
               chainId: chainId ?? client.chain?.id,

@@ -504,11 +504,14 @@ test.each([
   if (settled) {
     await expectReplayed(broadcast())
     expect(sends()).toBe(1)
-  } else if (outcome === 'reverted' || outcome === 'wrong-hash') {
-    // The receipt found before broadcast is final (reverted) or not this transaction's, so the
-    // retry fails before sending, without being refused as a replay.
+  } else if (outcome === 'reverted' || outcome === 'wrong-hash' || outcome === 'wrong-transfer') {
+    // The receipt found before broadcast is final (reverted), not this transaction's, or this
+    // server's own that doesn't pay the Challenge, so the retry fails before sending, without
+    // being refused as a replay.
     const retry = await broadcast().catch((error: unknown) => error)
-    expect(retry).toBeInstanceOf(Errors.VerificationFailedError)
+    expect(retry).toBeInstanceOf(Error)
+    expect(retry).not.toBeInstanceOf(Errors.CredentialReplayedError)
+    if (outcome !== 'wrong-transfer') expect(retry).toBeInstanceOf(Errors.VerificationFailedError)
     if (outcome === 'reverted')
       expect(retry).toMatchObject({ details: { revertedTransaction: finalHash() } })
     expect(onPaymentSuccess).not.toHaveBeenCalled()
@@ -573,7 +576,8 @@ test.each<{
 
     await expectReplayed(broadcast())
     expect(onPaymentSuccess).toHaveBeenCalledOnce()
-    expect(sends()).toBe(2)
+    // The retry settles from the receipt of the first broadcast without sending it again.
+    expect(sends()).toBe(1)
   },
 )
 
@@ -614,9 +618,18 @@ test.each([
     // The claims are free; the uncleaned reservation holds the fee until it expires.
     const retry = await broadcast().catch((error: unknown) => error)
     expect(retry).not.toBeInstanceOf(Errors.CredentialReplayedError)
-    expect(retry).toMatchObject({
-      message: expect.stringContaining('Sponsored transaction already has a budget reservation'),
-    })
+    if (expectedSends === 0)
+      expect(retry).toMatchObject({
+        message: expect.stringContaining('Sponsored transaction already has a budget reservation'),
+      })
+    else {
+      // The first broadcast landed: the retry settles from its receipt without sending again.
+      expect(retry).toMatchObject({ status: 'success' })
+      expect(onPaymentSuccess).toHaveBeenCalledOnce()
+      expect(sends()).toBe(1)
+      consoleError.mockRestore()
+      return
+    }
     expect(onPaymentSuccess).not.toHaveBeenCalled()
     consoleError.mockRestore()
   },
@@ -1100,6 +1113,33 @@ test("a broadcast of this server's own that fails settlement is remembered for i
   ).resolves.toMatchObject({ challengeId, type: 'mppx:broadcast' })
 })
 
+test('stores the broadcast record as is, so servers that read it before ttlMs still recover it', async () => {
+  const database = new DatabaseSync(':memory:')
+  const { broadcast, challengeId, finalHash, state } = await setup({
+    error: gateway,
+    sponsored: false,
+    store: Store.sqlite(database),
+  })
+  state.outcome = 'wrong-transfer'
+  await expect(broadcast()).rejects.toThrow()
+  const rows = database
+    .prepare('SELECT value, expires FROM mppx_store WHERE key = ?')
+    .all(`mppx:charge:broadcast:${finalHash().toLowerCase()}`) as {
+    expires: number
+    value: string
+  }[]
+  expect(rows).toHaveLength(1)
+  const record = JSON.parse(rows[0]!.value) as {
+    challengeId: string
+    expires: number
+    type: string
+  }
+  expect(record).toMatchObject({ challengeId, type: 'mppx:broadcast' })
+  // The store drops it at the record's own expiry.
+  expect(rows[0]!.expires).toBeGreaterThanOrEqual(record.expires)
+  expect(rows[0]!.expires).toBeLessThanOrEqual(record.expires + 5_000)
+})
+
 test.each([false, true])(
   'a send the node rejected leaves no broadcast record (waitForConfirmation: %s)',
   async (waitForConfirmation) => {
@@ -1146,7 +1186,7 @@ test('a failed broadcast record read for a mined transaction is not a replay', a
 })
 
 test("a transaction already mined after this server's own broadcast settles on retry", async () => {
-  const { broadcast, challengeId, finalHash, signature, state, store } = await setup({
+  const { broadcast, challengeId, finalHash, sends, signature, state, store } = await setup({
     error: alreadyKnown,
     sponsored: false,
   })
@@ -1159,6 +1199,81 @@ test("a transaction already mined after this server's own broadcast settles on r
   state.outcome = 'mined-before'
   await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: hash })
   expect(finalHash().toLowerCase()).toBe(hash.toLowerCase())
+  // It settles from the receipt without sending the mined transaction again.
+  expect(sends()).toBe(0)
+  expect(await store.get(`mppx:charge:broadcast:${hash.toLowerCase()}`)).toBeNull()
+})
+
+test('a broadcast record that cannot be written sends nothing and is not a replay', async () => {
+  const { broadcast, onPaymentSuccess, sends, state, store } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  const originalPut = store.put
+  store.put = vi.fn(async (...args: Parameters<typeof store.put>) => {
+    if (String(args[0]).includes(':broadcast:')) throw new Error('Store unavailable')
+    return originalPut.apply(store, args)
+  }) as typeof store.put
+  state.outcome = 'normal'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(0)
+  expect(onPaymentSuccess).not.toHaveBeenCalled()
+
+  store.put = originalPut
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success' })
+  expect(sends()).toBe(1)
+})
+
+test("a retry that can't read the broadcast record sends nothing and keeps the earlier one", async () => {
+  const { broadcast, challengeId, finalHash, sends, state, store } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+  const key = `mppx:charge:broadcast:${finalHash().toLowerCase()}`
+
+  const originalGet = store.get
+  store.get = vi.fn(async (...args: Parameters<typeof store.get>) => {
+    if (String(args[0]).includes(':broadcast:')) throw new Error('Store unavailable')
+    return originalGet.apply(store, args)
+  }) as typeof store.get
+  state.error = invalidParams
+  state.outcome = 'rejected'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(1)
+  store.get = originalGet
+  expect(await store.get(key)).toMatchObject({ challengeId, type: 'mppx:broadcast' })
+
+  state.outcome = 'mined-before'
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+  expect(sends()).toBe(1)
+})
+
+test("a retry whose send is rejected keeps the earlier attempt's broadcast record", async () => {
+  // The first broadcast may still land, so a later retry must still recover it as its own.
+  const { broadcast, challengeId, finalHash, sends, state, store } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+  const key = `mppx:charge:broadcast:${finalHash().toLowerCase()}`
+  expect(await store.get(key)).toMatchObject({ challengeId, type: 'mppx:broadcast' })
+
+  state.error = invalidParams
+  state.outcome = 'rejected'
+  await expect(broadcast()).rejects.toThrow()
+  expect(sends()).toBe(2)
+  expect(await store.get(key)).toMatchObject({ challengeId, type: 'mppx:broadcast' })
+
+  state.outcome = 'mined-before'
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+  expect(sends()).toBe(2)
 })
 
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {
