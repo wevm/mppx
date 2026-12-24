@@ -2562,6 +2562,8 @@ describe('tempo', () => {
           async request({ method, params }) {
             if (method === 'eth_chainId') return `0x${defaults.chainId.testnet.toString(16)}`
             if (method === 'eth_call') return '0x'
+            // Not yet included before the broadcast.
+            if (method === 'eth_getTransactionReceipt') return null
             if (method === 'eth_sendRawTransactionSync' && challenge) {
               const hash = keccak256(params[0] as Hex.Hex)
               return machineTokenReceipt({
