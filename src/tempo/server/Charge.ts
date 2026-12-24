@@ -1251,8 +1251,10 @@ export function charge<const parameters extends charge.Parameters>(
                   getReceipt: (transactionHash) =>
                     getTransactionReceipt(client, { hash: transactionHash }),
                   sponsor: completedTransaction.sponsor,
-                }).catch((budgetError: unknown) =>
-                  console.error('mppx: sponsor budget cleanup error', budgetError),
+                }).catch(() =>
+                  // The reservation expires on its own. The store's error may carry backend
+                  // details, so it is not logged.
+                  console.error('mppx: sponsor budget cleanup error'),
                 )
               return settled(
                 credential,
