@@ -65,6 +65,8 @@ type Outcome =
   | 'rejected'
   /** Already included onchain before this server's broadcast. */
   | 'mined-before'
+  /** The receipt lookup before any broadcast fails. */
+  | 'lookup-error-before'
 
 /** Whether `error` or any error in its `cause` chain is `expected`. */
 function causedBy(error: unknown, expected: unknown): boolean {
@@ -151,7 +153,10 @@ async function setup(parameters: {
             else throw state.error ?? error
           } else if (method === 'eth_getTransactionReceipt') {
             // Before any broadcast, only a transaction someone else already mined has a receipt.
-            if (finalHash === undefined && outcome !== 'mined-before') return null
+            if (finalHash === undefined && outcome !== 'mined-before') {
+              if (outcome === 'lookup-error-before') throw new Error('Lookup unavailable')
+              return null
+            }
             finalHash ??= params[0]
             lookupHashes.push(params[0])
             // A broadcast the node rejected was never included, so it has no receipt either.
@@ -477,6 +482,13 @@ test.each([
   } else if (outcome === 'reverted' || outcome === 'wrong-transfer' || outcome === 'wrong-hash') {
     // The transaction is onchain, so a retry is refused as a replay before any broadcast.
     await expect(broadcast()).rejects.toBeInstanceOf(Errors.CredentialReplayedError)
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+    expect(sends()).toBe(1)
+  } else if (outcome === 'lookup-error') {
+    // The retry can't tell whether the transaction is already onchain, so it sends nothing.
+    const retry = await broadcast().catch((error: unknown) => error)
+    expect(retry).toBeInstanceOf(Error)
+    expect(retry).not.toBeInstanceOf(Errors.CredentialReplayedError)
     expect(onPaymentSuccess).not.toHaveBeenCalled()
     expect(sends()).toBe(1)
   } else {
@@ -1027,6 +1039,33 @@ test.each([false, true])(
     expect(onPaymentSuccess).not.toHaveBeenCalled()
   },
 )
+
+test('a failed receipt lookup before broadcast sends nothing and is not a replay', async () => {
+  const { broadcast, onPaymentSuccess, sends, state } = await setup({
+    error: alreadyKnown,
+    sponsored: true,
+  })
+  state.outcome = 'lookup-error-before'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(0)
+  expect(onPaymentSuccess).not.toHaveBeenCalled()
+})
+
+test('a failed broadcast record read for a mined transaction is not a replay', async () => {
+  const { broadcast, sends, state, store } = await setup({ error: alreadyKnown, sponsored: false })
+  const originalGet = store.get
+  store.get = vi.fn(async (...args: Parameters<typeof store.get>) => {
+    if (String(args[0]).includes(':broadcast:')) throw new Error('Store unavailable')
+    return originalGet.apply(store, args)
+  }) as typeof store.get
+  state.outcome = 'mined-before'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(0)
+})
 
 test("a transaction already mined after this server's own broadcast settles on retry", async () => {
   const { broadcast, challengeId, finalHash, signature, state, store } = await setup({

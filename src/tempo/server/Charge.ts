@@ -9,6 +9,7 @@ import {
   keccak256,
   parseEventLogs,
   type TransactionReceipt,
+  TransactionReceiptNotFoundError,
   WaitForTransactionReceiptTimeoutError,
 } from 'viem'
 import {
@@ -1251,22 +1252,27 @@ export function charge<const parameters extends charge.Parameters>(
                 }),
               )
 
-            // Authorize before the irreversible send; expiry must not turn a paid
-            // request into a fresh payment challenge while settlement completes.
-            Expires.assert(expires, challenge.id)
             // A transaction already included onchain may have been counted by another server or
             // an earlier settlement, which an empty store can't rule out: it settles only as this
-            // server's own earlier broadcast for this challenge.
+            // server's own earlier broadcast for this challenge. Only a receipt that is not found
+            // allows a fresh broadcast; any other lookup or store failure aborts before sending.
+            const included = await getTransactionReceipt(client, { hash: finalHash }).then(
+              () => true,
+              (error: unknown) => {
+                if (error instanceof TransactionReceiptNotFoundError) return false
+                throw error
+              },
+            )
             if (
-              (await getTransactionReceipt(client, { hash: finalHash }).then(
-                () => true,
-                () => false,
-              )) &&
-              !(await isOwnBroadcast(store, finalHash, challenge.id))
+              included &&
+              !(await isOwnBroadcast(store, finalHash, challenge.id, { strict: true }))
             )
               throw new CredentialReplayedError({
                 reason: 'Transaction was already included onchain before this server broadcast it',
               })
+            // Authorize before the irreversible send; expiry must not turn a paid
+            // request into a fresh payment challenge while settlement completes.
+            Expires.assert(expires, challenge.id)
             broadcastAttempted = true
             if (waitForConfirmation) {
               const start = Date.now()
@@ -2222,8 +2228,11 @@ async function isOwnBroadcast(
   store: Store.AtomicStore<charge.StoreItemMap>,
   hash: `0x${string}`,
   challengeId: string,
+  options: { strict?: boolean | undefined } = {},
 ): Promise<boolean> {
-  const marker: unknown = await store.get(getBroadcastStoreKey(hash)).catch(() => null)
+  // With `strict`, a failed read throws rather than counting as no record.
+  const read = store.get(getBroadcastStoreKey(hash))
+  const marker: unknown = await (options.strict ? read : read.catch(() => null))
   if (typeof marker !== 'object' || marker === null) return false
   const { challengeId: recorded, expires, type } = marker as Partial<BroadcastMarker>
   return (
