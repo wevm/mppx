@@ -280,7 +280,7 @@ describe('sse transport', () => {
     expect(response.headers.get('WWW-Authenticate')).toContain('Payment')
   })
 
-  test('respondReceipt with AsyncIterable produces SSE response', async () => {
+  test('respondReceipt with AsyncIterable produces SSE response with initial and final receipts', async () => {
     const store = memoryStore()
     await seedChannel(store, 10000000n)
     const transport = sse({ store })
@@ -302,10 +302,15 @@ describe('sse transport', () => {
     })
     expect(response.headers.get('Content-Type')).toContain('text/event-stream')
 
+    // The session spec requires the receipt in the initial headers as well as the final event, so
+    // a client gets one even if the stream is cut off.
+    const initialReceipt = deserializeSessionReceipt(response.headers.get('Payment-Receipt')!)
+    expect(initialReceipt).toMatchObject({ challengeId, reference: channelId, spent: '0' })
+    expect(response.headers.get('Cache-Control')).toContain('private')
+
     const body = await readResponseText(response)
     const terminalReceipt = readTerminalReceipt(body)
 
-    expect(response.headers.get('Payment-Receipt')).toBeNull()
     expect(body).toContain('event: message\ndata: hello\n\n')
     expect(body).toContain('event: message\ndata: world\n\n')
     expect(body).toContain('event: payment-receipt\n')
@@ -558,7 +563,9 @@ describe('sse transport', () => {
     expect(response.headers.get('Content-Type')).toContain('text/event-stream')
 
     const body = await readResponseText(response)
-    expect(response.headers.get('Payment-Receipt')).toBeNull()
+    expect(deserializeSessionReceipt(response.headers.get('Payment-Receipt')!).challengeId).toBe(
+      challengeId,
+    )
     expect(body).toContain('event: message\ndata: chunk1\n\n')
     expect(body).toContain('event: message\ndata: chunk2\n\n')
     expect(body).toContain('event: payment-receipt\n')
