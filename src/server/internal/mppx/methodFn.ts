@@ -453,7 +453,11 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         // The payment check's own 402 headers, even when it lists no identity requirements.
         if (response instanceof globalThis.Response)
           response = (await withPaymentCheckHeaders(response, paymentCheck)) as typeof response
-        if (isIssuedChallengeResponse(response))
+        // An unknown payment outcome answers without a Challenge.
+        if (
+          !(parameters.error instanceof Errors.PaymentOutcomeUnknownError) &&
+          isIssuedChallengeResponse(response)
+        )
           await events.emit(
             'challenge.created',
             createChallengeContext({
@@ -948,17 +952,31 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         if (!(e instanceof Errors.PaymentError))
           console.error('mppx: internal verification error', e)
         const error =
-          e instanceof Errors.PaymentError ? e : new Errors.InternalPaymentError({ cause: e })
+          e instanceof Errors.PaymentError
+            ? e
+            : e instanceof Errors.BroadcastOutcomeUnknownError
+              ? // The payment may still settle, so the client may only send this Credential again.
+                new Errors.PaymentOutcomeUnknownError({
+                  cause: e,
+                  challenge: credential.challenge,
+                  credential: Credential.serialize(credential),
+                  transactionHash: e.transactionHash,
+                })
+              : new Errors.InternalPaymentError({ cause: e })
+        // An unknown outcome offers no Challenge, only the problem for the Challenge the Credential
+        // paid: a client sends that Credential again, which settles the same payment, and a client
+        // that pays only a Challenge it is offered stops.
+        const unknown = error instanceof Errors.PaymentOutcomeUnknownError
         await emitPaymentFailed({
           challenge,
           credential: parsedCredential,
           error,
           request: parsedRequest,
-          retryChallenge: challenge,
+          ...(!unknown && { retryChallenge: challenge }),
           submittedChallenge: credential.challenge,
         })
         const response = await emitChallenge({
-          challenge,
+          challenge: unknown ? credential.challenge : challenge,
           credential: parsedCredential,
           request: parsedRequest,
           error,

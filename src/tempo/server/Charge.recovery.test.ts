@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 
 import { BodyDigest, Challenge, Credential, Errors } from 'mppx'
+import { Fetch } from 'mppx/client'
 import type * as Identity from 'mppx/identity'
 import { Mppx, tempo } from 'mppx/server'
 import {
@@ -136,7 +137,7 @@ async function setup(parameters: {
           if (method === 'eth_sendRawTransaction') {
             finalHash = keccak256(params[0])
             await state.gate
-            if (outcome !== 'normal') throw error
+            if (outcome !== 'normal') throw state.error ?? error
             return finalHash
           }
           if (method === 'eth_sendRawTransactionSync') {
@@ -246,31 +247,35 @@ async function setup(parameters: {
   memo = bound
     ? Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm })
     : `0x${'ab'.repeat(32)}`
-  const signature = await signTransaction(client, {
-    account: payer,
-    calls: [
-      {
-        to: currency,
-        data: parameters.plainTransfer
-          ? encodeFunctionData({
-              abi: Abis.tip20,
-              functionName: 'transfer',
-              args: [recipient, 1_000_000n],
-            })
-          : encodeFunctionData({
-              abi: Abis.tip20,
-              functionName: 'transferWithMemo',
-              args: [recipient, 1_000_000n, memo],
-            }),
-      },
-    ],
-    gas: 100_000n,
-    ...(sponsored ? { feePayer: true, feeToken: currency, nonceKey: maxUint256 } : {}),
-    maxFeePerGas: 1_000_000_000n,
-    maxPriorityFeePerGas: 1_000_000_000n,
-    nonce: 0,
-    validBefore: Math.floor(Date.now() / 1_000) + validFor,
-  })
+  // Each call signs a new transaction (its own nonce) for the same payment.
+  let nonce = 0
+  const sign = () =>
+    signTransaction(client, {
+      account: payer,
+      calls: [
+        {
+          to: currency,
+          data: parameters.plainTransfer
+            ? encodeFunctionData({
+                abi: Abis.tip20,
+                functionName: 'transfer',
+                args: [recipient, 1_000_000n],
+              })
+            : encodeFunctionData({
+                abi: Abis.tip20,
+                functionName: 'transferWithMemo',
+                args: [recipient, 1_000_000n, memo],
+              }),
+        },
+      ],
+      gas: 100_000n,
+      ...(sponsored ? { feePayer: true, feeToken: currency, nonceKey: maxUint256 } : {}),
+      maxFeePerGas: 1_000_000_000n,
+      maxPriorityFeePerGas: 1_000_000_000n,
+      nonce: nonce++,
+      validBefore: Math.floor(Date.now() / 1_000) + validFor,
+    })
+  const signature = await sign()
   const credential = Credential.serialize(
     Credential.from({ challenge, payload: { signature, type: 'transaction' } }),
   )
@@ -297,6 +302,7 @@ async function setup(parameters: {
     lookupHashes,
     onPaymentSuccess,
     sends: () => calls.filter((method) => method.startsWith('eth_sendRawTransaction')).length,
+    sign,
     signature,
     signatureHashKey: `mppx:charge:${keccak256(signature)}`,
     sponsorBudgetKey: `mppx:charge:sponsor-budget:${tempoModerato.id}:${sponsor.address.toLowerCase()}`,
@@ -778,6 +784,215 @@ test('a pull retried after an unknown outcome recovers its own duplicate broadca
   state.outcome = 'pending'
   const receipt = await broadcast()
   expect(receipt).toMatchObject({ status: 'success', reference: finalHash() })
+})
+
+test('an unknown broadcast outcome answers payment-outcome-unknown without a Challenge', async () => {
+  const { challenge, pay, state } = await setup({ error: transportTimeout, sponsored: false })
+  state.outcome = 'missing'
+  const response = await pay()
+  expect(response.status).toBe(402)
+  // Nothing to pay: a client may only send the same credential again.
+  expect(response.headers.get('WWW-Authenticate')).toBeNull()
+  expect(response.headers.get('Content-Type')).toBe('application/problem+json')
+  const problem = (await response.json()) as Record<string, unknown>
+  expect(problem).toMatchObject({
+    status: 402,
+    type: 'https://paymentauth.org/problems/payment-outcome-unknown',
+  })
+  expect(problem.detail).toContain(challenge.id)
+})
+
+test('a sponsored credential sent again after an unknown outcome resumes its budget reservation', async () => {
+  // The first broadcast leaves its fee reserved while its receipt isn't visible. The same
+  // credential sent again broadcasts the same transaction and checks its receipt rather than
+  // being refused for that reservation.
+  const { finalHash, lookupHashes, onPaymentSuccess, pay, sends, sponsorBudgetKey, state, store } =
+    await setup({ error: transportTimeout, sponsored: true })
+  const outcomeUnknown = async () => {
+    const response = await pay()
+    expect(response.status).toBe(402)
+    expect(response.headers.get('WWW-Authenticate')).toBeNull()
+    expect(await response.json()).toMatchObject({
+      type: 'https://paymentauth.org/problems/payment-outcome-unknown',
+    })
+  }
+  state.outcome = 'missing'
+  await outcomeUnknown()
+  expect(sends()).toBe(1)
+  expect(await store.get(sponsorBudgetKey)).not.toBeNull()
+
+  // The node now holds the first broadcast, still without a visible receipt.
+  state.error = alreadyKnown
+  await outcomeUnknown()
+  expect(sends()).toBe(2)
+
+  // Its receipt appears while the third attempt polls.
+  lookupHashes.length = 0
+  state.outcome = 'pending'
+  const response = await pay()
+  expect(response.status).toBe(200)
+  expect(response.headers.get('Payment-Receipt')).not.toBeNull()
+  expect(sends()).toBe(3)
+  expect(new Set(lookupHashes)).toEqual(new Set([finalHash()]))
+  expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  expect(await store.get(sponsorBudgetKey)).toBeNull()
+})
+
+test('a client that pays only an offered Challenge does not pay again after an unknown outcome', async () => {
+  // A client that knows nothing of payment-outcome-unknown signs a new payment only for a
+  // Challenge the 402 offers, and the answer offers none.
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const signs = vi.fn(async (offered: Challenge.Challenge) =>
+    Credential.serialize(
+      Credential.from({
+        challenge: offered,
+        payload: { signature: await sign(), type: 'transaction' },
+      }),
+    ),
+  )
+  let response = new Response(null, {
+    status: 402,
+    headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+  })
+  for (let round = 0; round < 3 && response.status === 402; round++) {
+    const header = response.headers.get('WWW-Authenticate')
+    if (!header) break
+    response = await pay(undefined, undefined, await signs(Challenge.deserialize(header)))
+  }
+  expect(response.status).toBe(402)
+  expect(signs).toHaveBeenCalledOnce()
+})
+
+test('a client sends the same credential again after an unknown broadcast outcome', async () => {
+  // The first broadcast's outcome is unknown, but the transaction landed. Signing a new
+  // transaction would pay twice; sending the same credential again settles the first.
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const createCredential = vi.fn(async () =>
+    Credential.serialize(
+      Credential.from({ challenge, payload: { signature: await sign(), type: 'transaction' } }),
+    ),
+  )
+  const authorizations: string[] = []
+  const fetch = Fetch.from({
+    methods: [{ name: 'tempo', intent: 'charge', createCredential }],
+    async fetch(_input, init) {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      if (!authorization)
+        return new Response(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        })
+      authorizations.push(authorization)
+      const response = await pay(undefined, undefined, authorization)
+      // From now on the node holds the first transaction.
+      state.error = alreadyKnown
+      state.outcome = 'pending'
+      return response
+    },
+  })
+
+  expect((await fetch('https://example.com')).status).toBe(200)
+  expect(createCredential).toHaveBeenCalledOnce()
+  expect(authorizations).toHaveLength(2)
+  expect(authorizations[1]).toBe(authorizations[0])
+})
+
+test('a client does not pay again after an unknown outcome answers a credential the caller attached', async () => {
+  // The client can't send the caller's credential again, and its payment may still settle, so the
+  // 402 is final.
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const createCredential = vi.fn(async () =>
+    Credential.serialize(
+      Credential.from({ challenge, payload: { signature: await sign(), type: 'transaction' } }),
+    ),
+  )
+  const attached = await createCredential()
+  createCredential.mockClear()
+  const eventDispatcher = Fetch.createEventDispatcher()
+  const failed = vi.fn()
+  eventDispatcher.on('payment.failed', failed)
+  const fetch = Fetch.from({
+    eventDispatcher,
+    methods: [{ name: 'tempo', intent: 'charge', createCredential }],
+    async fetch(_input, init) {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      return pay(undefined, undefined, authorization ?? undefined)
+    },
+  })
+
+  const response = await fetch('https://example.com', { headers: { Authorization: attached } })
+  expect(response.status).toBe(402)
+  expect(createCredential).not.toHaveBeenCalled()
+  // The caller gets the credential back to reconcile.
+  expect(failed).toHaveBeenCalledOnce()
+  expect(failed.mock.calls[0]![0].error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(failed.mock.calls[0]![0].error).toMatchObject({ credential: attached })
+})
+
+test('a client reports its credential when resends after an unknown outcome run out', async () => {
+  const { challenge, pay, sign, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  const createCredential = vi.fn(async () =>
+    Credential.serialize(
+      Credential.from({ challenge, payload: { signature: await sign(), type: 'transaction' } }),
+    ),
+  )
+  const eventDispatcher = Fetch.createEventDispatcher()
+  const failed = vi.fn()
+  eventDispatcher.on('payment.failed', failed)
+  const authorizations: string[] = []
+  const fetch = Fetch.from({
+    eventDispatcher,
+    methods: [{ name: 'tempo', intent: 'charge', createCredential }],
+    async fetch(_input, init) {
+      const authorization = new Headers(init?.headers).get('Authorization')
+      if (!authorization)
+        return new Response(null, {
+          status: 402,
+          headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        })
+      authorizations.push(authorization)
+      return pay(undefined, undefined, authorization)
+    },
+  })
+
+  expect((await fetch('https://example.com')).status).toBe(402)
+  expect(createCredential).toHaveBeenCalledOnce()
+  expect(new Set(authorizations).size).toBe(1)
+  expect(failed).toHaveBeenCalledOnce()
+  expect(failed.mock.calls[0]![0].error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(failed.mock.calls[0]![0].error).toMatchObject({ credential: authorizations[0] })
+})
+
+test('an optimistic charge sent again after an unknown outcome settles on its own broadcast', async () => {
+  const { broadcast, finalHash, sends, state } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+    waitForConfirmation: false,
+  })
+  state.outcome = 'missing'
+  expect(await broadcast().catch((e: unknown) => e)).toBeInstanceOf(
+    Errors.BroadcastOutcomeUnknownError,
+  )
+  // The node now holds the first broadcast.
+  state.error = alreadyKnown
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+  expect(sends()).toBe(2)
 })
 
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {

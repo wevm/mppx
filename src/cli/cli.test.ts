@@ -2073,6 +2073,11 @@ export default defineConfig({ methods: [alpha] })
       truncated?: boolean
       invalid?: boolean
       expired?: boolean
+      unknown?: boolean
+      /** Drops the connection without an answer. */
+      drop?: boolean
+      /** Answers with this non-402 error status. */
+      error?: number
     },
   ) {
     const requests: RecordedRequest[] = []
@@ -2090,6 +2095,15 @@ export default defineConfig({ methods: [alpha] })
       const answer = respond(credential, requests.length - 1)
       if (answer.paid !== undefined) {
         res.end(answer.paid)
+        return
+      }
+      if (answer.drop) {
+        req.socket.destroy()
+        return
+      }
+      if (answer.error !== undefined) {
+        res.statusCode = answer.error
+        res.end('server error')
         return
       }
       res.statusCode = 402
@@ -2113,7 +2127,9 @@ export default defineConfig({ methods: [alpha] })
             ? 'https://paymentauth.org/problems/invalid-challenge'
             : answer.expired
               ? 'https://paymentauth.org/problems/payment-expired'
-              : 'https://paymentauth.org/problems/credit_insufficient',
+              : answer.unknown
+                ? 'https://paymentauth.org/problems/payment-outcome-unknown'
+                : 'https://paymentauth.org/problems/credit_insufficient',
           title: 'Credit insufficient',
           status: 402,
         }),
@@ -2579,6 +2595,93 @@ export default defineConfig({ methods: [push] })
       config.cleanup()
     }
   })
+
+  // payment-outcome-unknown offers no challenge: the payment may still settle, so the CLI sends the
+  // same credential again rather than paying another.
+  test('after payment-outcome-unknown, sends the same credential again', async () => {
+    const config = writeAlphaConfig()
+    const first = alphaChallenge()
+    const { httpServer, requests } = await roundsServer((credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { unknown: true }
+      return credential ? { paid: 'paid-on-resend' } : { challenges: [first] }
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', config.configPath])
+      expect(exitCode, output).toBeUndefined()
+      expect(output).toContain('paid-on-resend')
+      expect(credentialIds(requests)).toEqual([first.id, first.id])
+      expect(requests[2]!.authorization).toBe(requests[1]!.authorization)
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
+  test.each([
+    {
+      name: 'a later fresh challenge',
+      answer: (fresh: Challenge.Challenge) => ({ challenges: [fresh] }),
+    },
+    { name: 'the last round', answer: () => ({ unknown: true }) },
+  ])('after payment-outcome-unknown, $name gets nothing paid', async ({ answer }) => {
+    const config = writeAlphaConfig()
+    const first = alphaChallenge()
+    const fresh = alphaChallenge({ amount: '1234' })
+    const { httpServer, requests } = await roundsServer((_credential, index) => {
+      if (index === 0) return { challenges: [first] }
+      if (index === 1) return { unknown: true }
+      return answer(fresh)
+    })
+    try {
+      const { exitCode, output } = await serve([httpServer.url, '--config', config.configPath])
+      expect(exitCode, output).toBe(75)
+      expect(output).toContain('Payment outcome unknown')
+      // Only the first credential was ever sent, as it is.
+      expect(new Set(credentialIds(requests))).toEqual(new Set([first.id]))
+      expect(new Set(requests.slice(1).map((request) => request.authorization)).size).toBe(1)
+    } finally {
+      httpServer.close()
+      config.cleanup()
+    }
+  })
+
+  test.each([
+    { name: 'a failed resend', args: [], answer: { drop: true }, exitCode: 75 },
+    { name: 'an error answering the resend', args: [], answer: { error: 500 }, exitCode: 75 },
+    { name: 'an error with --fail', args: ['--fail'], answer: { error: 500 }, exitCode: 22 },
+    {
+      name: 'the last round with --fail',
+      args: ['--fail'],
+      answer: { unknown: true },
+      exitCode: 22,
+    },
+  ])(
+    'after payment-outcome-unknown, $name says the payment may still settle',
+    async ({ answer, args, exitCode: expectedExitCode }) => {
+      const config = writeAlphaConfig()
+      const first = alphaChallenge()
+      const { httpServer, requests } = await roundsServer((_credential, index) => {
+        if (index === 0) return { challenges: [first] }
+        if (index === 1) return { unknown: true }
+        return answer
+      })
+      try {
+        const { exitCode, output } = await serve([
+          httpServer.url,
+          '--config',
+          config.configPath,
+          ...args,
+        ])
+        expect(exitCode, output).toBe(expectedExitCode)
+        expect(output).toContain('the payment may still settle')
+        expect(new Set(requests.slice(1).map((request) => request.authorization)).size).toBe(1)
+      } finally {
+        httpServer.close()
+        config.cleanup()
+      }
+    },
+  )
 
   test('after payment-expired, a later 402 does not get a fresh challenge paid', async () => {
     const config = writeAlphaConfig()

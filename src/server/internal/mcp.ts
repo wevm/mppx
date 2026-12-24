@@ -1,6 +1,6 @@
 import type * as Challenge from '../../Challenge.js'
 import * as Credential from '../../Credential.js'
-import type * as Errors from '../../Errors.js'
+import * as Errors from '../../Errors.js'
 import * as McpCredential from '../../internal/McpCredential.js'
 import * as core_Mcp from '../../Mcp.js'
 import type * as Method from '../../Method.js'
@@ -45,7 +45,9 @@ export function challengeError(options: {
     message: error?.message ?? 'Payment Required',
     data: {
       httpStatus: error?.status ?? 402,
-      challenges: [challenge],
+      // An unknown payment outcome offers no Challenge: the payment may still settle, so a client
+      // may only send the same Credential again.
+      challenges: error instanceof Errors.PaymentOutcomeUnknownError ? [] : [challenge],
       ...(error && { problem: error.toProblemDetails(challenge.id) }),
     },
   }

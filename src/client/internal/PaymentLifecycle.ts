@@ -8,8 +8,10 @@ import * as SpendHooks from './SpendHooks.js'
  * The payment lifecycle of one request: a fetch call, a `Mppx.createCredential` call, an MCP tool
  * call or a CLI request. It keeps the money rules: mppx pays at most once per round, pays nothing
  * more once a payment's outcome is unknown, after payment-expired only sends the same Credential
- * again, and sends at most `maxRounds` Credentials. {@link transition} is pure (time arrives in
- * events) and returns the next state or throws. {@link createCredential} is the one place in mppx
+ * again, and sends at most `maxRounds` Credentials. After payment-outcome-unknown, which offers no
+ * Challenge, it also only sends the same Credential again, and remembers the unknown outcome so a
+ * flow that stops without a settled payment reports the Credential it sent. {@link transition} is
+ * pure (time arrives in events) and returns the next state or throws. {@link createCredential} is the one place in mppx
  * that calls a method's `createCredential`, once the `create` transition allows it.
  *
  * | From             | Event       | Guard                                          | To                       |
@@ -17,7 +19,9 @@ import * as SpendHooks from './SpendHooks.js'
  * | waiting          | `challenge` | rounds >= maxRounds                            | done (exhausted)         |
  * | waiting          | `challenge` | a Credential was sent; invalid-challenge       | done (invalid-challenge) |
  * | waiting          | `challenge` | a Credential was sent; `broadcast`             | done (broadcast)         |
+ * | waiting          | `challenge` | the caller's Credential; outcome unknown       | done (outcome-unknown)   |
  * | waiting          | `challenge` | mppx sent the Credential; payment-expired      | challenged, resend-only  |
+ * | waiting          | `challenge` | mppx sent the Credential; outcome unknown      | challenged, resend-only  |
  * | waiting          | `challenge` | otherwise                                      | challenged               |
  * | waiting          | `answer`    | `receipt`                                      | done (receipt)           |
  * | waiting          | `answer`    | otherwise                                      | done (answered)          |
@@ -30,11 +34,13 @@ import * as SpendHooks from './SpendHooks.js'
  * | selected, paying | `send`      | not `resent`; not resend-only                  | waiting, rounds + 1      |
  * | selected, paying | `decline`   |                                                | done (declined)          |
  *
- * Every other event throws {@link TransitionError}. done is terminal.
+ * payment-outcome-unknown answering a Credential sets `unknown` for the rest of the request, on the
+ * last round too. Every other event throws {@link TransitionError}. done is terminal.
  */
 
 const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge'
 const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
 
 /** Why a lifecycle is done, by the row of the table that ended it. */
 export type Reason =
@@ -42,6 +48,7 @@ export type Reason =
   | 'declined'
   | 'exhausted'
   | 'invalid-challenge'
+  | 'outcome-unknown'
   | 'resend-only'
   | 'broadcast'
   | 'receipt'
@@ -53,8 +60,16 @@ export type State = {
   /** Most Credentials mppx sends for the request, and how many it sent (not the caller's). */
   maxRounds: number
   rounds: number
-  /** Set once payment-expired, which doesn't say whether it settled, answers a Credential mppx sent. */
+  /**
+   * Set once payment-expired or payment-outcome-unknown, which don't say whether it settled,
+   * answers a Credential mppx sent.
+   */
   resendOnly: boolean
+  /**
+   * Set once payment-outcome-unknown answers a Credential: its payment may still settle, so a flow
+   * that stops without a settled payment reports the Credential it sent.
+   */
+  unknown?: boolean | undefined
   /** The Credential sent last: `attached` by the caller to the first request, or sent by mppx. */
   sent?: { attached: boolean; key?: string | undefined } | undefined
   /** The flow's key for the Challenge `selected` (or `paying`). */
@@ -105,15 +120,20 @@ export function transition(state: State, event: Event): State {
     throw new TransitionError(state, event)
   }
   switch (event.type) {
-    case 'challenge':
+    case 'challenge': {
       if (status !== 'waiting') return fail()
-      if (!(rounds < state.maxRounds)) return to('done', { reason: 'exhausted' })
+      const unknown = sent !== undefined && event.problem === paymentOutcomeUnknownType
+      const remembered = unknown ? { unknown } : {}
+      if (!(rounds < state.maxRounds)) return to('done', { reason: 'exhausted', ...remembered })
       if (sent && event.problem === invalidChallengeType)
         return to('done', { reason: 'invalid-challenge' })
       if (sent && event.broadcast) return to('done', { reason: 'broadcast' })
-      if (sent?.attached === false && event.problem === paymentExpiredType)
-        return to('challenged', { resendOnly: true })
+      // mppx doesn't send the caller's Credential again, and its payment may still settle.
+      if (sent?.attached && unknown) return to('done', { reason: 'outcome-unknown', unknown })
+      if (sent?.attached === false && (unknown || event.problem === paymentExpiredType))
+        return to('challenged', { resendOnly: true, ...remembered })
       return to('challenged')
+    }
     case 'answer':
       if (status !== 'waiting') return fail()
       return to('done', { reason: event.receipt ? 'receipt' : 'answered' })

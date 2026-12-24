@@ -249,9 +249,14 @@ function assertNoRemovedHook(options: object | undefined) {
  * @internal
  */
 type Payment = {
-  /** The Credential sent last. After payment-expired, only it may go again, as it is. */
+  /**
+   * The Credential sent last. After payment-expired or payment-outcome-unknown, only it may go
+   * again, as it is.
+   */
   credential?: string | undefined
   lifecycle: PaymentLifecycle.Lifecycle
+  /** The offer selected for the Credential sent last, which payment-outcome-unknown doesn't offer again. */
+  selected?: AcceptPayment.ChallengeCandidate<Method.AnyClient> | undefined
 }
 
 /** A payment-required answer that starts a payment round. @internal */
@@ -292,19 +297,27 @@ function createPaymentAwareCallTool<methods extends Methods>(
     const { cause, paymentRequired } = round
     // Refused before a Challenge is selected, so nothing is signed or paid.
     if (requireHttps) assertTransport()
-    const challenges = usableChallenges(paymentRequired.challenges)
+    // payment-outcome-unknown offers no Challenge: the Credential sent last goes again, as it is,
+    // for the offer it pays, without asking any hook.
+    const resendUnknown =
+      lifecycle.state.resendOnly && problemType(paymentRequired) === paymentOutcomeUnknownType
+    const challenges = resendUnknown ? [] : usableChallenges(paymentRequired.challenges ?? [])
     const candidates = AcceptPayment.selectChallengeCandidates(
       challenges,
       methods,
       paymentPreferences.entries,
       call.context,
     )
-    const orderedCandidates = config.orderChallenges
-      ? await config.orderChallenges(candidates)
-      : candidates
+    const orderedCandidates = resendUnknown
+      ? payment.selected
+        ? [payment.selected]
+        : []
+      : config.orderChallenges
+        ? await config.orderChallenges(candidates)
+        : candidates
     const selected = orderedCandidates[0]
     // After payment-expired, only the Credential sent may go again, for the same Challenge.
-    if (!selected && lifecycle.state.resendOnly) return round.final()
+    if (!selected && lifecycle.state.resendOnly) return stop(payment, round)
 
     if (!selected) {
       const available = challenges.map((challenge) => `${challenge.method}.${challenge.intent}`)
@@ -326,7 +339,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
       key: selected.challenge.id,
       now: Date.now(),
     })
-    if (selection.status === 'done') return round.final()
+    if (selection.status === 'done') return stop(payment, round)
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 
     const signal = call.requestOptions?.signal
@@ -409,6 +422,13 @@ function createPaymentAwareCallTool<methods extends Methods>(
         : { type: 'send', key: parsed.challenge.id },
     )
     payment.credential = credential
+    // The offer the Credential pays, which `onChallenge` can make another than the selected one:
+    // payment-outcome-unknown sends the Credential again for that offer.
+    payment.selected =
+      parsed.challenge.id === selected.challenge.id
+        ? selected
+        : (candidates.find((candidate) => candidate.challenge.id === parsed.challenge.id) ??
+          selected)
     let retryResult: Awaited<ReturnType<Client['callTool']>>
     try {
       retryResult = await callTool(
@@ -423,9 +443,14 @@ function createPaymentAwareCallTool<methods extends Methods>(
         call.requestOptions,
       )
     } catch (error) {
-      if (!isPaymentRequiredError(error)) {
+      if (!isPaymentRequiredError(error) && !isOutcomeUnknownError(error)) {
         lifecycle.dispatch({ type: 'failed' })
-        throw error
+        return stop(payment, {
+          cause: error,
+          final: () => {
+            throw error
+          },
+        })
       }
       return answer(
         params,
@@ -442,9 +467,14 @@ function createPaymentAwareCallTool<methods extends Methods>(
       )
     }
 
-    const nextPaymentRequired = getPaymentRequiredMeta(retryResult)
+    const nextPaymentRequired =
+      getPaymentRequiredMeta(retryResult) ?? getOutcomeUnknownMeta(retryResult)
     if (!nextPaymentRequired) {
       lifecycle.dispatch({ type: 'answer' })
+      // A tool error without a Receipt settles nothing: after payment-outcome-unknown, the payment
+      // may still settle.
+      if (retryResult.isError && !retryResult._meta?.[core_Mcp.receiptMetaKey])
+        return stop(payment, { cause: retryResult, final: () => withReceipt(retryResult) })
       return withReceipt(retryResult)
     }
     return answer(
@@ -480,8 +510,25 @@ function createPaymentAwareCallTool<methods extends Methods>(
       problem: problemType(round.paymentRequired),
     })
     if (reason === 'broadcast') throw pushed
-    if (status === 'done') return round.final()
+    if (status === 'done') return stop(payment, round)
     return retryWithPayment(params, call, payment, round)
+  }
+
+  /**
+   * Ends the call with the answer. Once payment-outcome-unknown answered the Credential mppx sent,
+   * its payment may still settle, so the call throws a `PaymentOutcomeUnknownError` carrying that
+   * Credential instead, as for a push payment, for reconciliation.
+   */
+  const stop = (payment: Payment, round: Pick<Round, 'cause' | 'final'>): CallToolResult => {
+    const { credential, lifecycle, selected } = payment
+    if (!lifecycle.state.unknown || lifecycle.state.sent?.attached !== false || !credential)
+      return round.final()
+    throw new PaymentOutcomeUnknownError({
+      cause: round.cause,
+      challenge: Credential.deserializeReceived(credential).challenge,
+      credential,
+      transactionHash: selected && MethodResponse.getTransactionHash(selected.method, credential),
+    })
   }
 
   return async (params, call) => {
@@ -574,6 +621,40 @@ function getPaymentRequiredMeta(
 ): PaymentRequiredData | undefined {
   const data = result._meta?.[core_Mcp.paymentRequiredMetaKey]
   return isPaymentRequiredData(data) ? data : undefined
+}
+
+const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
+
+/**
+ * Whether an error is payment-outcome-unknown, which answers a Credential with the problem and no
+ * Challenge.
+ */
+function isOutcomeUnknownError(error: unknown): error is McpError & { data: PaymentRequiredData } {
+  if (typeof error !== 'object' || error === null) return false
+  const { code, data } = error as { code?: unknown; data?: unknown }
+  if (code !== core_Mcp.paymentRequiredCode && code !== core_Mcp.paymentVerificationFailedCode)
+    return false
+  return isOutcomeUnknownData(data)
+}
+
+/**
+ * payment-outcome-unknown result metadata, which carries the problem and no Challenge. A result
+ * with a Receipt settled the payment, so it has none.
+ */
+function getOutcomeUnknownMeta(
+  result: Awaited<ReturnType<Client['callTool']>>,
+): PaymentRequiredData | undefined {
+  if (result._meta?.[core_Mcp.receiptMetaKey]) return undefined
+  const data = result._meta?.[core_Mcp.paymentRequiredMetaKey]
+  return isOutcomeUnknownData(data) ? data : undefined
+}
+
+function isOutcomeUnknownData(data: unknown): data is PaymentRequiredData {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    problemType(data as PaymentRequiredData) === paymentOutcomeUnknownType
+  )
 }
 
 /** The problem type payment-required data carries, such as invalid-challenge for a replayed credential. */

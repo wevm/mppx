@@ -36,6 +36,11 @@ type ReserveParameters = Handle & {
   getReceipt: (hash: Hex) => Promise<unknown>
   maxReservations: number
   maxTotalFee: bigint
+  /**
+   * Whether this server broadcast `transactionHash` on an earlier attempt whose outcome is
+   * unknown: its pending reservation, left for the same transaction, passes to this owner.
+   */
+  resume?: boolean | undefined
   transactionHash: Hex
   waitUntil: number
 }
@@ -149,6 +154,19 @@ export async function reserve(
 
       const reservations = { ...(current?.reservations ?? {}) }
       const existing = reservations[parameters.id]
+      if (
+        existing &&
+        parameters.resume &&
+        existing.phase === 'pending' &&
+        existing.transactionHash.toLowerCase() === parameters.transactionHash.toLowerCase()
+      ) {
+        reservations[parameters.id] = { ...existing, owner: parameters.owner }
+        return {
+          op: 'set',
+          value: { reservations, version: 1 },
+          result: 'reserved' as const,
+        }
+      }
       if (existing) return { op: 'noop', result: 'duplicate' as const }
 
       const values = Object.values(reservations)

@@ -2943,6 +2943,530 @@ describe('Fetch.from: 402 retry path', () => {
     })
   })
 
+  describe('payment-outcome-unknown answering a sent Credential', () => {
+    const outcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
+    /** A 402 payment-outcome-unknown problem, which offers no Challenge. */
+    function makeUnknown402() {
+      return new Response(
+        JSON.stringify({ status: 402, title: 'Payment Outcome Unknown', type: outcomeUnknownType }),
+        { headers: { 'Content-Type': 'application/problem+json' }, status: 402 },
+      )
+    }
+
+    function setup(
+      answer: (request: number) => Response | Promise<Response>,
+      options: Partial<Parameters<typeof Fetch.from>[0]> = {},
+    ) {
+      const createCredential = vi.fn(
+        async ({ challenge }: { challenge: Challenge.Challenge }) => `credential-${challenge.id}`,
+      )
+      const authorizations: (string | null)[] = []
+      const eventDispatcher = Fetch.createEventDispatcher()
+      const failed = vi.fn()
+      eventDispatcher.on('payment.failed', failed)
+      const fetch = Fetch.from({
+        eventDispatcher,
+        fetch: async (_input, init) => {
+          authorizations.push(new Headers(init?.headers).get('Authorization'))
+          return answer(authorizations.length)
+        },
+        methods: [{ ...noopMethod, createCredential }],
+        ...options,
+      })
+      return { authorizations, createCredential, eventDispatcher, failed, fetch }
+    }
+
+    /** The Credential a `payment.failed` observer got to reconcile. */
+    function reported(failed: ReturnType<typeof vi.fn>) {
+      expect(failed).toHaveBeenCalledOnce()
+      const { error } = failed.mock.calls[0]![0] as { error: Errors.PaymentOutcomeUnknownError }
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      return error.credential
+    }
+
+    test('sends the same Credential again without a Challenge, asking no hook', async () => {
+      const onChallenge = vi.fn(async () => undefined)
+      const received = vi.fn()
+      const { authorizations, createCredential, eventDispatcher, failed, fetch } = setup(
+        (request) =>
+          request === 1
+            ? make402({ id: 'first' })
+            : request === 2
+              ? makeUnknown402()
+              : new Response('OK'),
+        { onChallenge },
+      )
+      eventDispatcher.on('challenge.received', received)
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(onChallenge).toHaveBeenCalledOnce()
+      // Once, for the first Challenge.
+      expect(received).toHaveBeenCalledOnce()
+      expect(authorizations).toEqual([null, 'credential-first', 'credential-first'])
+      expect(failed).not.toHaveBeenCalled()
+    })
+
+    // The answer offers no Challenge to prepare identity proofs for: provers prove the resend for
+    // the Challenge its Credential pays, as they proved the paid request.
+    test('sends the same Credential again without preparing identity proofs', async () => {
+      const prepare = vi.fn()
+      const proved: [challenge: string | undefined, authorization: string | null][] = []
+      const { failed, fetch } = setup(
+        (request) =>
+          request === 1
+            ? make402({ id: 'first' })
+            : request === 2
+              ? makeUnknown402()
+              : new Response('OK'),
+        {
+          identity: IdentityClient.from([
+            {
+              scope: '*',
+              prepare,
+              prove(request, context) {
+                proved.push([context.challenge?.id, request.headers.get('Authorization')])
+                return request
+              },
+            },
+          ]),
+        },
+      )
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(200)
+      expect(prepare).toHaveBeenCalledOnce()
+      expect((prepare.mock.calls[0] as unknown[])[1]).toMatchObject({ challenge: { id: 'first' } })
+      expect(proved).toEqual([
+        [undefined, null],
+        ['first', 'credential-first'],
+        ['first', 'credential-first'],
+      ])
+      expect(failed).not.toHaveBeenCalled()
+    })
+
+    test('ignores a Challenge the answer offers and sends the same Credential again', async () => {
+      const { authorizations, createCredential, fetch } = setup((request) => {
+        if (request === 1) return make402({ id: 'first' })
+        if (request === 2) {
+          const response = makeUnknown402()
+          response.headers.set(
+            'WWW-Authenticate',
+            make402({ id: 'fresh' }).headers.get('WWW-Authenticate')!,
+          )
+          return response
+        }
+        return new Response('OK')
+      })
+
+      expect((await fetch('https://example.com/api')).status).toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(authorizations).toEqual([null, 'credential-first', 'credential-first'])
+    })
+
+    // The payment may still settle, so a request that stops without it reports the Credential.
+    test.each([
+      {
+        name: 'orderChallenges declines a later offer',
+        answer: () => make402({ id: 'fresh' }),
+        options: {
+          orderChallenges: (candidates: readonly { challenge: Challenge.Challenge }[]) =>
+            candidates.filter(({ challenge }) => challenge.id !== 'fresh'),
+        },
+        requests: 3,
+      },
+      {
+        name: 'a later payment-expired offers a fresh Challenge',
+        answer: () =>
+          new Response(
+            JSON.stringify({
+              status: 402,
+              type: 'https://paymentauth.org/problems/payment-expired',
+            }),
+            {
+              headers: {
+                'Content-Type': 'application/problem+json',
+                'WWW-Authenticate': make402({ id: 'fresh' }).headers.get('WWW-Authenticate')!,
+              },
+              status: 402,
+            },
+          ),
+        options: {},
+        requests: 3,
+      },
+      {
+        name: 'the resends run out',
+        answer: makeUnknown402,
+        options: {},
+        requests: 4,
+      },
+      {
+        name: 'a later answer is an error',
+        answer: () => new Response('Forbidden', { status: 403 }),
+        options: {},
+        requests: 3,
+      },
+    ])('reports the Credential when $name', async ({ answer, options, requests }) => {
+      const { authorizations, createCredential, failed, fetch } = setup(
+        (request) =>
+          request === 1 ? make402({ id: 'first' }) : request === 2 ? makeUnknown402() : answer(),
+        options as never,
+      )
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).not.toBe(200)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(authorizations).toHaveLength(requests)
+      expect(new Set(authorizations.slice(1))).toEqual(new Set(['credential-first']))
+      expect(reported(failed)).toBe('credential-first')
+    })
+
+    // `onChallenge` returns a Credential for the second offer while mppx selected the first: that
+    // Credential is the one sent again, and the one reported.
+    test.each([
+      { name: 'sends it again', answer: () => new Response('OK'), requests: 3 },
+      { name: 'reports it when the resends run out', answer: makeUnknown402, requests: 4 },
+    ])(
+      'a Credential onChallenge returns for another offer: $name',
+      async ({ answer, requests }) => {
+        const offers = [make402({ id: 'first' }), make402({ id: 'second' })].map((response) =>
+          response.headers.get('WWW-Authenticate')!,
+        )
+        const hookCredential = Credential.serialize({
+          challenge: Challenge.deserialize(offers[1]!),
+          payload: { signature: '0xhook' },
+        })
+        const onChallenge = vi.fn(async () => hookCredential)
+        const { authorizations, createCredential, failed, fetch } = setup(
+          (request) =>
+            request === 1
+              ? new Response(null, {
+                  headers: { 'WWW-Authenticate': offers.join(', ') },
+                  status: 402,
+                })
+              : request === 2
+                ? makeUnknown402()
+                : answer(),
+          { onChallenge },
+        )
+        const response = await fetch('https://example.com/api')
+
+        expect(onChallenge).toHaveBeenCalledOnce()
+        expect((onChallenge.mock.calls[0] as unknown[])[0]).toMatchObject({ id: 'first' })
+        expect(createCredential).not.toHaveBeenCalled()
+        expect(authorizations).toHaveLength(requests)
+        expect(new Set(authorizations.slice(1))).toEqual(new Set([hookCredential]))
+        if (response.status === 200) expect(failed).not.toHaveBeenCalled()
+        else expect(reported(failed)).toBe(hookCredential)
+      },
+    )
+
+    test('reports the Credential when payment-outcome-unknown answers the last round', async () => {
+      const { authorizations, createCredential, failed, fetch } = setup(
+        (request) => (request === 1 ? make402({ id: 'first' }) : makeUnknown402()),
+        { maxPaymentRetries: 1 },
+      )
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(402)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(authorizations).toEqual([null, 'credential-first'])
+      expect(reported(failed)).toBe('credential-first')
+      // The caller still gets the problem body.
+      expect(((await response.json()) as { type: string }).type).toBe(outcomeUnknownType)
+    })
+
+    test('reports the Credential when the last round answers with it and a fresh Challenge', async () => {
+      const { authorizations, createCredential, failed, fetch } = setup(
+        (request) => {
+          if (request === 1) return make402({ id: 'first' })
+          const response = makeUnknown402()
+          response.headers.set(
+            'WWW-Authenticate',
+            make402({ id: 'fresh' }).headers.get('WWW-Authenticate')!,
+          )
+          return response
+        },
+        { maxPaymentRetries: 1 },
+      )
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(402)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(authorizations).toEqual([null, 'credential-first'])
+      expect(reported(failed)).toBe('credential-first')
+    })
+
+    test('reports a Credential the caller attached when no paid retry is allowed', async () => {
+      const attached = Credential.serialize({
+        challenge: Challenge.fromResponse(make402({ id: 'attached', intent: 'charge' })),
+        payload: { signature: '0x1234', type: 'transaction' },
+      })
+      const { authorizations, createCredential, failed, fetch } = setup(() => makeUnknown402(), {
+        maxPaymentRetries: 0,
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { Authorization: attached },
+      })
+
+      expect(response.status).toBe(402)
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(authorizations).toEqual([attached])
+      expect(reported(failed)).toBe(attached)
+    })
+
+    describe('over MCP-over-HTTP', () => {
+      const first = Challenge.from({
+        id: 'first',
+        intent: 'test',
+        method: 'test',
+        realm: 'test',
+        request: { amount: '1' },
+      })
+      const fresh = Challenge.from({ ...first, id: 'fresh' })
+      const rpc = (body: object) => Response.json({ jsonrpc: '2.0', id: 1, ...body })
+      const required = (challenge: Challenge.Challenge) =>
+        rpc({
+          error: {
+            code: Mcp.paymentRequiredCode,
+            message: 'Payment Required',
+            data: { httpStatus: 402, challenges: [challenge] },
+          },
+        })
+      const unknown = () =>
+        rpc({
+          error: {
+            code: Mcp.paymentVerificationFailedCode,
+            message: 'Payment Outcome Unknown',
+            data: {
+              httpStatus: 402,
+              challenges: [],
+              problem: { status: 402, title: 'Payment Outcome Unknown', type: outcomeUnknownType },
+            },
+          },
+        })
+
+      function setupMcp(
+        answer: (request: number) => Response,
+        options: Partial<Parameters<typeof Fetch.from>[0]> = {},
+      ) {
+        const createCredential = vi.fn(async ({ challenge }: { challenge: Challenge.Challenge }) =>
+          Credential.serialize({ challenge, payload: { source: 'mcp' } }),
+        )
+        const credentials: unknown[] = []
+        const eventDispatcher = Fetch.createEventDispatcher()
+        const failed = vi.fn()
+        eventDispatcher.on('payment.failed', failed)
+        const fetch = Fetch.from({
+          eventDispatcher,
+          fetch: async (_input, init) => {
+            credentials.push(
+              JSON.parse(init?.body as string).params?._meta?.[Mcp.credentialMetaKey],
+            )
+            return answer(credentials.length)
+          },
+          methods: [{ ...noopMethod, createCredential }],
+          ...options,
+        })
+        const call = (credential?: Credential.Credential) =>
+          fetch('https://example.com/mcp', {
+            method: 'POST',
+            headers: { accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: {
+                name: 'paid-tool',
+                ...(credential && { _meta: { [Mcp.credentialMetaKey]: credential } }),
+              },
+            }),
+          })
+        return { call, createCredential, credentials, failed }
+      }
+
+      test('sends the same Credential again', async () => {
+        const { call, createCredential, credentials, failed } = setupMcp((request) =>
+          request === 1 ? required(first) : request === 2 ? unknown() : rpc({ result: {} }),
+        )
+        expect((await call()).status).toBe(200)
+        expect(createCredential).toHaveBeenCalledOnce()
+        expect(credentials).toHaveLength(3)
+        expect(credentials[1]).toMatchObject({ challenge: { id: 'first' } })
+        expect(credentials[2]).toEqual(credentials[1])
+        expect(failed).not.toHaveBeenCalled()
+      })
+
+      // A Receipt settles the payment, whatever payment-outcome-unknown metadata comes with it.
+      test.each([
+        { name: 'the paid call', unknownFirst: false },
+        { name: 'a resend after payment-outcome-unknown', unknownFirst: true },
+      ])(
+        'does not send the Credential again when a result with a Receipt and payment-outcome-unknown metadata answers $name',
+        async ({ unknownFirst }) => {
+          const settled = () =>
+            rpc({
+              result: {
+                _meta: {
+                  [Mcp.paymentRequiredMetaKey]: {
+                    httpStatus: 402,
+                    challenges: [],
+                    problem: { status: 402, type: outcomeUnknownType },
+                  },
+                  [Mcp.receiptMetaKey]: {
+                    method: 'test',
+                    reference: '0x1',
+                    status: 'success',
+                    timestamp: new Date().toISOString(),
+                  },
+                },
+              },
+            })
+          const { call, createCredential, credentials, failed } = setupMcp((request) =>
+            request === 1 ? required(first) : request === 2 && unknownFirst ? unknown() : settled(),
+          )
+          expect((await call()).status).toBe(200)
+          expect(createCredential).toHaveBeenCalledOnce()
+          expect(credentials).toHaveLength(unknownFirst ? 3 : 2)
+          expect(failed).not.toHaveBeenCalled()
+        },
+      )
+
+      test.each([
+        { name: 'a later fresh Challenge', answer: () => required(fresh), options: {}, calls: 3 },
+        { name: 'the last round', answer: unknown, options: { maxPaymentRetries: 1 }, calls: 2 },
+      ])(
+        'pays nothing more after $name and reports the Credential',
+        async ({ answer, options, calls }) => {
+          const { call, createCredential, credentials, failed } = setupMcp(
+            (request) => (request === 1 ? required(first) : request === 2 ? unknown() : answer()),
+            options,
+          )
+          await call()
+          expect(createCredential).toHaveBeenCalledOnce()
+          expect(credentials).toHaveLength(calls)
+          expect(
+            new Set(credentials.slice(1).map((credential) => JSON.stringify(credential))).size,
+          ).toBe(1)
+          expect(Credential.deserialize(reported(failed)).challenge.id).toBe('first')
+        },
+      )
+
+      test.each([
+        { name: 'sends it again', answer: () => rpc({ result: {} }), calls: 3 },
+        { name: 'reports it when the resends run out', answer: unknown, calls: 4 },
+      ])('a Credential onChallenge returns for another offer: $name', async ({ answer, calls }) => {
+        const second = Challenge.from({ ...first, id: 'second' })
+        const hookCredential = Credential.serialize({
+          challenge: second,
+          payload: { source: 'hook' },
+        })
+        const onChallenge = vi.fn(async () => hookCredential)
+        const { call, createCredential, credentials, failed } = setupMcp(
+          (request) =>
+            request === 1
+              ? rpc({
+                  error: {
+                    code: Mcp.paymentRequiredCode,
+                    message: 'Payment Required',
+                    data: { httpStatus: 402, challenges: [first, second] },
+                  },
+                })
+              : request === 2
+                ? unknown()
+                : answer(),
+          { onChallenge },
+        )
+        await call()
+
+        expect(onChallenge).toHaveBeenCalledOnce()
+        expect((onChallenge.mock.calls[0] as unknown[])[0]).toMatchObject({ id: 'first' })
+        expect(createCredential).not.toHaveBeenCalled()
+        expect(credentials).toHaveLength(calls)
+        expect(credentials[1]).toMatchObject({ challenge: { id: 'second' } })
+        expect(
+          new Set(credentials.slice(1).map((credential) => JSON.stringify(credential))).size,
+        ).toBe(1)
+        if (calls === 3) expect(failed).not.toHaveBeenCalled()
+        else expect(reported(failed)).toBe(hookCredential)
+      })
+
+      test.each([{ maxPaymentRetries: undefined }, { maxPaymentRetries: 0 }])(
+        'does not pay after it answers a Credential the caller attached, and reports it (maxPaymentRetries: $maxPaymentRetries)',
+        async ({ maxPaymentRetries }) => {
+          const attached = {
+            challenge: Challenge.from({ ...first, id: 'attached', intent: 'charge' }),
+            payload: { signature: '0x1234', type: 'transaction' },
+          }
+          const { call, createCredential, credentials, failed } = setupMcp(
+            () => unknown(),
+            maxPaymentRetries === undefined ? {} : { maxPaymentRetries },
+          )
+          const response = await call(attached)
+
+          expect(response.status).toBe(200)
+          expect(createCredential).not.toHaveBeenCalled()
+          expect(credentials).toHaveLength(1)
+          expect(Credential.deserialize(reported(failed)).challenge.id).toBe('attached')
+          // The caller still gets the JSON-RPC error.
+          expect(((await response.json()) as { error: { code: number } }).error.code).toBe(
+            Mcp.paymentVerificationFailedCode,
+          )
+        },
+      )
+    })
+
+    test('reports nothing once the Credential sent again is paid', async () => {
+      const { failed, fetch } = setup((request) =>
+        request === 1
+          ? make402({ id: 'first' })
+          : request === 2
+            ? makeUnknown402()
+            : new Response('OK'),
+      )
+      expect((await fetch('https://example.com/api')).status).toBe(200)
+      expect(failed).not.toHaveBeenCalled()
+    })
+
+    test('does not pay after it answers a Credential the caller attached, and reports it', async () => {
+      const attached = Credential.serialize({
+        challenge: Challenge.fromResponse(make402({ id: 'attached', intent: 'charge' })),
+        payload: { signature: '0x1234', type: 'transaction' },
+      })
+      const { authorizations, createCredential, failed, fetch } = setup(() => makeUnknown402())
+      const response = await fetch('https://example.com/api', {
+        headers: { Authorization: attached },
+      })
+
+      expect(response.status).toBe(402)
+      expect(createCredential).not.toHaveBeenCalled()
+      expect(authorizations).toEqual([attached])
+      expect(reported(failed)).toBe(attached)
+    })
+
+    test.each([
+      { name: 'no Challenge', id: undefined },
+      { name: 'a fresh Challenge', id: 'fresh' },
+    ])('reports the Credential after a bodiless 402 with $name to a paid HEAD', async ({ id }) => {
+      const { authorizations, createCredential, failed, fetch } = setup((request) => {
+        const headers =
+          request === 1
+            ? make402({ id: 'first' }).headers
+            : id
+              ? make402({ id }).headers
+              : new Headers()
+        return new Response(null, { headers, status: 402 })
+      })
+      const response = await fetch('https://example.com/api', { method: 'HEAD' })
+
+      expect(response.status).toBe(402)
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(authorizations).toEqual([null, 'credential-first'])
+      expect(reported(failed)).toBe('credential-first')
+    })
+  })
+
   test('does not pay a new Challenge after a bodiless 402 to a paid HEAD retry', async () => {
     const createCredential = vi.fn(async () => 'credential')
     let requests = 0

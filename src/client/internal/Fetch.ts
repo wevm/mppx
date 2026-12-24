@@ -490,7 +490,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     if ((init as (RequestInit & { [skipPayment]?: boolean }) | undefined)?.[skipPayment])
       return response
     if (adapterOwnsPayment(transportRequest)) return response
-    if (!(await transport.isPaymentRequired(response, transportRequest as never))) return response
+    if (
+      !(await transport.isPaymentRequired(response, transportRequest as never)) &&
+      // An MCP-over-HTTP payment-outcome-unknown error offers no Challenge, so the transport doesn't
+      // count it as payment-required, but it answers the Credential the caller attached.
+      !(
+        Mcp_protocol.hasCredential(transportRequest as RequestInit | undefined) &&
+        (await Mcp_protocol.problemType(response, transportRequest as RequestInit | undefined)) ===
+          paymentOutcomeUnknownType
+      )
+    )
+      return response
 
     // Only extract context for payment handling after confirming 402.
     const context = (init as Record<string, unknown> | undefined)?.context
@@ -543,6 +553,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // The Credential this client sent last. The lifecycle tracks the Challenge it pays.
     let sentCredential:
       | {
+          // The offer selected for it, which payment-outcome-unknown doesn't offer again.
+          candidate: AcceptPayment.ChallengeCandidate<methods[number]>
           credential: string
           // The attempt that produced the Credential, settled when it is sent again.
           prepared?: PreparedCredential | undefined
@@ -570,6 +582,24 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       initialBody,
     )
 
+    /** The outcome of a payment this client can't confirm, read by the method that pays `paid`. */
+    function unknownPayment(
+      paid: Challenge.Challenge,
+      credential: string,
+      selected?: methods[number],
+    ) {
+      const method =
+        selected?.name === paid.method && selected.intent === paid.intent
+          ? selected
+          : methods.find((m) => m.name === paid.method && m.intent === paid.intent)
+      const error = new PaymentOutcomeUnknownError({
+        challenge: paid,
+        credential,
+        transactionHash: method && MethodResponse.getTransactionHash(method, credential),
+      })
+      return { error, method }
+    }
+
     /**
      * A Receipt can acknowledge a session update, but for a charge it contradicts
      * the 402. Keep the original payment for reconciliation even when the Receipt
@@ -581,15 +611,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       selected?: methods[number],
     ) {
       if (!hasEventObservers(events, 'payment.failed')) return response
-      const method =
-        selected?.name === paid.method && selected.intent === paid.intent
-          ? selected
-          : methods.find((m) => m.name === paid.method && m.intent === paid.intent)
-      const error = new PaymentOutcomeUnknownError({
-        challenge: paid,
-        credential,
-        transactionHash: method && MethodResponse.getTransactionHash(method, credential),
-      })
+      const { error, method } = unknownPayment(paid, credential, selected)
       await events.emit(
         'payment.failed',
         createPaymentFailedPayload({
@@ -605,6 +627,57 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }),
       )
       return response
+    }
+
+    /**
+     * Ends the request with a 402 to a Credential whose payment may still settle: one a paid HEAD
+     * got, which has no body to say why, or any once payment-outcome-unknown answered a Credential.
+     * Reports the Credential this client sent last, or the caller's, for reconciliation.
+     */
+    function finishSent() {
+      const charge = sentCredential
+        ? {
+            challenge: credentialChallenge(
+              sentCredential.credential,
+              sentCredential.candidate.challenge,
+            ),
+            credential: sentCredential.credential,
+          }
+        : initialCharge(initialHeaders, initialBody)
+      return charge
+        ? finishCharge(charge.challenge, charge.credential, sentCredential?.candidate.method)
+        : response
+    }
+
+    /** The unknown outcome of the Credential this client sent last, for `payment.failed`. */
+    function sentPaymentUnknown() {
+      if (!sentCredential) return undefined
+      const { candidate, credential } = sentCredential
+      return unknownPayment(
+        credentialChallenge(credential, candidate.challenge),
+        credential,
+        candidate.method,
+      ).error
+    }
+
+    /** Whether the answer to the last round, read within a bound, is payment-outcome-unknown. */
+    async function lastAnswerUnknown() {
+      const request = transportRequest as RequestInit | undefined
+      // An MCP-over-HTTP answer was already read, within a size bound, to find its Challenges.
+      if (response.status !== 402)
+        return (await Mcp_protocol.problemType(response, request)) === paymentOutcomeUnknownType
+      if (!response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json'))
+        return false
+      response = await bufferErrorBody(response)
+      return (
+        !response.headers.has(bodyTruncatedHeader) &&
+        (await responseProblemType(response, request)) === paymentOutcomeUnknownType
+      )
+    }
+
+    /** Returns the 402 that ends the request, reporting the Credential sent when it may still settle. */
+    function stop() {
+      return lifecycle.state.unknown || (sentHead && lifecycle.state.sent) ? finishSent() : response
     }
 
     if (initialCredentialSent && !pushedPayment && receiptOn402(response)) {
@@ -624,37 +697,54 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // a paid request sent again after its Challenge expired gets the same answer. Only that
         // Credential may be sent again, for the same Challenge; paying another could pay twice.
         // That holds for the rest of the request: a later answer without the problem doesn't say
-        // the Credential failed either.
+        // the Credential failed either. So does payment-outcome-unknown, which offers no Challenge:
+        // the payment may still settle.
+        // Read once, and not for the answer to the last round, which is final whatever it says:
+        // the body has no size limit.
+        const problem =
+          lifecycle.state.sent && lifecycle.state.rounds < lifecycle.state.maxRounds
+            ? await responseProblemType(response, transportRequest as RequestInit | undefined)
+            : undefined
         const { reason } = lifecycle.dispatch({
           type: 'challenge',
           broadcast: pushedPayment !== undefined,
-          // Read once, and not for the answer to the last round, which is final whatever it says:
-          // the body has no size limit.
-          problem:
-            lifecycle.state.sent && lifecycle.state.rounds < lifecycle.state.maxRounds
-              ? await responseProblemType(response, transportRequest as RequestInit | undefined)
-              : undefined,
+          problem,
         })
         // A 402 after the last paid retry is the server's final answer.
         if (reason === 'exhausted') break
         challenges = await transport.getChallenges(response, transportRequest as never)
         if (reason === 'invalid-challenge') {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
+          return stop()
+        }
+        // payment-outcome-unknown answering the caller's Credential: this client doesn't send it
+        // again, and its payment may still settle.
+        if (reason === 'outcome-unknown') {
+          await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
+          return finishSent()
         }
         const expired = lifecycle.state.resendOnly
+        // payment-outcome-unknown offers no Challenge: the Credential sent last goes again, as it
+        // is, for the offer it pays, without asking any hook.
+        const resendUnknown = expired && problem === paymentOutcomeUnknownType
 
-        const candidates = AcceptPayment.selectChallengeCandidates(
-          challenges,
-          methods,
-          paymentPreferences.entries,
-          context,
-        )
-        const orderedCandidates = await resolveChallengeOrder(
-          candidates,
-          (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
-            orderChallenges,
-        )
+        const candidates = resendUnknown
+          ? []
+          : AcceptPayment.selectChallengeCandidates(
+              challenges,
+              methods,
+              paymentPreferences.entries,
+              context,
+            )
+        const orderedCandidates = resendUnknown
+          ? sentCredential
+            ? [sentCredential.candidate]
+            : []
+          : await resolveChallengeOrder(
+              candidates,
+              (requestOrderChallenges as AcceptPayment.OrderChallenges<methods> | undefined) ??
+                orderChallenges,
+            )
         // A Challenge that binds another body's digest was issued for another request: skip it
         // before any hook or Credential, so a later offer that matches is paid. The Challenge of
         // the Credential sent last is not checked again, so that Credential can be sent again.
@@ -691,7 +781,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           })
           // A post-payment 402 with no actionable challenge (e.g. rejected credential)
           // is the server's final answer, not a new challenge round.
-          if (retry > 0) return response
+          if (retry > 0) return stop()
           throw new Error(
             Challenge.withSkippedChallenges(
               AcceptPayment.noMethodFoundMessage(challenges, methods, context),
@@ -716,16 +806,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             status: 'rejected',
           })
           // After a paid request, the 402 is the server's final answer, as above.
-          if (retry > 0) return response
+          if (retry > 0) return stop()
           throw new Error(
             'Refusing to pay a Challenge whose digest does not match the request body.',
           )
         }
         const selectionKey = lifecycleKey(selected.method, selected.challenge)
         const resend = expired ? sentCredential?.credential : undefined
-        // A HEAD response has no body to carry the invalid-challenge problem checked above, so a
-        // 402 answering a paid HEAD retry may be a replay: the 402 is final unless it re-offers
-        // the Challenge of a Credential this client can send again.
+        // A HEAD response has no body to carry the invalid-challenge or payment-outcome-unknown
+        // problem checked above, so a 402 answering a paid HEAD retry may be a replay or a payment
+        // that may still settle: the 402 is final unless it re-offers the Challenge of a Credential
+        // this client can send again.
         const paidHeadRetry = sentHead && (retry > 0 || headCredentialSent)
         if (
           paidHeadRetry &&
@@ -735,7 +826,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           )
         ) {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
+          return finishSent()
         }
         // A single-use body (a stream) went with the first request and can't be sent again: a
         // payment for this Challenge would reach no request, so its 402 is final.
@@ -755,13 +846,16 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         })
         if (selection.status === 'done') {
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
-          return response
+          return stop()
         }
-        await identity?.challenge(
-          response,
-          { challenge: selectedChallenge },
-          resolveRequestUrl(initialRequest.input).href,
-        )
+        // payment-outcome-unknown offers no Challenge to prepare proofs for: the Credential goes
+        // again as it is, proved for the Challenge it pays as on the paid request.
+        if (!resendUnknown)
+          await identity?.challenge(
+            response,
+            { challenge: selectedChallenge },
+            resolveRequestUrl(initialRequest.input).href,
+          )
 
         const retryInput = await resolvePaymentRetryInput(
           response,
@@ -807,7 +901,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
         // A paid HEAD retry resends its Credential or stops: once the previous attempt settled
         // (a session open its receipt acknowledged), a new Credential would pay again.
-        if (paidHeadRetry && !canReusePrevious) return response
+        if (paidHeadRetry && !canReusePrevious) return finishSent()
         preparedCredential = canReusePrevious ? previousCredential : undefined
         // This round's payment, and the credential its spending checks already cover.
         const spend = SpendGate.payment(
@@ -1034,13 +1128,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
         const paidInput = retryTarget()
         sentHead = requestMethod(paidInput, paidInit) === 'HEAD'
+        // The offer the Credential pays, which a hook's Credential can make another than the
+        // selected one: payment-outcome-unknown sends the Credential again for that offer.
+        const paidCandidate =
+          paidChallenge.id === selectedChallenge.id
+            ? selected
+            : candidates.find((candidate) => candidate.challenge.id === paidChallenge.id)
         lifecycle.dispatch(
           resend !== undefined || (ownCredential && reused)
             ? { type: 'send', resent: true }
             : {
                 type: 'send',
-                // Unset when the Credential pays another offer than the one selected.
-                key: paidChallenge.id === selectedChallenge.id ? selectionKey : undefined,
+                // Unset when the Credential pays no offer this client can send it again for.
+                key: paidCandidate && lifecycleKey(paidCandidate.method, paidCandidate.challenge),
               },
         )
         try {
@@ -1053,11 +1153,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           outcomeUnknown = unknownOutcome(cause)
           throw cause
         }
-        sentCredential = { credential, prepared: preparedCredential }
-        const paymentRequired = await transport.isPaymentRequired(
-          response,
-          transportRequest as never,
-        )
+        sentCredential = {
+          candidate: paidCandidate ?? selected,
+          credential,
+          prepared: preparedCredential,
+        }
+        const paymentRequired =
+          (await transport.isPaymentRequired(response, transportRequest as never)) ||
+          // An MCP-over-HTTP payment-outcome-unknown error offers no Challenge, so the transport
+          // doesn't count it as payment-required, but it answers the Credential just sent.
+          (await Mcp_protocol.problemType(
+            response,
+            transportRequest as RequestInit | undefined,
+          )) === paymentOutcomeUnknownType
         // Read through the method of the offer the credential pays, which a handler's own
         // credential can make another than the selected one.
         const broadcast =
@@ -1114,8 +1222,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
         if (!paymentRequired) {
           // The server may have settled before failing: report the credential for
-          // reconciliation and return the response. Retrying could pay twice.
-          if (response.status >= 500 && hasEventObservers(events, 'payment.failed')) {
+          // reconciliation and return the response. Retrying could pay twice. So may a payment
+          // whose outcome went unknown, whatever error ends the request.
+          if (
+            (response.status >= 500 || (lifecycle.state.unknown && response.status >= 400)) &&
+            hasEventObservers(events, 'payment.failed')
+          ) {
             try {
               // Release the connection before observers can make requests through it.
               response = await bufferErrorBody(response)
@@ -1169,7 +1281,17 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         response,
         status: 'rejected',
       })
-      return response
+      // The answer to the last round isn't read above. It may be payment-outcome-unknown, whose
+      // payment may still settle: read its problem within a size and time bound, for observers to
+      // reconcile the Credential sent last or the caller's.
+      if (
+        !lifecycle.state.unknown &&
+        lifecycle.state.sent &&
+        hasEventObservers(events, 'payment.failed') &&
+        (await lastAnswerUnknown())
+      )
+        return finishSent()
+      return stop()
     } catch (error) {
       await settleAttempt(preparedCredential, {
         challenges,
@@ -1182,7 +1304,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           challenge,
           challenges,
           // Observers get the credential to reconcile; callers keep the original error.
-          error: outcomeUnknown ?? error,
+          error:
+            outcomeUnknown ?? (lifecycle.state.unknown ? sentPaymentUnknown() : undefined) ?? error,
           init,
           input,
           method: mi,
@@ -2174,6 +2297,9 @@ const invalidChallengeType = 'https://paymentauth.org/problems/invalid-challenge
  * @internal
  */
 export const paymentExpiredType = 'https://paymentauth.org/problems/payment-expired'
+
+/** Problem type of a Credential whose payment the server could not confirm. */
+export const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
 
 /**
  * The problem type a payment-required response carries, as an HTTP problem document or in an MCP

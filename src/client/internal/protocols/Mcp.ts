@@ -273,7 +273,18 @@ export async function problemType(
   if (response.status === paymentRequiredStatus || id === undefined) return undefined
   const message = await parseJsonRpcResponse(response)
   if (!message || message.id !== id) return undefined
-  const type = paymentRequiredData(message)?.problem?.type
+  // Read without requiring Challenges: payment-outcome-unknown answers a Credential with none.
+  // A result with a Receipt settled the payment, so it answers with no problem.
+  const data =
+    'error' in message
+      ? message.error?.code === Mcp.paymentRequiredCode ||
+        message.error?.code === Mcp.paymentVerificationFailedCode
+        ? message.error.data
+        : undefined
+      : message.result?._meta?.[Mcp.receiptMetaKey]
+        ? undefined
+        : message.result?._meta?.[Mcp.paymentRequiredMetaKey]
+  const type = (data as { problem?: { type?: unknown } } | undefined)?.problem?.type
   return typeof type === 'string' ? type : undefined
 }
 
