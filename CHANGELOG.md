@@ -1,5 +1,22 @@
 # mppx
 
+## 0.24.1
+
+### Patch Changes
+
+- 8f0f7fd: Changed servers to compare a Challenge's hex `currency` and `recipient` case-insensitively when binding a Credential to its route, so a Challenge issued with a checksummed address still verifies when the route's address differs only in case.
+- 09eaee0: Changed servers to answer a Tempo charge whose broadcast outcome is unknown with a 402 `payment-outcome-unknown` problem and no Challenge, instead of a 500 `internal-payment-error`, so a client has nothing new to pay. The fetch, MCP and CLI clients now send the same Credential again when they get `payment-outcome-unknown`, and when they stop without a settled payment they report that Credential: fetch emits `payment.failed` with a `PaymentOutcomeUnknownError`, the MCP client throws one and the CLI says the payment may still settle.
+- 0196911: Tempo charge servers now write their broadcast record before sending a transaction, so a store failure can no longer leave a sent transaction unrecognised on retry, and a retry that finds its own earlier broadcast already included settles from that receipt instead of sending it again.
+- 33c8a45: Fixed Tempo charge servers settling a transaction Credential whose transaction was already onchain before the server broadcast it. Such a Credential is now refused as replayed unless the server holds its own broadcast record for that transaction and Challenge.
+- 4e8c8b7: Fixed Tempo charge servers releasing the replay claim of a transaction that paid a route's shared `methodDetails.memo` when its Challenge expired, which let a later Challenge with the same memo accept the same transfer. Those claims now never expire.
+- 683b624: Fixed `Transport.mcp()` verifying and running a paid operation sent as a JSON-RPC notification: a request without an `id` now has its Credential ignored, so it gets a Challenge and never runs.
+- 3f7367d: Fixed `Transport.mcp()` ignoring a Credential sent in the root-level `_meta` of a JSON-RPC request: it now reads `params._meta` and then the root. The fetch client also treats a root-level Credential as already attached, so it doesn't pay again.
+- 83d5d5e: Refactored the MCP client and the `mppx` CLI to drive payments through the internal payment lifecycle state machine, so one code path creates every Credential. Behavior is unchanged.
+- eb1f497: Refactored the fetch client and `Mppx.createCredential` to drive payments through the internal payment lifecycle state machine. The paid retry now goes to the URL its Credential was created for, even when the caller changes its `URL` object meanwhile.
+- 7ba5e38: Added an internal state machine for the client payment lifecycle. Public APIs and behavior are unchanged.
+- 1f474dc: Changed the fetch client to throw a `PaymentOutcomeUnknownError` carrying the transaction hash, and emit `payment.failed`, when a 402 `payment-outcome-unknown` answers a push payment, including in the last round, instead of returning the 402. The payment moved funds, so the caller gets its hash to reconcile, as for a 402 that offers a new Challenge.
+- 85eae4b: Fixed Tempo session SSE responses omitting the `Payment-Receipt` header: a streamed response now carries the receipt in its initial headers as well as in its final `payment-receipt` event.
+
 ## 0.24.0
 
 ### Minor Changes
