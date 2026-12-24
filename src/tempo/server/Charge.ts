@@ -1029,6 +1029,8 @@ export function charge<const parameters extends charge.Parameters>(
           let broadcastAttempted = false
           // Set when the transaction was already included and reverted before this attempt.
           let revertedBeforeBroadcast = false
+          // Set when the node definitively rejected this attempt's send: nothing of ours is pending.
+          let sendRejected = false
           // Set when the node already held the transaction from someone else,
           // so an unknown outcome is not remembered as this server's own.
           let duplicateElsewhere = false
@@ -1312,7 +1314,10 @@ export function charge<const parameters extends charge.Parameters>(
                   ),
                 )
               } catch (broadcastError) {
-                if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
+                if (!isAmbiguousBroadcastError(broadcastError)) {
+                  sendRejected = true
+                  throw broadcastError
+                }
                 // A duplicate of this server's own earlier broadcast for this
                 // challenge, whose outcome was unknown, is not someone else's.
                 duplicateElsewhere =
@@ -1399,7 +1404,10 @@ export function charge<const parameters extends charge.Parameters>(
               sendRawTransaction(client, { serializedTransaction: serializedTransaction_final }),
             ).catch(async (broadcastError: unknown) => {
               // Without a receipt wait, an ambiguous failure leaves the outcome to the caller.
-              if (!isAmbiguousBroadcastError(broadcastError)) throw broadcastError
+              if (!isAmbiguousBroadcastError(broadcastError)) {
+                sendRejected = true
+                throw broadcastError
+              }
               // A node already holding this server's own earlier broadcast for this challenge,
               // whose outcome was unknown, has accepted it: that is all this path waits for.
               if (isDuplicateBroadcastError(broadcastError)) {
@@ -1444,9 +1452,10 @@ export function charge<const parameters extends charge.Parameters>(
             // held by the node recovers it as this server's own. It is written
             // before the claims are released, so a concurrent retry that takes a
             // released claim already sees it.
-            // A duplicate of someone else's submission leaves no record: this
-            // server has no evidence it sent the transaction.
-            if (broadcastAttempted && finalHash && !duplicateElsewhere)
+            // A send the node rejected, or a duplicate of someone else's
+            // submission, leaves no record: this server has no evidence it sent
+            // the transaction.
+            if (broadcastAttempted && !sendRejected && finalHash && !duplicateElsewhere)
               await store
                 .put(getBroadcastStoreKey(finalHash), {
                   challengeId: challenge.id,

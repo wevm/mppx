@@ -1081,6 +1081,24 @@ test("a broadcast of this server's own that fails settlement is remembered for i
   ).resolves.toMatchObject({ challengeId, type: 'mppx:broadcast' })
 })
 
+test.each([false, true])(
+  'a send the node rejected leaves no broadcast record (waitForConfirmation: %s)',
+  async (waitForConfirmation) => {
+    // A copy someone else submitted or mined later must not be recovered as this server's own.
+    const { broadcast, finalHash, sends, state, store } = await setup({
+      error: invalidParams,
+      sponsored: false,
+      waitForConfirmation,
+    })
+    state.outcome = 'rejected'
+    await expect(broadcast()).rejects.toThrow()
+    expect(sends()).toBe(1)
+    await expect(
+      store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+    ).resolves.toBeNull()
+  },
+)
+
 test('a failed receipt lookup before broadcast sends nothing and is not a replay', async () => {
   const { broadcast, onPaymentSuccess, sends, state } = await setup({
     error: alreadyKnown,
