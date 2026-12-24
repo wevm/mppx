@@ -723,6 +723,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return finishSent()
         }
+        // payment-outcome-unknown answering a push payment offers no Challenge, but the payment
+        // moved funds: hand back its transaction hash to reconcile, as for a 402 that offers one.
+        if (reason === 'broadcast' && pushedPayment && problem === paymentOutcomeUnknownType) {
+          response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
+          outcomeUnknown = pushedPayment
+          throw pushedPayment
+        }
         const expired = lifecycle.state.resendOnly
         // payment-outcome-unknown offers no Challenge: the Credential sent last goes again, as it
         // is, for the offer it pays, without asking any hook.
@@ -1284,6 +1291,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       // The answer to the last round isn't read above. It may be payment-outcome-unknown, whose
       // payment may still settle: read its problem within a size and time bound, for observers to
       // reconcile the Credential sent last or the caller's.
+      // A push payment moved funds: hand back its transaction hash, as for an earlier round.
+      if (pushedPayment && lifecycle.state.sent && (await lastAnswerUnknown())) {
+        outcomeUnknown = pushedPayment
+        throw pushedPayment
+      }
       if (
         !lifecycle.state.unknown &&
         lifecycle.state.sent &&

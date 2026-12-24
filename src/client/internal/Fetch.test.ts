@@ -2984,6 +2984,33 @@ describe('Fetch.from: 402 retry path', () => {
       return error.credential
     }
 
+    test.each([
+      { name: 'a push payment', maxPaymentRetries: undefined },
+      { name: 'a push payment sent in the last round', maxPaymentRetries: 1 },
+    ])('throws with the transaction hash when it answers $name', async ({ maxPaymentRetries }) => {
+      const createCredential = vi.fn(async () => 'credential')
+      const method = MethodResponse.registerBroadcastHash(
+        { ...noopMethod, createCredential },
+        (credential) => `hash:${credential}`,
+      )
+      const { authorizations, failed, fetch } = setup(
+        (request) => (request === 1 ? make402({ id: 'first' }) : makeUnknown402()),
+        { methods: [method], ...(maxPaymentRetries !== undefined && { maxPaymentRetries }) },
+      )
+      const error = await fetch('https://example.com/api').catch((e) => e)
+
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({
+        challenge: { id: 'first' },
+        credential: 'credential',
+        transactionHash: 'hash:credential',
+      })
+      // A push payment is not sent again.
+      expect(authorizations).toEqual([null, 'credential'])
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(reported(failed)).toBe('credential')
+    })
+
     test('sends the same Credential again without a Challenge, asking no hook', async () => {
       const onChallenge = vi.fn(async () => undefined)
       const received = vi.fn()
