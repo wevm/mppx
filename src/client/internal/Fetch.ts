@@ -723,6 +723,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return finishSent()
         }
+        // payment-outcome-unknown answering a push payment offers no Challenge, but the payment
+        // moved funds: hand back its transaction hash to reconcile, as for a 402 that offers one.
+        if (reason === 'broadcast' && pushedPayment && problem === paymentOutcomeUnknownType) {
+          response = await releaseBody(response, hasEventObservers(events, 'payment.failed'))
+          outcomeUnknown = pushedPayment
+          throw pushedPayment
+        }
         const expired = lifecycle.state.resendOnly
         // payment-outcome-unknown offers no Challenge: the Credential sent last goes again, as it
         // is, for the offer it pays, without asking any hook.
