@@ -2,7 +2,7 @@ import type { Address } from 'viem'
 
 export type Split = {
   amount: string
-  memo?: string | undefined
+  memo?: string | null | undefined
   recipient: Address
 }
 
@@ -30,7 +30,7 @@ export function isPayableCurrency(request: { amount: unknown; currency: unknown 
 
 /**
  * The server memo a charge request sets (`methodDetails.memo`), or `undefined` when it sets none.
- * A `null` memo sets none, as an absent one (`req-tempo-charge-062`).
+ * A received `null` memo sets none, as an absent one (`req-tempo-charge-062`).
  */
 export function getServerMemo(methodDetails: unknown): unknown {
   const memo = (methodDetails as { memo?: unknown } | null | undefined)?.memo
@@ -62,7 +62,8 @@ export function getTransfers(request: {
     // Canonical integer form, so a split such as "0300" matches a 300 transfer.
     ...splits.map((split) => ({
       amount: BigInt(split.amount).toString(),
-      memo: split.memo,
+      // A received `null` split memo is absent, as for the primary memo (`req-tempo-charge-062`).
+      memo: split.memo ?? undefined,
       recipient: split.recipient,
     })),
   ]

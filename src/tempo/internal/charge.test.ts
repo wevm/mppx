@@ -24,6 +24,16 @@ describe('getTransfers', () => {
     expect(transfers).toEqual([{ amount: '100', memo: undefined, recipient }])
   })
 
+  test('gives a split transfer no memo when its memo is null', () => {
+    const splitRecipient = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as Address
+    const transfers = getTransfers({
+      amount: '100',
+      methodDetails: { splits: [{ amount: '30', memo: null, recipient: splitRecipient }] },
+      recipient,
+    })
+    expect(transfers[1]).toEqual({ amount: '30', memo: undefined, recipient: splitRecipient })
+  })
+
   test('returns single transfer when no splits', () => {
     const transfers = getTransfers({ amount: '100', recipient })
     expect(transfers).toEqual([{ amount: '100', memo: undefined, recipient }])
