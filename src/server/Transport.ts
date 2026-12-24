@@ -183,8 +183,14 @@ export function http(options: http.Options = {}): Http {
 
       // A 403 means the payment was valid but cannot pay for this request.
       // Omit the challenge so clients do not pay again. A request with more than
-      // one Payment credential gets 400 and no challenge too.
-      if (error?.status === 403 || error instanceof Errors.MultipleCredentialsError)
+      // one Payment credential gets 400 and no challenge too. An unknown payment outcome
+      // gets 402 and no challenge: the payment may still settle, so a client may only send
+      // the same credential again.
+      if (
+        error?.status === 403 ||
+        error instanceof Errors.MultipleCredentialsError ||
+        error instanceof Errors.PaymentOutcomeUnknownError
+      )
         return new Response(JSON.stringify(error.toProblemDetails()), {
           status: error.status,
           headers: {

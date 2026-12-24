@@ -15,6 +15,7 @@ import {
   hasPaymentCredential,
   normalizeHeaders,
   paymentExpiredType,
+  paymentOutcomeUnknownType,
   responseProblemType,
 } from '../client/internal/Fetch.js'
 import * as MethodResponse from '../client/internal/MethodResponse.js'
@@ -843,6 +844,11 @@ const cli = Cli.create('mppx', {
       // whether it settled.
       const lifecycle = PaymentLifecycle.create({ maxRounds: maxPaymentRounds })
       lifecycle.dispatch({ type: 'challenge' })
+      // Once payment-outcome-unknown answered the credential sent, its payment may still settle.
+      const rejectedMessage = () =>
+        lifecycle.state.unknown
+          ? 'Payment outcome unknown: the payment may still settle. Check it before paying again.'
+          : 'Payment rejected'
       // The credential last sent.
       let lastSent: string | undefined
       for (let round = 0; ; round++) {
@@ -902,7 +908,7 @@ const cli = Cli.create('mppx', {
           if (!answered.length) {
             if (c.options.fail)
               return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
-            return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+            return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
           }
           challenges.splice(0, challenges.length, ...answered)
         }
@@ -936,7 +942,7 @@ const cli = Cli.create('mppx', {
         ) {
           if (c.options.fail)
             return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
-          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
         }
         // After payment-expired the round only sends the same credential again: no plugin, session
         // or method may start a new payment, and an offer that credential can't answer as it is ends
@@ -948,7 +954,7 @@ const cli = Cli.create('mppx', {
         ) {
           if (c.options.fail)
             return c.error({ code: 'HTTP_ERROR', message: 'HTTP error 402', exitCode: 22 })
-          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
         }
         const isX402Challenge = x402_ChallengeBrand.is(challenge)
         const credentialTarget = isX402Challenge
@@ -1142,6 +1148,8 @@ const cli = Cli.create('mppx', {
 
         let credentialResponse: Response
         let credential: string | undefined
+        // The request that sent the CLI's own credential, to send it again as it is.
+        let resendInit: RequestInit | undefined
         if (configMethod && isTempoSessionChallenge(challenge)) {
           // Reuse the selected challenge, then let the method settle channel state
           // and handle SSE vouchers through the payment-aware fetch lifecycle.
@@ -1226,6 +1234,7 @@ const cli = Cli.create('mppx', {
               : { type: 'send', key: answeredChallengeKey(challenge) },
           )
           credentialResponse = await targetFetch(credentialTarget.url, credentialFetchInit)
+          resendInit = credentialFetchInit
         }
 
         lastSent = credential
@@ -1243,40 +1252,60 @@ const cli = Cli.create('mppx', {
         // An invalid Challenge can mean a previously settled credential was replayed. An expired one
         // doesn't say whether the credential settled, so only the same credential may be sent again,
         // when the server offers its challenge again; paying another could pay twice.
+        // payment-outcome-unknown offers no challenge, and the payment may still settle: the same
+        // credential goes again as it is, for the challenge it pays, while the lifecycle allows.
         let rejected = false
         let problemType: string | undefined
-        if (
-          credentialResponse.status === 402 &&
-          !broadcast &&
-          !ProofRealm.isProof(challenge) &&
-          credentialResponse.headers
-            .get('content-type')
-            ?.toLowerCase()
-            .includes('application/problem+json')
-        ) {
-          credentialResponse = await bufferErrorBody(credentialResponse)
-          const truncated = credentialResponse.headers.has('Mppx-Body-Truncated')
-          problemType = truncated
-            ? undefined
-            : await responseProblemType(credentialResponse, undefined)
-          rejected =
-            truncated ||
-            (problemType === paymentExpiredType &&
-              !(await reoffersChallenge(
-                credentialResponse,
-                credential === undefined ? undefined : answeredChallengeKey(challenge),
-                c.options.protocol,
-                { ignoreX402ResponseUrl },
-              )))
-        }
-        // The lifecycle reads the server's answer to a credential the CLI sent itself. A credential
-        // for a payment already broadcast leaves its outcome unknown when a 402 answers it.
-        if (credential !== undefined)
-          lifecycle.dispatch(
-            credentialResponse.status === 402
-              ? { type: 'challenge', broadcast: broadcast !== undefined, problem: problemType }
-              : { type: 'answer' },
+        for (;;) {
+          rejected = false
+          problemType = undefined
+          if (
+            credentialResponse.status === 402 &&
+            !broadcast &&
+            !ProofRealm.isProof(challenge) &&
+            credentialResponse.headers
+              .get('content-type')
+              ?.toLowerCase()
+              .includes('application/problem+json')
+          ) {
+            credentialResponse = await bufferErrorBody(credentialResponse)
+            const truncated = credentialResponse.headers.has('Mppx-Body-Truncated')
+            problemType = truncated
+              ? undefined
+              : await responseProblemType(credentialResponse, undefined)
+            rejected =
+              truncated ||
+              (problemType === paymentExpiredType &&
+                !(await reoffersChallenge(
+                  credentialResponse,
+                  credential === undefined ? undefined : answeredChallengeKey(challenge),
+                  c.options.protocol,
+                  { ignoreX402ResponseUrl },
+                )))
+          }
+          // The lifecycle reads the server's answer to a credential the CLI sent itself. A credential
+          // for a payment already broadcast leaves its outcome unknown when a 402 answers it.
+          if (credential !== undefined)
+            lifecycle.dispatch(
+              credentialResponse.status === 402
+                ? { type: 'challenge', broadcast: broadcast !== undefined, problem: problemType }
+                : { type: 'answer' },
+            )
+          if (
+            problemType !== paymentOutcomeUnknownType ||
+            !resendInit ||
+            lifecycle.state.status !== 'challenged' ||
+            lifecycle.dispatch({
+              type: 'select',
+              key: answeredChallengeKey(challenge),
+              now: Date.now(),
+            }).status !== 'selected'
           )
+            break
+          lifecycle.dispatch({ type: 'send', resent: true })
+          if (c.options.verbose >= 2) printRequestHeaders(credentialTarget.url, resendInit, info)
+          credentialResponse = await targetFetch(credentialTarget.url, resendInit)
+        }
         // A 402 to a credential that offers a payable challenge starts a new challenge round, as the
         // client's fetch does: a new challenge gets a new credential, and the challenge just answered
         // gets the same credential again. For example, a zero-amount proof for a wallet without credit
@@ -1355,7 +1384,7 @@ const cli = Cli.create('mppx', {
                 : 'Payment rejected after its transaction may have been broadcast. Not paying again.',
               exitCode: 75,
             })
-          return c.error({ code: 'PAYMENT_REJECTED', message: 'Payment rejected', exitCode: 75 })
+          return c.error({ code: 'PAYMENT_REJECTED', message: rejectedMessage(), exitCode: 75 })
         }
 
         printResponseHeaders(credentialResponse, headerOpts)

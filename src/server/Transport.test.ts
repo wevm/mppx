@@ -10,6 +10,7 @@ import {
   InvalidPayloadError,
   MalformedCredentialError,
   MultipleCredentialsError,
+  PaymentOutcomeUnknownError,
   PaymentRequiredError,
   VerificationFailedError,
 } from '../Errors.js'
@@ -42,6 +43,27 @@ const receipt = Receipt.from({
 })
 
 describe('http', () => {
+  test('answers an unknown payment outcome with a 402 problem and no challenge', async () => {
+    const response = await Transport.http().respondChallenge({
+      challenge,
+      error: new PaymentOutcomeUnknownError({
+        challenge,
+        credential: Credential.serialize(credential),
+      }),
+      input: new Request('https://example.com/resource', {
+        headers: { Accept: 'text/html' },
+      }),
+    })
+
+    expect(response.status).toBe(402)
+    expect(response.headers.get(Constants.Headers.wwwAuthenticate)).toBeNull()
+    expect(response.headers.get('Content-Type')).toBe('application/problem+json')
+    expect(await response.json()).toMatchObject({
+      status: 402,
+      type: 'https://paymentauth.org/problems/payment-outcome-unknown',
+    })
+  })
+
   describe('captureRequest', () => {
     test('captures method, url, and headers into a cloned snapshot', async () => {
       const transport = Transport.http()
@@ -899,6 +921,22 @@ describe('mcp and mcpSdk', () => {
       })
     },
   )
+
+  test('offer no challenge for an unknown payment outcome', async () => {
+    const error = new PaymentOutcomeUnknownError({
+      challenge,
+      credential: Credential.serialize(credential),
+    })
+    const sdk = await Transport.mcpSdk().respondChallenge({ challenge, error, input: {} })
+    const raw = await Transport.mcp().respondChallenge({ challenge, error, input: mcpRequest })
+
+    for (const data of [sdk.data, raw.error?.data])
+      expect(data).toMatchObject({
+        challenges: [],
+        httpStatus: 402,
+        problem: { type: 'https://paymentauth.org/problems/payment-outcome-unknown' },
+      })
+  })
 
   test('attach the same receipt', () => {
     const options = { challengeId: challenge.id, credential, receipt }

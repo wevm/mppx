@@ -5,6 +5,7 @@ import * as PaymentLifecycle from './PaymentLifecycle.js'
 
 const invalidChallenge = 'https://paymentauth.org/problems/invalid-challenge'
 const paymentExpired = 'https://paymentauth.org/problems/payment-expired'
+const outcomeUnknown = 'https://paymentauth.org/problems/payment-outcome-unknown'
 const now = Date.parse('2025-01-15T12:00:00Z')
 const past = '2025-01-15T11:55:00Z'
 
@@ -73,6 +74,24 @@ const rules: { name: string; from: State; event: Event; to: Partial<State> }[] =
     from: states.waitingSent,
     event: { type: 'challenge', problem: paymentExpired },
     to: { resendOnly: true, status: 'challenged' },
+  },
+  {
+    name: 'payment-outcome-unknown answering the caller’s Credential is final: it may still settle',
+    from: states.waitingAttached,
+    event: { type: 'challenge', problem: outcomeUnknown },
+    to: { reason: 'outcome-unknown', status: 'done', unknown: true },
+  },
+  {
+    name: 'payment-outcome-unknown answering a Credential mppx sent allows only resending it',
+    from: states.waitingSent,
+    event: { type: 'challenge', problem: outcomeUnknown },
+    to: { resendOnly: true, status: 'challenged', unknown: true },
+  },
+  {
+    name: 'payment-outcome-unknown after the last round is final and remembered',
+    from: states.waitingLastRound,
+    event: { type: 'challenge', problem: outcomeUnknown },
+    to: { reason: 'exhausted', status: 'done', unknown: true },
   },
   {
     name: 'a first 402 starts a round, whatever problem it carries',
@@ -307,6 +326,23 @@ describe('double-pay regressions', () => {
     expect(lifecycle.dispatch({ type: 'select', key: 'b', now })).toMatchObject({
       reason: 'resend-only',
       status: 'done',
+    })
+  })
+
+  test('after payment-outcome-unknown only the same Credential goes again, and the outcome stays unknown', () => {
+    const lifecycle = paid()
+    lifecycle.dispatch({ type: 'challenge', problem: outcomeUnknown })
+    lifecycle.dispatch({ type: 'select', key: 'a', now })
+    expect(() => lifecycle.dispatch({ type: 'create' })).toThrowError(
+      PaymentLifecycle.TransitionError,
+    )
+    lifecycle.dispatch({ type: 'send', resent: true })
+    // A later payment-expired, or a fresh Challenge, doesn't settle it.
+    lifecycle.dispatch({ type: 'challenge', problem: paymentExpired })
+    expect(lifecycle.dispatch({ type: 'select', key: 'b', now })).toMatchObject({
+      reason: 'resend-only',
+      status: 'done',
+      unknown: true,
     })
   })
 
