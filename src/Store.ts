@@ -1008,8 +1008,9 @@ export class DurableObjectStore {
     if (!sql) return
     const now = Date.now()
     sql.exec('DELETE FROM mppx_replay_claims WHERE expires <= ?', now)
+    // Claims that never expire need no alarm.
     const [{ expires } = {}] = sql
-      .exec('SELECT MIN(expires) AS expires FROM mppx_replay_claims')
+      .exec('SELECT MIN(expires) AS expires FROM mppx_replay_claims WHERE expires < ?', never)
       .toArray()
     if (typeof expires === 'number') await this.state.storage.setAlarm?.(Math.max(expires, now + 1))
   }
@@ -1046,7 +1047,7 @@ export class DurableObjectStore {
   /**
    * Claims `key` until `expires` in this replay shard, unless it holds an
    * unexpired claim: one `INSERT … ON CONFLICT DO UPDATE … WHERE` statement, so
-   * concurrent claims have exactly one winner. Schedules the alarm that clears it.
+   * concurrent claims have exactly one winner. Schedules the alarm that clears it, unless it never expires.
    */
   async claimReplay(key: string, expires: number, owner?: string): Promise<boolean> {
     const sql = this.replayClaims()
@@ -1063,7 +1064,8 @@ export class DurableObjectStore {
           now,
         )
         .toArray().length === 1
-    if (claimed) {
+    // A claim that never expires has nothing for an alarm to clear.
+    if (claimed && expires < never) {
       const { storage } = this.state
       try {
         const alarm = (await storage.getAlarm?.()) ?? null
@@ -1684,6 +1686,7 @@ export declare namespace d1 {
  * In-memory store backed by a `Map`. JSON-roundtrips values to match production behavior.
  *
  * Replay claims are removed once they expire, so memory stays bounded by unexpired claims.
+ * Claims that never expire stay stored and add no work to later writes.
  */
 export function memory(options?: memory.Options): AtomicStore {
   const store = new Map<string, string>()
@@ -1698,7 +1701,8 @@ export function memory(options?: memory.Options): AtomicStore {
       expires === undefined || marker === undefined
         ? (expires ?? marker)
         : Math.min(expires, marker)
-    if (until !== undefined) claims.set(key, until)
+    // A claim that never expires has nothing to sweep, so it stays out of the sweep's queue.
+    if (until !== undefined && until < never) claims.set(key, until)
     sweep()
   }
 

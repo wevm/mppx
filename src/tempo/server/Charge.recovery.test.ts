@@ -355,6 +355,25 @@ test.each(['matching', 'different', 'missing'])(
   },
 )
 
+test('a transfer that paid a shared server memo stays claimed after its challenge expires', async () => {
+  // Any later challenge with the same server memo would accept the same transfer, so its claim
+  // must outlast every challenge that memo can be issued for, not only this one.
+  const payment = await setup({
+    sponsored: true,
+    bound: false,
+    serverMemo: `0x${'ab'.repeat(32)}`,
+  })
+  const response = await payment.pay()
+  expect(response.status).toBe(200)
+  for (const key of [
+    payment.signatureHashKey,
+    `mppx:charge:${payment.finalHash().toLowerCase()}`,
+  ]) {
+    const claim = (await payment.store.get(key as never)) as { expires?: unknown } | null
+    expect(claim, key).toMatchObject({ expires: 8.64e15 })
+  }
+})
+
 test('an explicit memo cannot replace the attribution memo for a body digest', async () => {
   const payment = await setup({
     body: 'payment',
