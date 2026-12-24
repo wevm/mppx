@@ -1199,6 +1199,34 @@ test('a broadcast record that cannot be written sends nothing and is not a repla
   expect(sends()).toBe(1)
 })
 
+test("a retry that can't read the broadcast record sends nothing and keeps the earlier one", async () => {
+  const { broadcast, challengeId, finalHash, sends, state, store } = await setup({
+    error: transportTimeout,
+    sponsored: false,
+  })
+  state.outcome = 'missing'
+  await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+  const key = `mppx:charge:broadcast:${finalHash().toLowerCase()}`
+
+  const originalGet = store.get
+  store.get = vi.fn(async (...args: Parameters<typeof store.get>) => {
+    if (String(args[0]).includes(':broadcast:')) throw new Error('Store unavailable')
+    return originalGet.apply(store, args)
+  }) as typeof store.get
+  state.error = invalidParams
+  state.outcome = 'rejected'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(1)
+  store.get = originalGet
+  expect(await store.get(key)).toMatchObject({ challengeId, type: 'mppx:broadcast' })
+
+  state.outcome = 'mined-before'
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+  expect(sends()).toBe(1)
+})
+
 test("a retry whose send is rejected keeps the earlier attempt's broadcast record", async () => {
   // The first broadcast may still land, so a later retry must still recover it as its own.
   const { broadcast, challengeId, finalHash, sends, state, store } = await setup({

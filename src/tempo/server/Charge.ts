@@ -1351,7 +1351,9 @@ export function charge<const parameters extends charge.Parameters>(
             // after an unknown outcome that finds it already included or held by the node
             // recovers it as this server's own. A record that can't be written aborts with
             // nothing sent.
-            hadOwnRecord = await isOwnBroadcast(store, finalHash, challenge.id)
+            // A failed read aborts with nothing sent, so this attempt never mistakes an earlier
+            // attempt's record for its own and removes it.
+            hadOwnRecord = await isOwnBroadcast(store, finalHash, challenge.id, { strict: true })
             const recordExpires =
               Math.max(
                 expires ? Date.parse(expires) : Date.now() + 3_600_000,
