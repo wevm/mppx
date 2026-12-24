@@ -81,7 +81,12 @@ async function mutateOwned(
   })
 }
 
-async function reconcile(
+/**
+ * Releases expired reservations and pending ones whose transaction has a visible receipt.
+ *
+ * @internal
+ */
+export async function reconcile(
   store: Store.AtomicStore<ItemMap>,
   parameters: Pick<ReserveParameters, 'chainId' | 'getReceipt' | 'sponsor'>,
 ) {
