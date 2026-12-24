@@ -232,6 +232,100 @@ describe('SponsorshipLimit.verifiedPayer', () => {
     ).resolves.toBe(true)
   })
 
+  test('keys an access key a configurable account authorized on that account, against its commitment', async () => {
+    const owners = [
+      TempoAccount.fromSecp256k1(Secp256k1.randomPrivateKey()),
+      TempoAccount.fromSecp256k1(Secp256k1.randomPrivateKey()),
+    ]
+    const account = TempoAccount.fromConfig({ owners, threshold: 2 })
+    const rotated = TempoAccount.fromConfig({
+      address: account.address,
+      owners: [owners[0]!],
+      salt: account.config!.salt,
+      threshold: 1,
+      version: 1,
+    })
+    const rotatedCommitment = AccountConfig.getCommitment(rotated.config!)
+    const zero = `0x${'00'.repeat(32)}` as const
+    const authorization = KeyAuthorization.from({
+      address: accessKey.address,
+      chainId: 4217n,
+      type: 'secp256k1',
+    })
+    const transaction = async (signer: typeof account, userAddress = account.address) => {
+      const envelope = unsignedOpen({
+        keyAuthorization: KeyAuthorization.from({
+          ...authorization,
+          signature: SignatureEnvelope.from(
+            await signer.sign({ hash: KeyAuthorization.getSignPayload(authorization) }),
+          ) as SignatureEnvelope.Configurable,
+        }),
+      })
+      return withSignature(
+        envelope,
+        SignatureEnvelope.from({
+          type: 'keychain',
+          userAddress,
+          version: 'v1',
+          inner: SignatureEnvelope.from(
+            Secp256k1.sign({
+              payload: TxEnvelopeTempo.getSignPayload(envelope),
+              privateKey: accessKeyPrivateKey,
+            }),
+          ),
+        }),
+      )
+    }
+    const initialTransaction = await transaction(account)
+    const rotatedTransaction = await transaction(rotated)
+    // Without the on-chain commitment, the authorization proves no payer, not even the
+    // version-zero config that derives the account, whose owners may have been rotated out.
+    expect(SponsorshipLimit.verifiedPayer(initialTransaction)).toBeNull()
+    expect(SponsorshipLimit.verifiedPayer(rotatedTransaction)).toBeNull()
+    expect(SponsorshipLimit.verifiedPayer(initialTransaction, { configCommitment: zero })).toBe(
+      account.address.toLowerCase(),
+    )
+    expect(
+      SponsorshipLimit.verifiedPayer(rotatedTransaction, { configCommitment: rotatedCommitment }),
+    ).toBe(account.address.toLowerCase())
+    // Retired owners no longer prove the account.
+    expect(
+      SponsorshipLimit.verifiedPayer(initialTransaction, { configCommitment: rotatedCommitment }),
+    ).toBeNull()
+    // The keychain account must be the account that authorized the key.
+    expect(
+      SponsorshipLimit.verifiedPayer(await transaction(account, victim), {
+        configCommitment: zero,
+      }),
+    ).toBeNull()
+    // limitFeePayer reads the keychain account's commitment; a failed read is retryable.
+    const reads: string[] = []
+    await expect(
+      SponsorshipLimit.limitFeePayer({
+        chainId: 4217,
+        feePayer: true,
+        limit: { perDay: 1, store: Store.memory() },
+        payload: openPayload(rotatedTransaction),
+        readConfigCommitment: async (address) => {
+          reads.push(address)
+          return rotatedCommitment
+        },
+      }),
+    ).resolves.toBe(true)
+    expect(reads.map((read) => read.toLowerCase())).toEqual([account.address.toLowerCase()])
+    await expect(
+      SponsorshipLimit.limitFeePayer({
+        chainId: 4217,
+        feePayer: true,
+        limit: { perDay: 1, store: Store.memory() },
+        payload: openPayload(rotatedTransaction),
+        readConfigCommitment: async () => {
+          throw new Error('rpc unavailable')
+        },
+      }),
+    ).rejects.toMatchObject({ name: 'InternalPaymentError', retryAfter: 1 })
+  })
+
   test.each(['', 'not-hex', '0x76deadbeef'])('returns no payer for %j', (transaction) => {
     expect(SponsorshipLimit.verifiedPayer(transaction)).toBeNull()
   })
