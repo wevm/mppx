@@ -1,6 +1,7 @@
 import { Address, type Hex } from 'ox'
 import { KeyAuthorization, SignatureEnvelope, TxEnvelopeTempo } from 'ox/tempo'
 
+import { InternalPaymentError } from '../../../Errors.js'
 import type * as Store from '../../../Store.js'
 import * as ConfigurableAccount from '../../internal/configurable-account.js'
 import type { SessionCredentialPayload } from '../precompile/Protocol.js'
@@ -91,8 +92,10 @@ function verifiedSigner(
  * explicit sender slot and a keychain signature's account, so limits key on what the signatures
  * prove:
  * - a direct signature: its signer;
- * - an access key authorized in the same transaction: the account that signed the authorization,
- *   so fresh keys do not get a fresh quota;
+ * - an access key authorized in the same transaction, for the keychain account or no account in
+ *   particular: the account that signed the authorization, so fresh keys do not get a fresh
+ *   quota. When a TIP-1166 configurable account signed it, the authorization must name the
+ *   keychain account and match `options.configCommitment`, as below;
  * - an access key authorized earlier: the key itself (its account link is only checked on chain);
  * - a configurable account signature: its account, only against `options.configCommitment`, the
  *   account's on-chain config commitment (zero for an unregistered account, whose version-zero
@@ -136,6 +139,24 @@ export function verifiedPayer(
     const authorization = fields.keyAuthorization
     if (!authorization) return lower(accessKey)
     if (!authorization.signature || !Address.isEqual(authorization.address, accessKey)) return null
+    // A grant bound to another account installs the key there, so it proves nothing about the sender.
+    if (
+      authorization.account != null &&
+      !Address.isEqual(authorization.account, signature.userAddress)
+    )
+      return null
+    // A TIP-1166 configurable account authorized the key. Naming the account proves nothing, since
+    // anyone can sign for a config of their own owners; only the account's on-chain commitment binds
+    // the config, so without it there is no payer.
+    if (authorization.signature.type === 'configurable')
+      return options.configCommitment !== undefined &&
+        ConfigurableAccount.verify(authorization.signature, {
+          account: signature.userAddress,
+          commitment: options.configCommitment,
+          payload: KeyAuthorization.getSignPayload(authorization),
+        })
+        ? lower(signature.userAddress)
+        : null
     return lower(
       verifiedSigner(KeyAuthorization.getSignPayload(authorization), authorization.signature),
     )
@@ -144,14 +165,21 @@ export function verifiedPayer(
   }
 }
 
-/** Returns the account a transaction's configurable account signature names, or null. */
+/**
+ * Returns the account whose config commitment proves a transaction's payer: the account of a
+ * configurable account signature, or the keychain account of an access key that a configurable
+ * account authorizes in the same transaction. Null otherwise.
+ */
 function configurableAccount(serializedTransaction: string): Address.Address | null {
   if (!/^0x7[68][0-9a-fA-F]+$/.test(serializedTransaction)) return null
   try {
-    const { signature } = TxEnvelopeTempo.deserialize(
+    const { keyAuthorization, signature } = TxEnvelopeTempo.deserialize(
       serializedTransaction as TxEnvelopeTempo.Serialized,
     )
-    return signature?.type === 'configurable' ? signature.account : null
+    if (signature?.type === 'configurable') return signature.account
+    if (signature?.type === 'keychain' && keyAuthorization?.signature?.type === 'configurable')
+      return signature.userAddress
+    return null
   } catch {
     return null
   }
@@ -263,9 +291,12 @@ export async function limitFeePayer<feePayer>(parameters: {
   if (!feePayer || !limit) return feePayer
   if (payload.action !== 'open' && payload.action !== 'topUp') return feePayer
   const account = configurableAccount(payload.transaction)
+  // A failed read proves nothing either way, so the client retries instead of losing sponsorship.
   const configCommitment =
     account && readConfigCommitment
-      ? await readConfigCommitment(account).catch(() => undefined)
+      ? await readConfigCommitment(account).catch((cause) => {
+          throw new InternalPaymentError({ cause, retryAfter: 1 })
+        })
       : undefined
   const payer = verifiedPayer(payload.transaction, { configCommitment })
   if (!payer) return undefined
