@@ -938,6 +938,12 @@ export function charge<const parameters extends charge.Parameters>(
       // or a server with a longer grace on the same store, can't redeem it again.
       const hashReplayExpires =
         replayExpires + (ChallengeMeta.hasHashExpiryGrace(challenge) ? Zone.redemptionGraceMs : 0)
+      // A server memo is shared by every challenge of a route, so a transfer that paid this one
+      // would also satisfy a later one: its claim lasts as long as such a challenge can be accepted.
+      const transactionReplayExpires =
+        (challenge.request.methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
+          ? Expiring.never
+          : hashReplayExpires
 
       switch (validated.type) {
         case 'hash': {
@@ -1017,7 +1023,7 @@ export function charge<const parameters extends charge.Parameters>(
           const owner = Secp256k1.randomPrivateKey()
           if (
             !(await PaymentStage.run('tryClaim', () =>
-              tryClaimHash(store, hash, hashReplayExpires, owner),
+              tryClaimHash(store, hash, transactionReplayExpires, owner),
             ))
           ) {
             throw new CredentialReplayedError({
@@ -1159,7 +1165,7 @@ export function charge<const parameters extends charge.Parameters>(
             if (finalHash.toLowerCase() !== hash.toLowerCase()) {
               if (
                 !(await PaymentStage.run('tryClaim', () =>
-                  tryClaimHash(store, finalHash!, hashReplayExpires, owner),
+                  tryClaimHash(store, finalHash!, transactionReplayExpires, owner),
                 ))
               )
                 throw new CredentialReplayedError({
