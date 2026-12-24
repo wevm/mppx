@@ -1636,6 +1636,19 @@ describe('put with ttlMs from a writer that keeps its own expiry', () => {
   const record = { expires: 1, type: 'mppx:settled' }
   const options: OwnExpiryOptions = { [ownExpiry]: true, ttlMs: 90_000 }
 
+  test('the flag is a registered symbol, so stores from another loaded copy recognise it', async () => {
+    expect(ownExpiry).toBe(Symbol.for('mppx.ownExpiry'))
+    const database = new DatabaseSync(':memory:')
+    await Store.sqlite(database).put('k', record, {
+      [Symbol.for('mppx.ownExpiry')]: true,
+      ttlMs: 90_000,
+    } as never)
+    const row = database.prepare('SELECT value FROM mppx_store WHERE key = ?').get('k') as {
+      value: string
+    }
+    expect(JSON.parse(row.value)).toEqual(record)
+  })
+
   test('cloudflare stores the value as written, with expirationTtl', async () => {
     const kv = fakeStringKv()
     const put = vi.spyOn(kv, 'put')

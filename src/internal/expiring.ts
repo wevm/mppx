@@ -17,9 +17,10 @@ export const never = 8.64e15
 /**
  * Set by mppx's own writers in `Store.put`'s options next to `ttlMs` when the value records its
  * own expiry and every reader checks it: the store then sets only its backend's expiry and keeps
- * the value as written, so readers that predate `ttlMs` read it unchanged.
+ * the value as written, so readers that predate `ttlMs` read it unchanged. A registered symbol, so
+ * a store from another loaded copy of mppx recognises it.
  */
-export const ownExpiry: unique symbol = Symbol('mppx.ownExpiry')
+export const ownExpiry: unique symbol = Symbol.for('mppx.ownExpiry')
 
 /** `Store.put` options from a writer whose value records its own expiry (see {@link ownExpiry}). */
 export type OwnExpiryOptions = {
