@@ -750,6 +750,18 @@ describe('mcp', () => {
       expect(transport.getCredential(mcpRequest)).toBeNull()
     })
 
+    test('ignores a credential on a notification', () => {
+      const transport = Transport.mcp()
+      const { id: _, ...notification } = mcpRequest
+
+      expect(
+        transport.getCredential({
+          ...notification,
+          params: { ...notification.params, _meta: { [Mcp.credentialMetaKey]: credential } },
+        }),
+      ).toBeNull()
+    })
+
     test('throws when credential metadata is malformed', () => {
       const transport = Transport.mcp()
       const request = {
