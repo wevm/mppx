@@ -848,11 +848,14 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await settleAttempt(preparedCredential, { challenges, response, status: 'rejected' })
           return stop()
         }
-        await identity?.challenge(
-          response,
-          { challenge: selectedChallenge },
-          resolveRequestUrl(initialRequest.input).href,
-        )
+        // payment-outcome-unknown offers no Challenge to prepare proofs for: the Credential goes
+        // again as it is, proved for the Challenge it pays as on the paid request.
+        if (!resendUnknown)
+          await identity?.challenge(
+            response,
+            { challenge: selectedChallenge },
+            resolveRequestUrl(initialRequest.input).href,
+          )
 
         const retryInput = await resolvePaymentRetryInput(
           response,

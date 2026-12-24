@@ -637,10 +637,14 @@ function isOutcomeUnknownError(error: unknown): error is McpError & { data: Paym
   return isOutcomeUnknownData(data)
 }
 
-/** payment-outcome-unknown result metadata, which carries the problem and no Challenge. */
+/**
+ * payment-outcome-unknown result metadata, which carries the problem and no Challenge. A result
+ * with a Receipt settled the payment, so it has none.
+ */
 function getOutcomeUnknownMeta(
   result: Awaited<ReturnType<Client['callTool']>>,
 ): PaymentRequiredData | undefined {
+  if (result._meta?.[core_Mcp.receiptMetaKey]) return undefined
   const data = result._meta?.[core_Mcp.paymentRequiredMetaKey]
   return isOutcomeUnknownData(data) ? data : undefined
 }

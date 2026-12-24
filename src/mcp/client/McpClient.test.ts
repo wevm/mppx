@@ -626,6 +626,38 @@ describe('McpClient.wrap: payment-outcome-unknown', () => {
     expect(credentials[2]).toEqual(credentials[1])
   })
 
+  // A Receipt settles the payment, whatever payment-outcome-unknown metadata comes with it.
+  test.each([
+    { name: 'a result', isError: false, unknownFirst: false },
+    { name: 'a tool error', isError: true, unknownFirst: false },
+    { name: 'a result after payment-outcome-unknown', isError: false, unknownFirst: true },
+  ])(
+    'returns $name carrying a Receipt and payment-outcome-unknown metadata without sending the Credential again',
+    async ({ isError, unknownFirst }) => {
+      const challenge = createChallenge()
+      const settled = () => ({
+        _meta: {
+          [core_Mcp.paymentRequiredMetaKey]: unknownError().data,
+          [core_Mcp.receiptMetaKey]: createReceipt(challenge),
+        },
+        content: [{ type: 'text', text: 'paid' }],
+        ...(isError && { isError }),
+      })
+      const { createCredential, credentials, wrapped } = setup([
+        () => required(challenge),
+        ...(unknownFirst ? [unknownError] : []),
+        settled,
+      ])
+
+      const result = await wrapped.callTool({ name: 'premium_tool', arguments: {} })
+
+      expect(result.content).toEqual([{ type: 'text', text: 'paid' }])
+      expect(result.receipt).toBeDefined()
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(credentials).toHaveLength(unknownFirst ? 3 : 2)
+    },
+  )
+
   // `onChallenge` returns a Credential for the second offer while mppx selected the first: that
   // Credential is the one sent again, and the one reported.
   test.each([

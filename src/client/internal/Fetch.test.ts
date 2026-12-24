@@ -3008,6 +3008,44 @@ describe('Fetch.from: 402 retry path', () => {
       expect(failed).not.toHaveBeenCalled()
     })
 
+    // The answer offers no Challenge to prepare identity proofs for: provers prove the resend for
+    // the Challenge its Credential pays, as they proved the paid request.
+    test('sends the same Credential again without preparing identity proofs', async () => {
+      const prepare = vi.fn()
+      const proved: [challenge: string | undefined, authorization: string | null][] = []
+      const { failed, fetch } = setup(
+        (request) =>
+          request === 1
+            ? make402({ id: 'first' })
+            : request === 2
+              ? makeUnknown402()
+              : new Response('OK'),
+        {
+          identity: IdentityClient.from([
+            {
+              scope: '*',
+              prepare,
+              prove(request, context) {
+                proved.push([context.challenge?.id, request.headers.get('Authorization')])
+                return request
+              },
+            },
+          ]),
+        },
+      )
+      const response = await fetch('https://example.com/api')
+
+      expect(response.status).toBe(200)
+      expect(prepare).toHaveBeenCalledOnce()
+      expect((prepare.mock.calls[0] as unknown[])[1]).toMatchObject({ challenge: { id: 'first' } })
+      expect(proved).toEqual([
+        [undefined, null],
+        ['first', 'credential-first'],
+        ['first', 'credential-first'],
+      ])
+      expect(failed).not.toHaveBeenCalled()
+    })
+
     test('ignores a Challenge the answer offers and sends the same Credential again', async () => {
       const { authorizations, createCredential, fetch } = setup((request) => {
         if (request === 1) return make402({ id: 'first' })
@@ -3259,6 +3297,41 @@ describe('Fetch.from: 402 retry path', () => {
         expect(credentials[2]).toEqual(credentials[1])
         expect(failed).not.toHaveBeenCalled()
       })
+
+      // A Receipt settles the payment, whatever payment-outcome-unknown metadata comes with it.
+      test.each([
+        { name: 'the paid call', unknownFirst: false },
+        { name: 'a resend after payment-outcome-unknown', unknownFirst: true },
+      ])(
+        'does not send the Credential again when a result with a Receipt and payment-outcome-unknown metadata answers $name',
+        async ({ unknownFirst }) => {
+          const settled = () =>
+            rpc({
+              result: {
+                _meta: {
+                  [Mcp.paymentRequiredMetaKey]: {
+                    httpStatus: 402,
+                    challenges: [],
+                    problem: { status: 402, type: outcomeUnknownType },
+                  },
+                  [Mcp.receiptMetaKey]: {
+                    method: 'test',
+                    reference: '0x1',
+                    status: 'success',
+                    timestamp: new Date().toISOString(),
+                  },
+                },
+              },
+            })
+          const { call, createCredential, credentials, failed } = setupMcp((request) =>
+            request === 1 ? required(first) : request === 2 && unknownFirst ? unknown() : settled(),
+          )
+          expect((await call()).status).toBe(200)
+          expect(createCredential).toHaveBeenCalledOnce()
+          expect(credentials).toHaveLength(unknownFirst ? 3 : 2)
+          expect(failed).not.toHaveBeenCalled()
+        },
+      )
 
       test.each([
         { name: 'a later fresh Challenge', answer: () => required(fresh), options: {}, calls: 3 },
