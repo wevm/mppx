@@ -1027,6 +1027,8 @@ export function charge<const parameters extends charge.Parameters>(
           }
 
           let broadcastAttempted = false
+          // Set when the transaction was already included and reverted before this attempt.
+          let revertedBeforeBroadcast = false
           // Set when the node already held the transaction from someone else,
           // so an unknown outcome is not remembered as this server's own.
           let duplicateElsewhere = false
@@ -1169,6 +1171,37 @@ export function charge<const parameters extends charge.Parameters>(
               claimedFinalHash = finalHash
             }
 
+            // A transaction already included onchain may have been counted by another server or
+            // an earlier settlement, which an empty store can't rule out: it settles only as this
+            // server's own earlier broadcast for this challenge. Only a receipt that is not found
+            // allows a fresh broadcast; any other lookup or store failure aborts before sending.
+            // It runs before any sponsor reservation, so a failure here leaves one untouched.
+            const included = await getTransactionReceipt(client, { hash: finalHash }).catch(
+              (error: unknown) => {
+                if (error instanceof TransactionReceiptNotFoundError) return undefined
+                throw error
+              },
+            )
+            if (included) {
+              if (included.transactionHash.toLowerCase() !== finalHash.toLowerCase())
+                throw new VerificationFailedError({
+                  reason: 'Receipt transaction hash does not match the signed transaction',
+                })
+              // A reverted transaction can never settle, whoever broadcast it.
+              if (included.status !== 'success') {
+                revertedBeforeBroadcast = true
+                throw new VerificationFailedError({
+                  details: { revertedTransaction: finalHash },
+                  reason: 'transaction reverted',
+                })
+              }
+              if (!(await isOwnBroadcast(store, finalHash, challenge.id, { strict: true })))
+                throw new CredentialReplayedError({
+                  reason:
+                    'Transaction was already included onchain before this server broadcast it',
+                })
+            }
+
             if (isFeePayerTx) {
               const sponsor = completedTransaction.sponsor
               if (!sponsor)
@@ -1252,24 +1285,6 @@ export function charge<const parameters extends charge.Parameters>(
                 }),
               )
 
-            // A transaction already included onchain may have been counted by another server or
-            // an earlier settlement, which an empty store can't rule out: it settles only as this
-            // server's own earlier broadcast for this challenge. Only a receipt that is not found
-            // allows a fresh broadcast; any other lookup or store failure aborts before sending.
-            const included = await getTransactionReceipt(client, { hash: finalHash }).then(
-              () => true,
-              (error: unknown) => {
-                if (error instanceof TransactionReceiptNotFoundError) return false
-                throw error
-              },
-            )
-            if (
-              included &&
-              !(await isOwnBroadcast(store, finalHash, challenge.id, { strict: true }))
-            )
-              throw new CredentialReplayedError({
-                reason: 'Transaction was already included onchain before this server broadcast it',
-              })
             // Authorize before the irreversible send; expiry must not turn a paid
             // request into a fresh payment challenge while settlement completes.
             Expires.assert(expires, challenge.id)
@@ -1424,14 +1439,14 @@ export function charge<const parameters extends charge.Parameters>(
                 console.error('mppx: sponsor budget cleanup error', budgetError)
               }
             }
-            // Remember a broadcast of this server's own whose outcome is
-            // unknown, for this challenge only, so a retry that finds the node
-            // already holding it recovers it as this server's own. It is written
+            // Remember a broadcast of this server's own that did not settle, for
+            // this challenge only, so a retry that finds it already included or
+            // held by the node recovers it as this server's own. It is written
             // before the claims are released, so a concurrent retry that takes a
             // released claim already sees it.
             // A duplicate of someone else's submission leaves no record: this
             // server has no evidence it sent the transaction.
-            if (error instanceof BroadcastOutcomeUnknownError && finalHash && !duplicateElsewhere)
+            if (broadcastAttempted && finalHash && !duplicateElsewhere)
               await store
                 .put(getBroadcastStoreKey(finalHash), {
                   challengeId: challenge.id,
@@ -1454,7 +1469,7 @@ export function charge<const parameters extends charge.Parameters>(
               console.error(
                 'mppx: replay claim cleanup failed; claims remain consumed until expiry',
               )
-            if (broadcastAttempted) throw error
+            if (broadcastAttempted || revertedBeforeBroadcast) throw error
             throw await explainMachineTokenFailure(error, {
               amount,
               chainId: chainId ?? client.chain?.id,
