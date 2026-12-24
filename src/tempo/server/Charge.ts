@@ -1361,11 +1361,17 @@ export function charge<const parameters extends charge.Parameters>(
                 expires ? Date.parse(expires) : Date.now() + 3_600_000,
                 (transaction.validBefore ?? 0) * 1_000,
               ) + 60_000
-            // The store drops an abandoned record once it expires.
+            // The record keeps its own expiry, which every reader checks: the store sets only its
+            // backend's expiry, so it drops an abandoned record, and stores the record as is, so
+            // servers that predate `ttlMs` still read it.
+            const recordOptions: Expiring.OwnExpiryOptions = {
+              [Expiring.ownExpiry]: true,
+              ttlMs: Math.max(1, recordExpires - Date.now()),
+            }
             await store.put(
               getBroadcastStoreKey(finalHash),
               { challengeId: challenge.id, expires: recordExpires, type: 'mppx:broadcast' },
-              { ttlMs: Math.max(1, recordExpires - Date.now()) },
+              recordOptions,
             )
             recordWritten = true
             broadcastAttempted = true

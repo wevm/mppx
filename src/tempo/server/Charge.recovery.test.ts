@@ -1113,6 +1113,33 @@ test("a broadcast of this server's own that fails settlement is remembered for i
   ).resolves.toMatchObject({ challengeId, type: 'mppx:broadcast' })
 })
 
+test('stores the broadcast record as is, so servers that read it before ttlMs still recover it', async () => {
+  const database = new DatabaseSync(':memory:')
+  const { broadcast, challengeId, finalHash, state } = await setup({
+    error: gateway,
+    sponsored: false,
+    store: Store.sqlite(database),
+  })
+  state.outcome = 'wrong-transfer'
+  await expect(broadcast()).rejects.toThrow()
+  const rows = database
+    .prepare('SELECT value, expires FROM mppx_store WHERE key = ?')
+    .all(`mppx:charge:broadcast:${finalHash().toLowerCase()}`) as {
+    expires: number
+    value: string
+  }[]
+  expect(rows).toHaveLength(1)
+  const record = JSON.parse(rows[0]!.value) as {
+    challengeId: string
+    expires: number
+    type: string
+  }
+  expect(record).toMatchObject({ challengeId, type: 'mppx:broadcast' })
+  // The store drops it at the record's own expiry.
+  expect(rows[0]!.expires).toBeGreaterThanOrEqual(record.expires)
+  expect(rows[0]!.expires).toBeLessThanOrEqual(record.expires + 5_000)
+})
+
 test.each([false, true])(
   'a send the node rejected leaves no broadcast record (waitForConfirmation: %s)',
   async (waitForConfirmation) => {
