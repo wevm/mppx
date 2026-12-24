@@ -1352,15 +1352,17 @@ export function charge<const parameters extends charge.Parameters>(
             // recovers it as this server's own. A record that can't be written aborts with
             // nothing sent.
             hadOwnRecord = await isOwnBroadcast(store, finalHash, challenge.id)
-            await store.put(getBroadcastStoreKey(finalHash), {
-              challengeId: challenge.id,
-              expires:
-                Math.max(
-                  expires ? Date.parse(expires) : Date.now() + 3_600_000,
-                  (transaction.validBefore ?? 0) * 1_000,
-                ) + 60_000,
-              type: 'mppx:broadcast',
-            })
+            const recordExpires =
+              Math.max(
+                expires ? Date.parse(expires) : Date.now() + 3_600_000,
+                (transaction.validBefore ?? 0) * 1_000,
+              ) + 60_000
+            // The store drops an abandoned record once it expires.
+            await store.put(
+              getBroadcastStoreKey(finalHash),
+              { challengeId: challenge.id, expires: recordExpires, type: 'mppx:broadcast' },
+              { ttlMs: Math.max(1, recordExpires - Date.now()) },
+            )
             recordWritten = true
             broadcastAttempted = true
             if (waitForConfirmation) {
