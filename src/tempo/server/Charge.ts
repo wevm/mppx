@@ -353,7 +353,7 @@ export function charge<const parameters extends charge.Parameters>(
       | undefined
     // A server memo is shared by every payer of a route, so it can't bind a pushed transfer
     // to the client that claims it.
-    if (offered?.memo !== undefined)
+    if (Charge_internal.getServerMemo(offered) !== undefined)
       throw new MismatchError('Hash credentials are not supported for a challenge with a memo.', {})
     // A sponsored charge is paid only with a transaction the server co-signs.
     if (offered?.feePayer === true)
@@ -605,7 +605,7 @@ export function charge<const parameters extends charge.Parameters>(
     const transfers = getExpectedTransfers({
       amount,
       isBound,
-      memo: ownBroadcast ? undefined : offered?.memo,
+      memo: ownBroadcast ? undefined : Charge_internal.getServerMemo(offered),
       methodDetails,
       recipient,
     })
@@ -942,7 +942,7 @@ export function charge<const parameters extends charge.Parameters>(
       // A server memo is shared by every challenge of a route, so a transfer that paid this one
       // would also satisfy a later one: its claim lasts as long as such a challenge can be accepted.
       const transactionReplayExpires =
-        (challenge.request.methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
+        Charge_internal.getServerMemo(challenge.request.methodDetails) !== undefined
           ? Expiring.never
           : hashReplayExpires
 

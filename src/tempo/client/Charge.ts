@@ -137,7 +137,7 @@ export function charge(parameters: charge.Parameters = {}) {
     explicitMode: Methods.ChargeMode | undefined,
   ) => {
     const { amount, methodDetails } = request
-    const requiredMemo = (methodDetails as { memo?: string | undefined } | undefined)?.memo
+    const requiredMemo = Charge_internal.getServerMemo(methodDetails)
     const supportedModes = (
       (methodDetails?.supportedModes as readonly Methods.ChargeMode[] | undefined) ?? [
         'pull',
@@ -183,7 +183,7 @@ export function charge(parameters: charge.Parameters = {}) {
         Zone.isAccepted(methodDetails?.zones as Zone.Accepted | undefined, zoneId) &&
         !methodDetails?.splits
       if (
-        ((methodDetails as { memo?: unknown } | undefined)?.memo !== undefined ||
+        (Charge_internal.getServerMemo(methodDetails) !== undefined ||
           (methodDetails?.feePayer === true && !paysFromZone)) &&
         modes &&
         !modes.includes('pull') &&
@@ -234,7 +234,7 @@ export function charge(parameters: charge.Parameters = {}) {
       const { amount, methodDetails } = request
       // A memo the server sets is shared by every payer of the route, so it can't bind a transfer
       // the client broadcasts to this challenge: never push (hash or Zone) for such a challenge.
-      const requiredMemo = (methodDetails as { memo?: string | undefined } | undefined)?.memo
+      const requiredMemo = Charge_internal.getServerMemo(methodDetails)
       const supportedModes = (
         (methodDetails?.supportedModes as readonly Methods.ChargeMode[] | undefined) ?? [
           'pull',
@@ -457,7 +457,7 @@ export function charge(parameters: charge.Parameters = {}) {
         const explicitMode = context?.mode ?? parameters.mode
         // A server memo is shared by every payer of a route, so the server refuses a pushed payment
         // that carries it: pay such a challenge with a transaction.
-        const serverMemo = (methodDetails as { memo?: unknown } | undefined)?.memo !== undefined
+        const serverMemo = Charge_internal.getServerMemo(methodDetails) !== undefined
         // A sponsored charge is paid only with a transaction the server co-signs, never by push
         // (`req-tempo-charge-031`).
         const sponsored = methodDetails?.feePayer === true

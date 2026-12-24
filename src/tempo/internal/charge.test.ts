@@ -1,11 +1,39 @@
 import type { Address } from 'viem'
 import { describe, expect, test } from 'vp/test'
 
-import { getTransfers } from './charge.js'
+import { getServerMemo, getTransfers } from './charge.js'
 
 const recipient = '0x1234567890abcdef1234567890abcdef12345678' as Address
 
+describe('getServerMemo', () => {
+  test('returns the memo a request sets', () => {
+    const memo = `0x${'11'.repeat(32)}`
+    expect(getServerMemo({ memo })).toBe(memo)
+  })
+
+  test('treats a null or absent memo as none', () => {
+    expect(getServerMemo({ memo: null })).toBeUndefined()
+    expect(getServerMemo({})).toBeUndefined()
+    expect(getServerMemo(undefined)).toBeUndefined()
+  })
+})
+
 describe('getTransfers', () => {
+  test('gives the primary transfer no memo when the request sets a null memo', () => {
+    const transfers = getTransfers({ amount: '100', methodDetails: { memo: null }, recipient })
+    expect(transfers).toEqual([{ amount: '100', memo: undefined, recipient }])
+  })
+
+  test('gives a split transfer no memo when its memo is null', () => {
+    const splitRecipient = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as Address
+    const transfers = getTransfers({
+      amount: '100',
+      methodDetails: { splits: [{ amount: '30', memo: null, recipient: splitRecipient }] },
+      recipient,
+    })
+    expect(transfers[1]).toEqual({ amount: '30', memo: undefined, recipient: splitRecipient })
+  })
+
   test('returns single transfer when no splits', () => {
     const transfers = getTransfers({ amount: '100', recipient })
     expect(transfers).toEqual([{ amount: '100', memo: undefined, recipient }])
