@@ -30,4 +30,8 @@ describe('getChallengeBindingMismatch', () => {
       ),
     ).toBe('currency')
   })
+
+  test('compares other 0x-prefixed identifiers as given', () => {
+    expect(getChallengeBindingMismatch(challenge('0xAbC'), challenge('0xabc'))).toBe('currency')
+  })
 })
