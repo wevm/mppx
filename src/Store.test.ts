@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { PGlite } from '@electric-sql/pglite'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
-import { type OwnExpiryOptions, ownExpiry } from './internal/expiring.js'
+import { never, type OwnExpiryOptions, ownExpiry } from './internal/expiring.js'
 import * as Store from './Store.js'
 
 const nested = {
@@ -1017,6 +1017,22 @@ describe('memory', () => {
       expect(await Store.tryClaim(store, `new:${index}`, Date.now() + 60_000)).toBe(false)
   })
 
+  test('claims that never expire do not hold back the sweep of ones that do', async () => {
+    const advance = clock()
+    const { size, store } = memory()
+    for (let index = 0; index < 1_000; index++)
+      expect(await Store.tryClaim(store, `kept:${index}`, never)).toBe(true)
+    for (let index = 0; index < 10; index++)
+      expect(await Store.tryClaim(store, `old:${index}`, Date.now() + 1_000)).toBe(true)
+    advance(1_000)
+    for (let index = 0; index < 100; index++)
+      expect(await Store.tryClaim(store, `new:${index}`, Date.now() + 60_000)).toBe(true)
+    // The expired claims are gone, and the ones that never expire are all still held.
+    expect(size()).toBe(1_100)
+    expect(await Store.tryClaim(store, 'kept:0', Date.now() + 60_000)).toBe(false)
+    expect(await Store.tryClaim(store, 'kept:999', Date.now() + 60_000)).toBe(false)
+  })
+
   test('keeps values that are not claims through the sweep', async () => {
     const advance = clock()
     const { store } = memory()
@@ -1266,6 +1282,48 @@ describe('durableObject', () => {
     expect(await object.claimReplay('nonce', expires)).toBe(true)
     expect(alarm).toBe(expires)
     expect(await object.claimReplay('nonce', expires)).toBe(false)
+  })
+
+  test('a replay shard schedules no alarm for a claim that never expires', async () => {
+    const db = new DatabaseSync(':memory:')
+    const alarms: number[] = []
+    let alarm: number | null = null
+    const object = new Store.DurableObjectStore({
+      storage: {
+        get: async () => undefined,
+        put: async () => {},
+        delete: async () => false,
+        getAlarm: async () => alarm,
+        async setAlarm(time) {
+          alarm = Number(time)
+          alarms.push(alarm)
+        },
+        sql: {
+          exec(query, ...bindings) {
+            const rows = db.prepare(query).all(...(bindings as never[]))
+            return { toArray: () => rows as Record<string, unknown>[] }
+          },
+        },
+      },
+    })
+    expect(await object.claimReplay('kept', never)).toBe(true)
+    expect(alarms).toEqual([])
+    expect(await object.claimReplay('kept', Date.now() + 60_000)).toBe(false)
+
+    const expires = Date.now() + 60_000
+    expect(await object.claimReplay('short', expires)).toBe(true)
+    expect(alarms).toEqual([expires])
+    // Once the expiring claim is cleared, the alarm is not moved to the one that never expires.
+    vi.spyOn(Date, 'now').mockReturnValue(expires)
+    try {
+      alarm = null
+      await object.alarm()
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(alarms).toEqual([expires])
+    expect(await object.claimReplay('short', Date.now() + 60_000)).toBe(true)
+    expect(await object.claimReplay('kept', Date.now() + 60_000)).toBe(false)
   })
 
   test('fetch keeps to the store operations when a subclass has its own get, put and delete', async () => {
