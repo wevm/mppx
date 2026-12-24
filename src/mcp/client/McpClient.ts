@@ -422,7 +422,13 @@ function createPaymentAwareCallTool<methods extends Methods>(
         : { type: 'send', key: parsed.challenge.id },
     )
     payment.credential = credential
-    payment.selected = selected
+    // The offer the Credential pays, which `onChallenge` can make another than the selected one:
+    // payment-outcome-unknown sends the Credential again for that offer.
+    payment.selected =
+      parsed.challenge.id === selected.challenge.id
+        ? selected
+        : (candidates.find((candidate) => candidate.challenge.id === parsed.challenge.id) ??
+          selected)
     let retryResult: Awaited<ReturnType<Client['callTool']>>
     try {
       retryResult = await callTool(

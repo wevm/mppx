@@ -3084,6 +3084,46 @@ describe('Fetch.from: 402 retry path', () => {
       expect(reported(failed)).toBe('credential-first')
     })
 
+    // `onChallenge` returns a Credential for the second offer while mppx selected the first: that
+    // Credential is the one sent again, and the one reported.
+    test.each([
+      { name: 'sends it again', answer: () => new Response('OK'), requests: 3 },
+      { name: 'reports it when the resends run out', answer: makeUnknown402, requests: 4 },
+    ])(
+      'a Credential onChallenge returns for another offer: $name',
+      async ({ answer, requests }) => {
+        const offers = [make402({ id: 'first' }), make402({ id: 'second' })].map((response) =>
+          response.headers.get('WWW-Authenticate')!,
+        )
+        const hookCredential = Credential.serialize({
+          challenge: Challenge.deserialize(offers[1]!),
+          payload: { signature: '0xhook' },
+        })
+        const onChallenge = vi.fn(async () => hookCredential)
+        const { authorizations, createCredential, failed, fetch } = setup(
+          (request) =>
+            request === 1
+              ? new Response(null, {
+                  headers: { 'WWW-Authenticate': offers.join(', ') },
+                  status: 402,
+                })
+              : request === 2
+                ? makeUnknown402()
+                : answer(),
+          { onChallenge },
+        )
+        const response = await fetch('https://example.com/api')
+
+        expect(onChallenge).toHaveBeenCalledOnce()
+        expect((onChallenge.mock.calls[0] as unknown[])[0]).toMatchObject({ id: 'first' })
+        expect(createCredential).not.toHaveBeenCalled()
+        expect(authorizations).toHaveLength(requests)
+        expect(new Set(authorizations.slice(1))).toEqual(new Set([hookCredential]))
+        if (response.status === 200) expect(failed).not.toHaveBeenCalled()
+        else expect(reported(failed)).toBe(hookCredential)
+      },
+    )
+
     test('reports the Credential when payment-outcome-unknown answers the last round', async () => {
       const { authorizations, createCredential, failed, fetch } = setup(
         (request) => (request === 1 ? make402({ id: 'first' }) : makeUnknown402()),
@@ -3239,6 +3279,45 @@ describe('Fetch.from: 402 retry path', () => {
           expect(Credential.deserialize(reported(failed)).challenge.id).toBe('first')
         },
       )
+
+      test.each([
+        { name: 'sends it again', answer: () => rpc({ result: {} }), calls: 3 },
+        { name: 'reports it when the resends run out', answer: unknown, calls: 4 },
+      ])('a Credential onChallenge returns for another offer: $name', async ({ answer, calls }) => {
+        const second = Challenge.from({ ...first, id: 'second' })
+        const hookCredential = Credential.serialize({
+          challenge: second,
+          payload: { source: 'hook' },
+        })
+        const onChallenge = vi.fn(async () => hookCredential)
+        const { call, createCredential, credentials, failed } = setupMcp(
+          (request) =>
+            request === 1
+              ? rpc({
+                  error: {
+                    code: Mcp.paymentRequiredCode,
+                    message: 'Payment Required',
+                    data: { httpStatus: 402, challenges: [first, second] },
+                  },
+                })
+              : request === 2
+                ? unknown()
+                : answer(),
+          { onChallenge },
+        )
+        await call()
+
+        expect(onChallenge).toHaveBeenCalledOnce()
+        expect((onChallenge.mock.calls[0] as unknown[])[0]).toMatchObject({ id: 'first' })
+        expect(createCredential).not.toHaveBeenCalled()
+        expect(credentials).toHaveLength(calls)
+        expect(credentials[1]).toMatchObject({ challenge: { id: 'second' } })
+        expect(
+          new Set(credentials.slice(1).map((credential) => JSON.stringify(credential))).size,
+        ).toBe(1)
+        if (calls === 3) expect(failed).not.toHaveBeenCalled()
+        else expect(reported(failed)).toBe(hookCredential)
+      })
 
       test.each([{ maxPaymentRetries: undefined }, { maxPaymentRetries: 0 }])(
         'does not pay after it answers a Credential the caller attached, and reports it (maxPaymentRetries: $maxPaymentRetries)',

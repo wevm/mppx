@@ -17,13 +17,13 @@ import * as McpClient from './McpClient.js'
 const realm = 'api.example.com'
 const secretKey = 'test-secret-key-test-secret-key-32'
 
-function createChallenge() {
+function createChallenge(amount = '1') {
   return Challenge.fromMethod(Methods.charge, {
     realm,
     secretKey,
     expires: new Date(Date.now() + 60_000).toISOString(),
     request: {
-      amount: '1',
+      amount,
       currency: asset,
       decimals: 6,
       recipient: accounts[0].address,
@@ -576,7 +576,10 @@ describe('McpClient.wrap: payment-outcome-unknown', () => {
       challenges: [challenge],
     })
 
-  function setup(answers: ((call: number) => unknown)[], config: { orderChallenges?: any } = {}) {
+  function setup(
+    answers: ((call: number) => unknown)[],
+    config: { onChallenge?: any; orderChallenges?: any } = {},
+  ) {
     const createCredential = vi.fn(async ({ challenge }) =>
       Credential.serialize({
         challenge,
@@ -621,6 +624,60 @@ describe('McpClient.wrap: payment-outcome-unknown', () => {
     expect(createCredential).toHaveBeenCalledOnce()
     expect(credentials).toHaveLength(3)
     expect(credentials[2]).toEqual(credentials[1])
+  })
+
+  // `onChallenge` returns a Credential for the second offer while mppx selected the first: that
+  // Credential is the one sent again, and the one reported.
+  test.each([
+    {
+      name: 'sends it again',
+      later: (challenge: Challenge.Challenge) => ({
+        _meta: { [core_Mcp.receiptMetaKey]: createReceipt(challenge) },
+        content: [{ type: 'text', text: 'paid' }],
+      }),
+      calls: 3,
+    },
+    { name: 'reports it when the resends run out', later: unknownError, calls: 4 },
+  ])('a Credential onChallenge returns for another offer: $name', async ({ later, calls }) => {
+    const first = createChallenge()
+    const second = createChallenge('2')
+    expect(second.id).not.toBe(first.id)
+    const hookCredential = Credential.serialize({
+      challenge: second,
+      payload: { signature: '0xhook', type: 'transaction' },
+    })
+    const onChallenge = vi.fn(async () => hookCredential)
+    const { createCredential, credentials, wrapped } = setup(
+      [
+        () =>
+          new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+            httpStatus: 402,
+            challenges: [first, second],
+          }),
+        unknownError,
+        () => later(second),
+      ],
+      { onChallenge },
+    )
+
+    const outcome = await wrapped
+      .callTool({ name: 'premium_tool', arguments: {} })
+      .catch((error: unknown) => error)
+
+    expect(onChallenge).toHaveBeenCalledOnce()
+    expect((onChallenge.mock.calls[0] as unknown[])[0]).toMatchObject({ id: first.id })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(credentials).toHaveLength(calls)
+    expect(credentials[1]).toMatchObject({ challenge: { id: second.id } })
+    expect(new Set(credentials.slice(1).map((credential) => JSON.stringify(credential))).size).toBe(
+      1,
+    )
+    if (calls === 3) expect(outcome).toMatchObject({ content: [{ type: 'text', text: 'paid' }] })
+    else {
+      expect(outcome).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect((outcome as Errors.PaymentOutcomeUnknownError).credential).toBe(hookCredential)
+      expect((outcome as Errors.PaymentOutcomeUnknownError).challenge.id).toBe(second.id)
+    }
   })
 
   test('a client that pays only an offered Challenge does not take it for a payment request', () => {

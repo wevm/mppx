@@ -1125,13 +1125,19 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         }
         const paidInput = retryTarget()
         sentHead = requestMethod(paidInput, paidInit) === 'HEAD'
+        // The offer the Credential pays, which a hook's Credential can make another than the
+        // selected one: payment-outcome-unknown sends the Credential again for that offer.
+        const paidCandidate =
+          paidChallenge.id === selectedChallenge.id
+            ? selected
+            : candidates.find((candidate) => candidate.challenge.id === paidChallenge.id)
         lifecycle.dispatch(
           resend !== undefined || (ownCredential && reused)
             ? { type: 'send', resent: true }
             : {
                 type: 'send',
-                // Unset when the Credential pays another offer than the one selected.
-                key: paidChallenge.id === selectedChallenge.id ? selectionKey : undefined,
+                // Unset when the Credential pays no offer this client can send it again for.
+                key: paidCandidate && lifecycleKey(paidCandidate.method, paidCandidate.challenge),
               },
         )
         try {
@@ -1144,7 +1150,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           outcomeUnknown = unknownOutcome(cause)
           throw cause
         }
-        sentCredential = { candidate: selected, credential, prepared: preparedCredential }
+        sentCredential = {
+          candidate: paidCandidate ?? selected,
+          credential,
+          prepared: preparedCredential,
+        }
         const paymentRequired =
           (await transport.isPaymentRequired(response, transportRequest as never)) ||
           // An MCP-over-HTTP payment-outcome-unknown error offers no Challenge, so the transport
