@@ -145,9 +145,11 @@ function getPinnedRequestBinding(request: Record<string, unknown>): PinnedReques
   const methodDetails = (request.methodDetails ?? {}) as Record<string, unknown>
   const amount = normalizeScalar(request.amount ?? methodDetails.amount)
   const chainId = normalizeScalar(request.chainId ?? methodDetails.chainId)
-  const currency = normalizeScalar(request.currency ?? methodDetails.currency)
+  // Hex addresses compare case-insensitively, so a Challenge issued with a checksummed address
+  // still binds to a request that now carries it in lowercase.
+  const currency = normalizeAddress(request.currency ?? methodDetails.currency)
   const memo = normalizeHex(methodDetails.memo)
-  const recipient = normalizeScalar(request.recipient ?? methodDetails.recipient)
+  const recipient = normalizeAddress(request.recipient ?? methodDetails.recipient)
   const sessionProtocol = normalizeScalar(methodDetails.sessionProtocol)
   const splits = normalizeComparable(methodDetails.splits)
   const unitType = normalizeScalar(request.unitType ?? methodDetails.unitType)
@@ -246,6 +248,14 @@ type PinnedRequestBinding = {
 
 function normalizeScalar(value: unknown): string | undefined {
   return value === undefined ? undefined : String(value)
+}
+
+/** Lowercases an EVM address (0x and 40 hex digits); any other value compares as given. */
+function normalizeAddress(value: unknown): string | undefined {
+  const normalized = normalizeScalar(value)
+  return normalized && /^0x[0-9a-fA-F]{40}$/.test(normalized)
+    ? normalized.toLowerCase()
+    : normalized
 }
 
 function normalizeHex(value: unknown): string | undefined {
