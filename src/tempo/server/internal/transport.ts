@@ -160,7 +160,16 @@ export function sse(
           signal: input.signal,
         }
         await Sse_core.preparePrepaidRefund(streamOptions)
-        return Sse_core.toResponse(Sse_core.serve(streamOptions))
+        // As the session spec requires, the receipt goes in the initial headers as well as the
+        // stream's final `payment-receipt` event, so a client gets one even if the stream is cut off.
+        return base.respondReceipt({
+          credential: verifiedCredential,
+          envelope,
+          input,
+          receipt,
+          response: Sse_core.toResponse(Sse_core.serve(streamOptions)),
+          challengeId: verifiedChallengeId,
+        })
       }
 
       const deliveryKey = (receipt as PrepaidSessionReceipt)[prepaidRefundKey]
