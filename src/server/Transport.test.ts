@@ -750,6 +750,34 @@ describe('mcp', () => {
       expect(transport.getCredential(mcpRequest)).toBeNull()
     })
 
+    test('returns credential from root-level _meta', () => {
+      const transport = Transport.mcp()
+      const request: Mcp.JsonRpcRequest = {
+        ...mcpRequest,
+        _meta: { [Mcp.credentialMetaKey]: credential },
+      }
+
+      expect(transport.getCredential(request)).toEqual(
+        transport.getCredential({
+          ...mcpRequest,
+          params: { ...mcpRequest.params, _meta: { [Mcp.credentialMetaKey]: credential } },
+        }),
+      )
+      expect(transport.getCredential(request)).not.toBeNull()
+    })
+
+    test('throws when root-level credential metadata is malformed', () => {
+      const transport = Transport.mcp()
+      const request = {
+        ...mcpRequest,
+        _meta: { [Mcp.credentialMetaKey]: { challenge: {}, payload: {} } },
+      } as Mcp.JsonRpcRequest
+
+      expect(() => transport.getCredential(request)).toThrow(
+        Credential.InvalidCredentialEncodingError,
+      )
+    })
+
     test('ignores a credential on a notification', () => {
       const transport = Transport.mcp()
       const { id: _, ...notification } = mcpRequest

@@ -6,7 +6,7 @@ import { Methods } from 'mppx/tempo'
 import { describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 
-import { mcp } from './Mcp.js'
+import { getCredential, mcp } from './Mcp.js'
 
 const challenge = Challenge.fromMethod(Methods.charge, {
   realm: 'api.example.com',
@@ -715,5 +715,22 @@ describe('mcp over a real HTTP server', () => {
     } finally {
       server.close()
     }
+  })
+})
+
+describe('getCredential', () => {
+  test('reads a Credential from params._meta or the root-level _meta', () => {
+    const credential = { challenge: { id: 'c' }, payload: { token: 't' } }
+    const body = (message: Record<string, unknown>) => ({
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', ...message }),
+    })
+
+    expect(
+      getCredential(body({ params: { _meta: { [Mcp.credentialMetaKey]: credential } } })),
+    ).toEqual(credential)
+    expect(getCredential(body({ _meta: { [Mcp.credentialMetaKey]: credential } }))).toEqual(
+      credential,
+    )
+    expect(getCredential(body({ params: {} }))).toBeUndefined()
   })
 })

@@ -41,13 +41,17 @@ export function hasCredential(request?: RequestInit): boolean {
   return getCredential(request) !== undefined
 }
 
-/** Returns the Payment credential in an MCP request's `_meta`, when present. */
+/** Returns the Payment credential in an MCP request's `params._meta` or root-level `_meta`, when present. */
 export function getCredential(request?: RequestInit): unknown {
   if (typeof request?.body !== 'string') return undefined
   try {
     const message = JSON.parse(request.body)
     if (message?.jsonrpc !== '2.0') return undefined
-    return message.params?._meta?.[Mcp.credentialMetaKey] ?? undefined
+    return (
+      message.params?._meta?.[Mcp.credentialMetaKey] ??
+      message._meta?.[Mcp.credentialMetaKey] ??
+      undefined
+    )
   } catch {
     return undefined
   }

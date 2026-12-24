@@ -323,6 +323,25 @@ describe('MCP composition', () => {
     expect(payments).toEqual(['B'])
   })
 
+  test('JSON-RPC accepts a Credential in root-level _meta', async () => {
+    const { method, payments } = fixture()
+    const server = Mppx.create({ methods: [method], realm, secretKey, transport: Transport.mcp() })
+    const route = server.compose([method, { amount: '1', currency: 'A' }])
+    const offered = await route({ id: 1, method: 'eth_getBlockByNumber' })
+    if (offered.status !== 402 || !offered.challenge.error?.data) throw new Error()
+    const credential = Credential.from({
+      challenge: offered.challenge.error.data.challenges[0]!,
+      payload: { token: 'valid' },
+    })
+    const result = await route({
+      id: 2,
+      method: 'eth_getBlockByNumber',
+      _meta: { [Mcp.credentialMetaKey]: credential },
+    })
+    expect(result.status).toBe(200)
+    expect(payments).toEqual(['A'])
+  })
+
   test('JSON-RPC never verifies or runs a paid notification', async () => {
     const { method, payments } = fixture()
     const server = Mppx.create({ methods: [method], realm, secretKey, transport: Transport.mcp() })
