@@ -1291,6 +1291,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       // The answer to the last round isn't read above. It may be payment-outcome-unknown, whose
       // payment may still settle: read its problem within a size and time bound, for observers to
       // reconcile the Credential sent last or the caller's.
+      // A push payment moved funds: hand back its transaction hash, as for an earlier round.
+      if (pushedPayment && lifecycle.state.sent && (await lastAnswerUnknown())) {
+        outcomeUnknown = pushedPayment
+        throw pushedPayment
+      }
       if (
         !lifecycle.state.unknown &&
         lifecycle.state.sent &&

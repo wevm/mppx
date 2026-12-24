@@ -2984,7 +2984,10 @@ describe('Fetch.from: 402 retry path', () => {
       return error.credential
     }
 
-    test('throws with the transaction hash when it answers a push payment', async () => {
+    test.each([
+      { name: 'a push payment', maxPaymentRetries: undefined },
+      { name: 'a push payment sent in the last round', maxPaymentRetries: 1 },
+    ])('throws with the transaction hash when it answers $name', async ({ maxPaymentRetries }) => {
       const createCredential = vi.fn(async () => 'credential')
       const method = MethodResponse.registerBroadcastHash(
         { ...noopMethod, createCredential },
@@ -2992,7 +2995,7 @@ describe('Fetch.from: 402 retry path', () => {
       )
       const { authorizations, failed, fetch } = setup(
         (request) => (request === 1 ? make402({ id: 'first' }) : makeUnknown402()),
-        { methods: [method] },
+        { methods: [method], ...(maxPaymentRetries !== undefined && { maxPaymentRetries }) },
       )
       const error = await fetch('https://example.com/api').catch((e) => e)
 
