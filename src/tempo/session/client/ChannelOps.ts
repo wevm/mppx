@@ -268,19 +268,10 @@ export function serializeCredential(
   chainId: number,
   account: Account,
 ): string {
-  // The session spec requires lowercase hex for every address a Credential carries.
-  const descriptor = payload.descriptor && {
-    ...payload.descriptor,
-    authorizedSigner: payload.descriptor.authorizedSigner.toLowerCase() as Address,
-    operator: payload.descriptor.operator.toLowerCase() as Address,
-    payee: payload.descriptor.payee.toLowerCase() as Address,
-    payer: payload.descriptor.payer.toLowerCase() as Address,
-    token: payload.descriptor.token.toLowerCase() as Address,
-  }
   return Credential.serialize({
     challenge,
-    payload: (descriptor ? { ...payload, descriptor } : payload) as SessionCredentialPayload,
-    source: `did:pkh:eip155:${chainId}:${(descriptor?.payer ?? account.address).toLowerCase()}`,
+    payload,
+    source: `did:pkh:eip155:${chainId}:${payload.descriptor?.payer ?? account.address}`,
   })
 }
 

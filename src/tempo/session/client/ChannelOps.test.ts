@@ -82,35 +82,6 @@ describe('precompile client ChannelOps credential builders', () => {
     expect(Credential.deserialize(credential).source).toBe(`did:pkh:eip155:42431:${payer}`)
   })
 
-  test('sends the descriptor and source addresses in lowercase hex', () => {
-    const challenge = Challenge.from({
-      id: 'lowercase',
-      intent: 'session',
-      method: 'tempo',
-      realm: 'api.example.com',
-      request: {},
-    })
-    const checksummed = '0x742d35Cc6634C0532925a3b844Bc9e7595f8fE00' as Address
-    const credential = Credential.deserialize(
-      ChannelOps.serializeCredential(
-        challenge,
-        {
-          action: 'voucher',
-          channelId,
-          cumulativeAmount: '1',
-          descriptor: { ...descriptor, payee: checksummed, token: checksummed },
-          signature: '0x1234',
-        },
-        chainId,
-        account,
-      ),
-    )
-    const sent = (credential.payload as { descriptor: Record<string, string> }).descriptor
-    for (const field of ['payer', 'payee', 'operator', 'token', 'authorizedSigner'])
-      expect(sent[field]).toBe(sent[field]!.toLowerCase())
-    expect(credential.source).toBe(`did:pkh:eip155:42431:${account.address.toLowerCase()}`)
-  })
-
   test('requires custom challenge escrows to be allowed or explicitly pinned', () => {
     const override = '0x0000000000000000000000000000000000000005' as Address
     const hinted = '0x0000000000000000000000000000000000000006' as Address

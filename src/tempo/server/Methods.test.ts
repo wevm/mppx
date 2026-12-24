@@ -296,16 +296,11 @@ describe('common currency offers', () => {
       expect(response.status).toBe(402)
       if (response.status !== 402) throw new Error('Expected payment offers')
       const challenges = Challenge.fromResponseList(response.challenge)
-      // Session offers carry addresses in lowercase hex, as the session spec requires.
-      const session = challenges[0]!.intent === 'session'
-      const address = (value: string) => (session ? value.toLowerCase() : value)
-      expect(challenges.map((challenge) => challenge.request.currency)).toEqual(
-        currencies.map(address),
-      )
+      expect(challenges.map((challenge) => challenge.request.currency)).toEqual(currencies)
       expect(new Set(challenges.map((challenge) => challenge.id)).size).toBe(currencies.length)
       for (const challenge of challenges) {
         expect(challenge.request.amount).toBe('1250000')
-        expect(challenge.request.recipient).toBe(address(recipient))
+        expect(challenge.request.recipient).toBe(recipient)
         expect(challenge.request.methodDetails).toMatchObject({ chainId: 4217 })
       }
     }
@@ -323,18 +318,15 @@ describe('common currency offers', () => {
         const result = await handler(new Request('https://example.com/paid'))
         if (result.status !== 402) throw new Error('Expected payment offers')
         const challenges = Challenge.fromResponseList(result.challenge)
-        // Session offers carry addresses in lowercase hex, as the session spec requires.
-        const session = challenges[0]!.intent === 'session'
-        const address = (value: string) => (session ? value.toLowerCase() : value)
         expect(challenges.map(({ request }) => request.currency)).toEqual([
-          address(tokens.ousd),
-          address(tokens.pathUsd),
+          tokens.ousd,
+          tokens.pathUsd,
         ])
         expect(new Set(challenges.map(({ id }) => id)).size).toBe(2)
         for (const { request } of challenges)
           expect(request).toMatchObject({
             amount: '1000000',
-            recipient: address(recipient),
+            recipient,
             methodDetails: { chainId: 42431 },
           })
       }

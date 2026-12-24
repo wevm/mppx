@@ -170,13 +170,6 @@ async function resolveBootstrapChargeRequest(
   }
 }
 
-/** Returns an EVM address in lowercase hex; any other value is returned unchanged. */
-function lowercaseAddress<value>(value: value): value {
-  return (
-    typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) ? value.toLowerCase() : value
-  ) as value
-}
-
 function isBootstrapChargeCredential(credential: Credential.Credential | null) {
   return (
     credential?.challenge.method === Constants.Methods.tempo &&
@@ -731,17 +724,10 @@ export function session<const parameters extends session.Parameters>(
       // vouchers the server would reject.
       const { configurableVouchers: _routeConfigurableVouchers, ...routeRequest } =
         resolvedRequest as typeof resolvedRequest & { configurableVouchers?: boolean | undefined }
-      // The session spec requires lowercase hex for every address a Challenge carries.
       return {
         ...routeRequest,
-        currency: lowercaseAddress(routeRequest.currency),
-        ...('recipient' in routeRequest && { recipient: lowercaseAddress(routeRequest.recipient) }),
-        ...('escrowContract' in routeRequest && {
-          escrowContract: lowercaseAddress(routeRequest.escrowContract),
-        }),
-        ...('operator' in routeRequest && { operator: lowercaseAddress(routeRequest.operator) }),
         ...(parameters.configurableVouchers ? { configurableVouchers: true } : {}),
-        feeToken: lowercaseAddress(parameters.feeToken),
+        feeToken: parameters.feeToken,
         sessionProtocol: Constants.SessionProtocols.v2,
       }
     },

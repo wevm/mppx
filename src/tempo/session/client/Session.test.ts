@@ -193,17 +193,6 @@ function deserialize(credential: string) {
   return Credential.deserialize(credential).payload as Types.SessionCredentialPayload
 }
 
-/** The descriptor as a Credential carries it: every address in lowercase hex. */
-function lowercaseDescriptor<descriptor extends Record<string, unknown>>(descriptor: descriptor) {
-  const addresses = ['authorizedSigner', 'operator', 'payee', 'payer', 'token']
-  return Object.fromEntries(
-    Object.entries(descriptor).map(([key, value]) => [
-      key,
-      addresses.includes(key) && typeof value === 'string' ? value.toLowerCase() : value,
-    ]),
-  ) as descriptor
-}
-
 function deserializeCredential(credential: string) {
   return Credential.deserialize<Types.SessionCredentialPayload>(credential)
 }
@@ -1124,7 +1113,7 @@ describe('precompile client session', () => {
     const payload = credential.payload
 
     if (payload.action !== 'open') throw new Error('expected open payload')
-    expect(credential.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
+    expect(credential.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
     expect(payload.channelId).toBe(
       Channel.computeId({ ...payload.descriptor, chainId, escrow: tip20ChannelEscrow }),
     )
@@ -1459,13 +1448,13 @@ describe('precompile client session', () => {
       kind: 'authorizePaymentChannel',
       authority: accessKey.accessKeyAddress,
     })
-    expect(first.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
-    expect(second.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
+    expect(first.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
+    expect(second.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
     expect(first.payload.action).toBe('open')
     if (first.payload.action !== 'open' || second.payload.action !== 'voucher')
       throw new Error('expected open then voucher payloads')
-    expect(first.payload.descriptor.payer).toBe(account.address.toLowerCase())
-    expect(first.payload.descriptor.authorizedSigner).toBe(accessKey.accessKeyAddress.toLowerCase())
+    expect(first.payload.descriptor.payer).toBe(account.address)
+    expect(first.payload.descriptor.authorizedSigner).toBe(accessKey.accessKeyAddress)
     expect(second.payload.channelId).toBe(first.payload.channelId)
     expect(second.payload.cumulativeAmount).toBe('200')
   })
@@ -1651,7 +1640,7 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('voucher')
     if (payload.action !== 'voucher') throw new Error('expected voucher')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('100')
   })
 
@@ -1694,7 +1683,7 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('voucher')
     if (payload.action !== 'voucher') throw new Error('expected voucher')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('100')
   })
 
@@ -1729,7 +1718,7 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('voucher')
     if (payload.action !== 'voucher') throw new Error('expected voucher')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('400')
   })
 
@@ -1764,7 +1753,7 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('voucher')
     if (payload.action !== 'voucher') throw new Error('expected voucher')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('200')
   })
 
@@ -2050,9 +2039,9 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('voucher')
     if (payload.action !== 'voucher') throw new Error('expected voucher payload')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('250')
-    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
+    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
     expect(
       Voucher.verifyVoucher(
         tip20ChannelEscrow,
@@ -2085,11 +2074,11 @@ describe('precompile client session', () => {
     if (payload.action !== 'open') throw new Error('expected open payload')
     expect(payload.type).toBe('transaction')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.transaction).toBe('0x1234')
     expect(payload.cumulativeAmount).toBe('250')
     expect(payload.authorizedSigner).toBe(descriptor.authorizedSigner)
-    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
+    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
     expect(
       Voucher.verifyVoucher(
         tip20ChannelEscrow,
@@ -2119,10 +2108,10 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('topUp')
     if (payload.action !== 'topUp') throw new Error('expected topUp payload')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.additionalDeposit).toBe('500')
     expect(payload.transaction).toBe('0x1234')
-    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
+    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
   })
 
   test('creates manual close credentials with descriptor payloads', async () => {
@@ -2144,9 +2133,9 @@ describe('precompile client session', () => {
     expect(payload.action).toBe('close')
     if (payload.action !== 'close') throw new Error('expected close payload')
     expect(payload.channelId).toBe(channelId)
-    expect(payload.descriptor).toEqual(lowercaseDescriptor(descriptor))
+    expect(payload.descriptor).toEqual(descriptor)
     expect(payload.cumulativeAmount).toBe('250')
-    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`)
+    expect(decoded.source).toBe(`did:pkh:eip155:${chainId}:${account.address}`)
     expect(
       Voucher.verifyVoucher(
         tip20ChannelEscrow,
@@ -2203,7 +2192,7 @@ describe('session chain policy', () => {
       })
       expect(getClient).toHaveBeenCalledWith({ chainId })
       expect(Credential.deserialize(credential).source).toBe(
-        `did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`,
+        `did:pkh:eip155:${chainId}:${account.address}`,
       )
     },
   )
@@ -2282,7 +2271,7 @@ describe('session chain policy', () => {
       })
       expect(getClient).toHaveBeenCalledWith({ chainId })
       expect(Credential.deserialize(credential).source).toBe(
-        `did:pkh:eip155:${chainId}:${account.address.toLowerCase()}`,
+        `did:pkh:eip155:${chainId}:${account.address}`,
       )
     },
   )
@@ -2313,9 +2302,7 @@ describe('session chain allowlists', () => {
         })
         if (accepted) {
           const credential = Credential.deserialize(await result)
-          expect(credential.source).toBe(
-            `did:pkh:eip155:${resolved}:${account.address.toLowerCase()}`,
-          )
+          expect(credential.source).toBe(`did:pkh:eip155:${resolved}:${account.address}`)
           expect(getClient).toHaveBeenCalledWith({ chainId: advertised })
         } else {
           await expect(result).rejects.toThrow('Chain ID not allowed')
