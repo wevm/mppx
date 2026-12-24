@@ -744,6 +744,18 @@ describe('tempo.charge client', () => {
     })
   })
 
+  test('treats a null memo as no memo', () => {
+    const challenge = createChallenge({ amount: '1', chainId: 42431, supportedModes: ['push'] })
+    const nullMemo = {
+      ...challenge,
+      request: {
+        ...challenge.request,
+        methodDetails: { ...challenge.request.methodDetails, memo: null },
+      },
+    } as unknown as typeof challenge
+    expect(charge({ account }).canHandleChallenge!({ challenge: nullMemo } as never)).toBe(true)
+  })
+
   describe('a challenge that offers a fee payer', () => {
     async function pay(parameters: {
       account: 'json-rpc' | 'local'

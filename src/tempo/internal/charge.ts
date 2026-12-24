@@ -28,9 +28,18 @@ export function isPayableCurrency(request: { amount: unknown; currency: unknown 
   return typeof currency === 'string' && tip20AddressPattern.test(currency)
 }
 
+/**
+ * The server memo a charge request sets (`methodDetails.memo`), or `undefined` when it sets none.
+ * A `null` memo sets none, as an absent one (`req-tempo-charge-062`).
+ */
+export function getServerMemo(methodDetails: unknown): unknown {
+  const memo = (methodDetails as { memo?: unknown } | null | undefined)?.memo
+  return memo === null ? undefined : memo
+}
+
 export function getTransfers(request: {
   amount: string
-  methodDetails?: { memo?: string | undefined; splits?: readonly Split[] | undefined }
+  methodDetails?: { memo?: string | null | undefined; splits?: readonly Split[] | undefined }
   recipient: Address
 }): Transfer[] {
   const totalAmount = BigInt(request.amount)
@@ -47,7 +56,7 @@ export function getTransfers(request: {
   return [
     {
       amount: primaryAmount.toString(),
-      memo: request.methodDetails?.memo,
+      memo: getServerMemo(request.methodDetails) as string | undefined,
       recipient: request.recipient,
     },
     // Canonical integer form, so a split such as "0300" matches a 300 transfer.

@@ -1201,6 +1201,25 @@ describe('tempo', () => {
         expect(method.canHandleChallenge?.({ challenge: issued } as never)).toBe(true)
       })
 
+      test('accepts a hash credential for a challenge with a null memo', async () => {
+        const handler = create()
+        const issued = await issue(handler)
+        // A null `methodDetails.memo` sets no server memo, so the attribution memo binds the push.
+        const { id: _id, ...rest } = issued
+        const challenge = Challenge.from({
+          ...rest,
+          request: {
+            ...issued.request,
+            methodDetails: { ...issued.request.methodDetails, memo: null },
+          },
+          secretKey,
+        } as never) as unknown as Challenge.Challenge
+        const hash = await push([pay(challenge.id)])
+        await expect(
+          handler.broadcastCredential(hashCredential(challenge, hash)),
+        ).resolves.toMatchObject({ status: 'success' })
+      })
+
       test('accepts a batched payment whose first transfer pays another challenge', async () => {
         const handler = create()
         const challenge = await issue(handler)
