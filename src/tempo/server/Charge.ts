@@ -1254,6 +1254,19 @@ export function charge<const parameters extends charge.Parameters>(
             // Authorize before the irreversible send; expiry must not turn a paid
             // request into a fresh payment challenge while settlement completes.
             Expires.assert(expires, challenge.id)
+            // A transaction already included onchain may have been counted by another server or
+            // an earlier settlement, which an empty store can't rule out: it settles only as this
+            // server's own earlier broadcast for this challenge.
+            if (
+              (await getTransactionReceipt(client, { hash: finalHash }).then(
+                () => true,
+                () => false,
+              )) &&
+              !(await isOwnBroadcast(store, finalHash, challenge.id))
+            )
+              throw new CredentialReplayedError({
+                reason: 'Transaction was already included onchain before this server broadcast it',
+              })
             broadcastAttempted = true
             if (waitForConfirmation) {
               const start = Date.now()
