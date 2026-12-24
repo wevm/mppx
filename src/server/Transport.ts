@@ -302,7 +302,8 @@ function withPrivateCacheControl(value: string | null): string {
 /**
  * MCP transport for server-side payment handling with raw JSON-RPC.
  *
- * - Reads credentials from `_meta["org.paymentauth/credential"]`
+ * - Reads credentials from `_meta["org.paymentauth/credential"]`, in `params` (MCP) or at the
+ *   message root (generic JSON-RPC)
  * - Issues challenges via JSON-RPC error with code -32042/-32043
  * - Attaches receipts via `_meta["org.paymentauth/receipt"]`
  *
@@ -318,7 +319,8 @@ export function mcp() {
     },
 
     getCredential(request) {
-      return McpCore.getCredential(request.params?._meta)
+      // Both placements are accepted, so clients need not use a specific one.
+      return McpCore.getCredential(request.params?._meta) ?? McpCore.getCredential(request._meta)
     },
 
     respondChallenge({ challenge, input, error }) {

@@ -61,6 +61,13 @@ export type Request = {
 export type JsonRpcRequest = Request & {
   jsonrpc?: '2.0' | undefined
   id?: number | string | undefined
+  /** Root-level metadata, where generic JSON-RPC requests carry the Credential. */
+  _meta?:
+    | {
+        [credentialMetaKey]?: Credential.Credential
+        [key: string]: unknown
+      }
+    | undefined
 }
 
 /**
