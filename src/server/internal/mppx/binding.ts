@@ -145,9 +145,11 @@ function getPinnedRequestBinding(request: Record<string, unknown>): PinnedReques
   const methodDetails = (request.methodDetails ?? {}) as Record<string, unknown>
   const amount = normalizeScalar(request.amount ?? methodDetails.amount)
   const chainId = normalizeScalar(request.chainId ?? methodDetails.chainId)
-  const currency = normalizeScalar(request.currency ?? methodDetails.currency)
+  // Hex addresses compare case-insensitively, so a Challenge issued with a checksummed address
+  // still binds to a request that now carries it in lowercase.
+  const currency = normalizeHex(request.currency ?? methodDetails.currency)
   const memo = normalizeHex(methodDetails.memo)
-  const recipient = normalizeScalar(request.recipient ?? methodDetails.recipient)
+  const recipient = normalizeHex(request.recipient ?? methodDetails.recipient)
   const sessionProtocol = normalizeScalar(methodDetails.sessionProtocol)
   const splits = normalizeComparable(methodDetails.splits)
   const unitType = normalizeScalar(request.unitType ?? methodDetails.unitType)

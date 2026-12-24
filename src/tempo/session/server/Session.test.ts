@@ -631,6 +631,27 @@ describe('precompile server session unit guardrails', () => {
       } else await expect(verification).resolves.toMatchObject({ channelId: payload.channelId })
     },
   )
+  test('request emits addresses in lowercase hex', async () => {
+    const checksummed = '0x742d35Cc6634C0532925a3b844Bc9e7595f8fE00' as Address
+    const { method } = createServer({
+      escrowContract: '0x4D50500000000000000000000000000000000000' as Address,
+    })
+
+    const challengeRequest = (await method.request!({
+      credential: null,
+      request: {
+        amount: '1',
+        currency: checksummed,
+        decimals: 0,
+        recipient: checksummed,
+        unitType: 'request',
+      },
+    } as never)) as Record<string, unknown>
+
+    for (const field of ['currency', 'recipient', 'escrowContract'])
+      expect(challengeRequest[field], field).toBe(String(challengeRequest[field]).toLowerCase())
+  })
+
   test('request marks TIP-1034 session challenges', async () => {
     const { method } = createServer()
 
