@@ -63,6 +63,12 @@ type Outcome =
   | 'expired-mined'
   | 'expiring'
   | 'rejected'
+  /** Already included onchain before this server's broadcast. */
+  | 'mined-before'
+  /** Already included onchain, and reverted, before this server's broadcast. */
+  | 'reverted-before'
+  /** The receipt lookup before any broadcast fails. */
+  | 'lookup-error-before'
 
 /** Whether `error` or any error in its `cause` chain is `expected`. */
 function causedBy(error: unknown, expected: unknown): boolean {
@@ -148,8 +154,24 @@ async function setup(parameters: {
             } else if (error === 'hang') return new Promise(() => {})
             else throw state.error ?? error
           } else if (method === 'eth_getTransactionReceipt') {
+            // Before any broadcast, only a transaction someone else already mined has a receipt.
+            if (
+              finalHash === undefined &&
+              outcome !== 'mined-before' &&
+              outcome !== 'reverted-before'
+            ) {
+              if (outcome === 'lookup-error-before') throw new Error('Lookup unavailable')
+              return null
+            }
+            finalHash ??= params[0]
             lookupHashes.push(params[0])
-            if (outcome === 'missing' || outcome === 'expired' || outcome === 'expiring')
+            // A broadcast the node rejected was never included, so it has no receipt either.
+            if (
+              outcome === 'missing' ||
+              outcome === 'expired' ||
+              outcome === 'expiring' ||
+              outcome === 'rejected'
+            )
               return null
             if (outcome === 'pending' && lookupHashes.length < 3) return null
             if (outcome === 'lookup-error') throw new Error('Lookup unavailable')
@@ -185,7 +207,7 @@ async function setup(parameters: {
               },
             ],
             logsBloom: `0x${'00'.repeat(256)}`,
-            status: outcome === 'reverted' ? '0x0' : '0x1',
+            status: outcome === 'reverted' || outcome === 'reverted-before' ? '0x0' : '0x1',
             to: currency,
             transactionHash,
             transactionIndex: '0x0',
@@ -462,6 +484,22 @@ test.each([
 
   if (settled) {
     await expectReplayed(broadcast())
+    expect(sends()).toBe(1)
+  } else if (outcome === 'reverted' || outcome === 'wrong-hash') {
+    // The receipt found before broadcast is final (reverted) or not this transaction's, so the
+    // retry fails before sending, without being refused as a replay.
+    const retry = await broadcast().catch((error: unknown) => error)
+    expect(retry).toBeInstanceOf(Errors.VerificationFailedError)
+    if (outcome === 'reverted')
+      expect(retry).toMatchObject({ details: { revertedTransaction: finalHash() } })
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+    expect(sends()).toBe(1)
+  } else if (outcome === 'lookup-error') {
+    // The retry can't tell whether the transaction is already onchain, so it sends nothing.
+    const retry = await broadcast().catch((error: unknown) => error)
+    expect(retry).toBeInstanceOf(Error)
+    expect(retry).not.toBeInstanceOf(Errors.CredentialReplayedError)
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
     expect(sends()).toBe(1)
   } else {
     // A failed settlement does not consume the credential, so the retry re-broadcasts.
@@ -993,6 +1031,115 @@ test('an optimistic charge sent again after an unknown outcome settles on its ow
   state.error = alreadyKnown
   await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
   expect(sends()).toBe(2)
+})
+
+test.each([false, true])(
+  'a transaction already mined before its broadcast is refused as a replay (sponsored: %s)',
+  async (sponsored) => {
+    // Another server or an earlier settlement may have counted it already, so an empty store is
+    // no evidence it is unpaid.
+    const { broadcast, onPaymentSuccess, sends, state } = await setup({
+      error: alreadyKnown,
+      sponsored,
+    })
+    state.outcome = 'mined-before'
+    const thrown = await broadcast().catch((e: unknown) => e)
+    expect(thrown).toBeInstanceOf(Errors.CredentialReplayedError)
+    expect(sends()).toBe(0)
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+  },
+)
+
+test.each([false, true])(
+  'a transaction that reverted before its broadcast reports the reverted hash (sponsored: %s)',
+  async (sponsored) => {
+    // A reverted transaction can never settle, so callers may release what they held for it.
+    const { broadcast, onPaymentSuccess, sends, state } = await setup({
+      error: alreadyKnown,
+      sponsored,
+    })
+    state.outcome = 'reverted-before'
+    const thrown = await broadcast().catch((e: unknown) => e)
+    expect(thrown).toBeInstanceOf(Errors.VerificationFailedError)
+    expect(thrown).toMatchObject({ details: { revertedTransaction: expect.any(String) } })
+    expect(sends()).toBe(0)
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+  },
+)
+
+test("a broadcast of this server's own that fails settlement is remembered for its retry", async () => {
+  // The transaction is onchain after this server sent it, so a retry must recover it as this
+  // server's own rather than refuse it as a replay, whatever made the first settlement fail.
+  const { broadcast, challengeId, finalHash, state, store } = await setup({
+    error: gateway,
+    sponsored: false,
+  })
+  state.outcome = 'wrong-transfer'
+  await expect(broadcast()).rejects.toThrow()
+  await expect(
+    store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+  ).resolves.toMatchObject({ challengeId, type: 'mppx:broadcast' })
+})
+
+test.each([false, true])(
+  'a send the node rejected leaves no broadcast record (waitForConfirmation: %s)',
+  async (waitForConfirmation) => {
+    // A copy someone else submitted or mined later must not be recovered as this server's own.
+    const { broadcast, finalHash, sends, state, store } = await setup({
+      error: invalidParams,
+      sponsored: false,
+      waitForConfirmation,
+    })
+    state.outcome = 'rejected'
+    await expect(broadcast()).rejects.toThrow()
+    expect(sends()).toBe(1)
+    await expect(
+      store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+    ).resolves.toBeNull()
+  },
+)
+
+test('a failed receipt lookup before broadcast sends nothing and is not a replay', async () => {
+  const { broadcast, onPaymentSuccess, sends, state } = await setup({
+    error: alreadyKnown,
+    sponsored: true,
+  })
+  state.outcome = 'lookup-error-before'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(0)
+  expect(onPaymentSuccess).not.toHaveBeenCalled()
+})
+
+test('a failed broadcast record read for a mined transaction is not a replay', async () => {
+  const { broadcast, sends, state, store } = await setup({ error: alreadyKnown, sponsored: false })
+  const originalGet = store.get
+  store.get = vi.fn(async (...args: Parameters<typeof store.get>) => {
+    if (String(args[0]).includes(':broadcast:')) throw new Error('Store unavailable')
+    return originalGet.apply(store, args)
+  }) as typeof store.get
+  state.outcome = 'mined-before'
+  const thrown = await broadcast().catch((e: unknown) => e)
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).not.toBeInstanceOf(Errors.CredentialReplayedError)
+  expect(sends()).toBe(0)
+})
+
+test("a transaction already mined after this server's own broadcast settles on retry", async () => {
+  const { broadcast, challengeId, finalHash, signature, state, store } = await setup({
+    error: alreadyKnown,
+    sponsored: false,
+  })
+  const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+  await store.put(`mppx:charge:broadcast:${hash.toLowerCase()}`, {
+    challengeId,
+    expires: Date.now() + 60_000,
+    type: 'mppx:broadcast',
+  })
+  state.outcome = 'mined-before'
+  await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: hash })
+  expect(finalHash().toLowerCase()).toBe(hash.toLowerCase())
 })
 
 test('a duplicate whose receipt never appeared is not remembered as its own', async () => {
