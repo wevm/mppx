@@ -604,3 +604,175 @@ describe('evm charge server', () => {
     expect(x402InAuthorizationResult.status).toBe(402)
   })
 })
+
+describe('evm charge server authorization validation', () => {
+  const otherAccount = privateKeyToAccount(
+    '0xfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+  )
+
+  async function setup() {
+    const facilitator = {
+      settle: vi.fn(
+        async (_payload: PaymentPayload, requirements: x402_Types.PaymentRequirements) => ({
+          network: requirements.network,
+          success: true,
+          transaction,
+        }),
+      ),
+      verify: vi.fn(async () => ({ isValid: true })),
+    }
+    const mppx = Mppx.create({
+      methods: [
+        evm({
+          currencies: [evm.assets.baseSepolia.USDC],
+          recipient,
+          x402: { facilitator },
+        }),
+      ],
+      secretKey: 'test-secret-key-test-secret-key-32',
+    })
+    const client = ClientMppx.create({
+      methods: [
+        evm_client({
+          account,
+          currencies: [evm_client.assets.baseSepolia.USDC],
+          maxAmount: '0.25',
+        }),
+      ],
+      polyfill: false,
+    })
+    const route = mppx.evm.charge({ amount: '0.25' })
+    const first = await route(new Request('https://example.com/paid'))
+    if (first.status !== 402) throw new Error('expected a challenge')
+    const credential = Credential.deserialize<evm_Types.AuthorizationPayload>(
+      await client.createCredential(first.challenge),
+    )
+    return { credential, facilitator, route }
+  }
+
+  async function sign(
+    payload: evm_Types.AuthorizationPayload,
+    signer: { signTypedData: typeof account.signTypedData } = account,
+  ) {
+    return signer.signTypedData({
+      domain: evm_Types.authorizationDomain({
+        authorization: { name: 'USDC', version: '2' },
+        chainId: 84532,
+        currency,
+      }),
+      message: {
+        from: payload.from as `0x${string}`,
+        nonce: payload.nonce as `0x${string}`,
+        to: payload.to as `0x${string}`,
+        validAfter: BigInt(payload.validAfter),
+        validBefore: BigInt(payload.validBefore),
+        value: BigInt(payload.value),
+      },
+      primaryType: 'TransferWithAuthorization',
+      types: evm_Types.authorizationTypes,
+    })
+  }
+
+  const now = () => Math.floor(Date.now() / 1000)
+  const cases: {
+    name: string
+    reason: string
+    mutate: (
+      payload: evm_Types.AuthorizationPayload,
+    ) => Promise<{ payload: evm_Types.AuthorizationPayload; source?: string }>
+  }[] = [
+    {
+      name: 'a signature from another account',
+      reason: 'EVM authorization signature mismatch',
+      mutate: async (payload) => ({
+        payload: { ...payload, signature: await sign(payload, otherAccount) },
+      }),
+    },
+    {
+      name: 'a signature over a different amount',
+      reason: 'EVM authorization signature mismatch',
+      mutate: async (payload) => ({
+        payload: { ...payload, signature: await sign({ ...payload, value: '1' }) },
+      }),
+    },
+    {
+      name: 'another amount',
+      reason: 'EVM authorization amount mismatch',
+      mutate: async (payload) => {
+        const mutated = { ...payload, value: '1' }
+        return { payload: { ...mutated, signature: await sign(mutated) } }
+      },
+    },
+    {
+      name: 'another recipient',
+      reason: 'EVM authorization recipient mismatch',
+      mutate: async (payload) => {
+        const mutated = { ...payload, to: otherAccount.address }
+        return { payload: { ...mutated, signature: await sign(mutated) } }
+      },
+    },
+    {
+      name: 'an authorization that is not valid yet',
+      reason: 'EVM authorization is not valid yet',
+      mutate: async (payload) => {
+        const mutated = { ...payload, validAfter: String(now() + 3600) }
+        return { payload: { ...mutated, signature: await sign(mutated) } }
+      },
+    },
+    {
+      name: 'an expired authorization',
+      reason: 'EVM authorization has expired',
+      mutate: async (payload) => {
+        const mutated = { ...payload, validBefore: String(now() - 1) }
+        return { payload: { ...mutated, signature: await sign(mutated) } }
+      },
+    },
+    {
+      name: 'a source that is not the signer',
+      reason: 'EVM authorization source mismatch',
+      mutate: async (payload) => ({
+        payload,
+        source: evm_Types.toSource({ address: otherAccount.address, chainId: 84532 }),
+      }),
+    },
+  ]
+
+  test.each(cases)('rejects $name before settlement', async ({ mutate, reason }) => {
+    const { credential, facilitator, route } = await setup()
+    const mutated = await mutate(credential.payload)
+    const source = mutated.source ?? credential.source
+
+    const result = await route(
+      new Request('https://example.com/paid', {
+        headers: {
+          Authorization: Credential.serialize(
+            Credential.from({
+              challenge: credential.challenge,
+              payload: mutated.payload,
+              ...(source ? { source } : {}),
+            }),
+          ),
+        },
+      }),
+    )
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    const problem = (await result.challenge.json()) as { detail: string; type: string }
+    expect(problem.type).toBe('https://paymentauth.org/problems/verification-failed')
+    expect(problem.detail).toContain(reason)
+    expect(facilitator.verify).not.toHaveBeenCalled()
+    expect(facilitator.settle).not.toHaveBeenCalled()
+  })
+
+  test('accepts the unmodified credential', async () => {
+    const { credential, facilitator, route } = await setup()
+    const result = await route(
+      new Request('https://example.com/paid', {
+        headers: { Authorization: Credential.serialize(credential) },
+      }),
+    )
+    expect(result.status).toBe(200)
+    expect(facilitator.settle).toHaveBeenCalledOnce()
+  })
+})

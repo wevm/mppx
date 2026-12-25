@@ -730,7 +730,8 @@ describe('McpClient.wrap: payment-outcome-unknown', () => {
       later: () =>
         new McpError(core_Mcp.paymentVerificationFailedCode, 'Payment Expired', {
           httpStatus: 402,
-          challenges: [createChallenge()],
+          // A different amount keeps its ID distinct when created in the same millisecond.
+          challenges: [createChallenge('2')],
           problem: {
             status: 402,
             title: 'Payment Expired',

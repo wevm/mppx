@@ -593,6 +593,34 @@ describe('ChannelStore voucher acceptance', () => {
     expect((await store.getChannel(stateUpdateChannelId))?.highestVoucherAmount).toBe(70n)
   })
 
+  test('rejects a voucher whose signature does not verify, without writing', async () => {
+    const verify = vi.spyOn(Voucher, 'verifyVoucher').mockReturnValue(false)
+    const stored = voucherAcceptanceChannel({ highestVoucherAmount: 50n, spent: 20n, units: 2 })
+    const store = memoryChannelStore(stored)
+    const update = vi.spyOn(store, 'updateChannel')
+
+    await expect(
+      ChannelStore.verifyAndAcceptVoucher({
+        challenge: voucherAcceptanceChallenge,
+        channel: stored,
+        channelState: { deposit: 100n, settled: 10n, closeRequestedAt: 0 },
+        methodDetails: { chainId: 4217, escrowContract: voucherAcceptanceEscrow },
+        minVoucherDelta: 5n,
+        store,
+        voucher: voucherAcceptanceVoucher(70n),
+      }),
+    ).rejects.toThrow('invalid voucher signature')
+    expect(verify).toHaveBeenCalledWith(
+      voucherAcceptanceEscrow,
+      4217,
+      voucherAcceptanceVoucher(70n),
+      stored.authorizedSigner,
+      expect.anything(),
+    )
+    expect(update).not.toHaveBeenCalled()
+    expect((await store.getChannel(stateUpdateChannelId))?.highestVoucherAmount).toBe(50n)
+  })
+
   test('returns an idempotent receipt for an already accepted voucher', async () => {
     vi.spyOn(Voucher, 'verifyVoucher').mockReturnValue(true)
     const stored = voucherAcceptanceChannel({ highestVoucherAmount: 50n, spent: 30n, units: 4 })

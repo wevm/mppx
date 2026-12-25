@@ -27,8 +27,11 @@ import {
 
 describe('SessionCredentialGuards', () => {
   const channelId = `0x${'aa'.repeat(32)}` as Hex
+  const voucherSigner = privateKeyToAccount(
+    '0x1111111111111111111111111111111111111111111111111111111111111111',
+  )
   const descriptor = {
-    authorizedSigner: '0x0000000000000000000000000000000000000001',
+    authorizedSigner: voucherSigner.address,
     expiringNonceHash: `0x${'11'.repeat(32)}`,
     operator: '0x0000000000000000000000000000000000000000',
     payee: '0x0000000000000000000000000000000000000002',
@@ -269,6 +272,52 @@ describe('SessionCredentialGuards', () => {
       }))
     }
 
+    const otherSigner = privateKeyToAccount(
+      '0x2222222222222222222222222222222222222222222222222222222222222222',
+    )
+    const signingClient = createClient({
+      transport: custom({
+        async request() {
+          throw new Error('unexpected RPC request')
+        },
+      }),
+    })
+
+    function signTestVoucher(account: typeof voucherSigner, cumulativeAmount: bigint) {
+      return Voucher.signVoucher(
+        signingClient,
+        account,
+        { channelId: computedChannelId, cumulativeAmount },
+        escrow,
+        testChainId,
+      )
+    }
+
+    function voucherParameters(
+      store: ChannelStore.ChannelStore,
+      voucherSignature: Hex,
+      sourceAddress: Address,
+    ) {
+      return {
+        challenge,
+        channelStateTtl: 60_000,
+        chainId: testChainId,
+        client: {} as never,
+        credentialSource: `did:pkh:eip155:${testChainId}:${sourceAddress}`,
+        escrow,
+        lastOnChainVerified: new Map([[computedChannelId, Date.now()]]),
+        minVoucherDelta: 1n,
+        payload: {
+          action: 'voucher' as const,
+          channelId: computedChannelId,
+          cumulativeAmount: '60',
+          descriptor,
+          signature: voucherSignature,
+        },
+        store,
+      }
+    }
+
     test.each([{ label: 'payer', sourceAddress: descriptor.payer }])(
       'accepts voucher credentials from the channel $label',
       async ({ sourceAddress }) => {
@@ -279,39 +328,53 @@ describe('SessionCredentialGuards', () => {
           deposit: 100n,
           settled: 0n,
         })
-        const verifyVoucher = vi.spyOn(Voucher, 'verifyVoucher').mockResolvedValue(true)
+        const verifyVoucher = vi.spyOn(Voucher, 'verifyVoucher')
 
         await expect(
-          broadcastCredentialPayload({
-            challenge,
-            channelStateTtl: 60_000,
-            chainId: testChainId,
-            client: {} as never,
-            credentialSource: `did:pkh:eip155:${testChainId}:${sourceAddress}`,
-            escrow,
-            lastOnChainVerified: new Map([[computedChannelId, Date.now()]]),
-            minVoucherDelta: 1n,
-            payload: {
-              action: 'voucher',
-              channelId: computedChannelId,
-              cumulativeAmount: '60',
-              descriptor,
-              signature,
-            },
-            store,
-          }),
+          broadcastCredentialPayload(
+            voucherParameters(store, await signTestVoucher(voucherSigner, 60n), sourceAddress),
+          ),
         ).resolves.toMatchObject({ acceptedCumulative: '60' })
         expect(getChannelState).toHaveBeenCalledOnce()
         expect(verifyVoucher).toHaveBeenCalledOnce()
+        expect(verifyVoucher).toHaveBeenCalledWith(
+          escrow,
+          testChainId,
+          expect.objectContaining({ channelId: computedChannelId, cumulativeAmount: 60n }),
+          voucherSigner.address,
+          expect.anything(),
+        )
+        expect((await store.getChannel(computedChannelId))?.highestVoucherAmount).toBe(60n)
       },
     )
+
+    test.each([
+      { label: 'another key', sign: () => signTestVoucher(otherSigner, 60n) },
+      {
+        label: 'a lower amount',
+        sign: () => signTestVoucher(voucherSigner, 59n),
+      },
+    ])('rejects voucher credentials signed over $label', async ({ sign }) => {
+      const store = channelStore()
+      await seedChannel(store)
+      vi.spyOn(Chain, 'getChannelState').mockResolvedValue({
+        closeRequestedAt: 0,
+        deposit: 100n,
+        settled: 0n,
+      })
+
+      await expect(
+        broadcastCredentialPayload(voucherParameters(store, await sign(), descriptor.payer)),
+      ).rejects.toThrow('invalid voucher signature')
+      expect((await store.getChannel(computedChannelId))?.highestVoucherAmount).toBe(50n)
+    })
 
     test.each([descriptor.authorizedSigner, '0x0000000000000000000000000000000000000099'])(
       'rejects voucher credentials naming non-payer %s',
       async (sourceAddress) => {
         const store = channelStore()
         await seedChannel(store)
-        const verifyVoucher = vi.spyOn(Voucher, 'verifyVoucher').mockResolvedValue(true)
+        const verifyVoucher = vi.spyOn(Voucher, 'verifyVoucher')
 
         await expect(
           broadcastCredentialPayload({
@@ -405,15 +468,37 @@ describe('SessionCredentialGuards', () => {
       async (sourceAddress) => {
         const store = channelStore()
         await seedChannel(store)
-        vi.spyOn(Chain, 'broadcastTopUpTransaction').mockResolvedValue({
+        const broadcastTopUp = vi.spyOn(Chain, 'broadcastTopUpTransaction').mockResolvedValue({
           newDeposit: 110n,
           state: { closeRequestedAt: 0, deposit: 110n, settled: 0n },
           txHash: `0x${'ef'.repeat(32)}`,
         })
+        const feePayer = privateKeyToAccount(
+          '0x3333333333333333333333333333333333333333333333333333333333333333',
+        )
+        const feePayerPolicy = { maxGas: 1_000_000n }
 
         await expect(
-          broadcastCredentialPayload(managementParameters(store, topUpPayload, sourceAddress)),
+          broadcastCredentialPayload({
+            ...managementParameters(store, topUpPayload, sourceAddress),
+            feePayer,
+            feePayerPolicy,
+          }),
         ).resolves.toMatchObject({ channelId: computedChannelId })
+        expect(broadcastTopUp).toHaveBeenCalledOnce()
+        expect(broadcastTopUp).toHaveBeenCalledWith(
+          expect.objectContaining({
+            additionalDeposit: 10n,
+            chainId: testChainId,
+            descriptor,
+            escrowContract: escrow,
+            expectedChannelId: computedChannelId,
+            expectedCurrency: descriptor.token,
+            feePayer,
+            feePayerPolicy,
+            serializedTransaction: transaction,
+          }),
+        )
         expect((await store.getChannel(computedChannelId))?.deposit).toBe(110n)
       },
     )
