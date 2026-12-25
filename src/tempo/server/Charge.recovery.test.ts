@@ -1185,7 +1185,7 @@ test('a failed broadcast record read for a mined transaction is not a replay', a
   expect(sends()).toBe(0)
 })
 
-test.each(['matching', 'other challenge', 'expired', 'pending'] as const)(
+test.each(['matching', 'legacy', 'other challenge', 'expired', 'pending'] as const)(
   'a claimed transfer during recovery: %s',
   async (record) => {
     const { challengeId, pay, sends, signature, state, store, onPaymentSuccess } = await setup({
@@ -1197,15 +1197,17 @@ test.each(['matching', 'other challenge', 'expired', 'pending'] as const)(
     await store.put(`mppx:charge:broadcast:${hash}`, {
       challengeId: record === 'other challenge' ? 'another-challenge' : challengeId,
       expires: record === 'expired' ? Date.now() - 1 : expires,
+      ...(record !== 'legacy' && { owner: 'original' }),
       type: 'mppx:broadcast',
     })
     const key = `mppx:charge:${hash}` as const
-    expect(await Store.tryClaim(store, key, expires)).toBe(true)
+    expect(await Store.tryClaim(store, key, expires, 'other')).toBe(true)
     state.outcome = record === 'pending' ? 'missing' : 'mined-before'
     const response = await pay()
     expect(response.status).toBe(402)
     expect(response.headers.get('Payment-Receipt')).toBeNull()
-    const problem = record === 'matching' ? 'verification-failed' : 'invalid-challenge'
+    const problem =
+      record === 'matching' || record === 'legacy' ? 'verification-failed' : 'invalid-challenge'
     expect(await response.json()).toMatchObject({
       type: `https://paymentauth.org/problems/${problem}`,
     })
@@ -1750,10 +1752,7 @@ describe('a credential sent again after its payment settled', () => {
     })
     const first = pay()
     await vi.waitFor(() => expect(sends()).toBe(1))
-    // Hold back the receipt too: a successful receipt would make this a mined retry.
-    state.outcome = 'missing'
     await expectReplayedResponse(await pay())
-    state.outcome = 'normal'
     release()
     expect((await first).status).toBe(200)
     // Once settled, the payment is recovered once.
