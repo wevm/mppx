@@ -1185,6 +1185,36 @@ test('a failed broadcast record read for a mined transaction is not a replay', a
   expect(sends()).toBe(0)
 })
 
+test.each(['matching', 'other challenge', 'expired', 'pending'] as const)(
+  'a claimed transfer during recovery: %s',
+  async (record) => {
+    const { challengeId, pay, sends, signature, state, store, onPaymentSuccess } = await setup({
+      error: alreadyKnown,
+      sponsored: false,
+    })
+    const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+    const expires = Date.now() + 60_000
+    await store.put(`mppx:charge:broadcast:${hash}`, {
+      challengeId: record === 'other challenge' ? 'another-challenge' : challengeId,
+      expires: record === 'expired' ? Date.now() - 1 : expires,
+      type: 'mppx:broadcast',
+    })
+    const key = `mppx:charge:${hash}` as const
+    expect(await Store.tryClaim(store, key, expires)).toBe(true)
+    state.outcome = record === 'pending' ? 'missing' : 'mined-before'
+    const response = await pay()
+    expect(response.status).toBe(402)
+    expect(response.headers.get('Payment-Receipt')).toBeNull()
+    const problem = record === 'matching' ? 'verification-failed' : 'invalid-challenge'
+    expect(await response.json()).toMatchObject({
+      type: `https://paymentauth.org/problems/${problem}`,
+    })
+    expect(await Store.tryClaim(store, key, expires)).toBe(false)
+    expect(sends()).toBe(0)
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+  },
+)
+
 test("a transaction already mined after this server's own broadcast settles on retry", async () => {
   const { broadcast, challengeId, finalHash, sends, signature, state, store } = await setup({
     error: alreadyKnown,
@@ -1720,7 +1750,10 @@ describe('a credential sent again after its payment settled', () => {
     })
     const first = pay()
     await vi.waitFor(() => expect(sends()).toBe(1))
+    // Hold back the receipt too: a successful receipt would make this a mined retry.
+    state.outcome = 'missing'
     await expectReplayedResponse(await pay())
+    state.outcome = 'normal'
     release()
     expect((await first).status).toBe(200)
     // Once settled, the payment is recovered once.

@@ -273,6 +273,25 @@ export function charge<const parameters extends charge.Parameters>(
   }
 
   type CredentialContext = Awaited<ReturnType<typeof resolveCredentialContext>>
+
+  // Only a mined retry of our own broadcast for this Challenge is a recovery conflict.
+  // A concurrent attempt or an ordinary replay still gets invalid-challenge.
+  async function transactionReplayError(
+    { client, challenge }: CredentialContext,
+    hash: `0x${string}`,
+  ) {
+    const reason = 'Transaction hash has already been used'
+    if (await isOwnBroadcast(store, hash, challenge.id)) {
+      const receipt = await getTransactionReceipt(client, { hash }).catch(() => undefined)
+      if (
+        receipt?.status === 'success' &&
+        receipt.transactionHash.toLowerCase() === hash.toLowerCase()
+      )
+        return new VerificationFailedError({ reason })
+    }
+    return new CredentialReplayedError({ reason })
+  }
+
   type Credential = Method.VerifyContext<typeof Methods.charge>['credential']
   type HashPayload = Extract<Credential['payload'], { type: 'hash' }>
   type ProofPayload = Extract<Credential['payload'], { type: 'proof' }>
@@ -634,14 +653,9 @@ export function charge<const parameters extends charge.Parameters>(
         const canonicalHash = keccak256(
           await Transaction.serialize(Transaction.deserialize(serializedTransaction)),
         )
-        if (
-          (await isHashUsed(store, hash)) ||
-          (await isHashUsed(store, canonicalHash)) ||
-          (await getTransactionReceipt(client, { hash: canonicalHash }).then(
-            () => true,
-            () => false,
-          ))
-        )
+        if ((await isHashUsed(store, hash)) || (await isHashUsed(store, canonicalHash)))
+          throw await transactionReplayError(context, canonicalHash)
+        if (await getTransactionReceipt(client, { hash: canonicalHash }).catch(() => undefined))
           throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
         throw await explainMachineTokenFailure(error, {
           amount,
@@ -1027,9 +1041,7 @@ export function charge<const parameters extends charge.Parameters>(
               tryClaimHash(store, hash, transactionReplayExpires, owner),
             ))
           ) {
-            throw new CredentialReplayedError({
-              reason: 'Transaction hash has already been used',
-            })
+            throw await transactionReplayError(context, hash)
           }
 
           let broadcastAttempted = false
@@ -1204,9 +1216,7 @@ export function charge<const parameters extends charge.Parameters>(
                   tryClaimHash(store, finalHash!, transactionReplayExpires, owner),
                 ))
               )
-                throw new CredentialReplayedError({
-                  reason: 'Transaction hash has already been used',
-                })
+                throw await transactionReplayError(context, finalHash)
               claimedFinalHash = finalHash
             }
 
