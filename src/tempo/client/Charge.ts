@@ -415,13 +415,13 @@ export function charge(parameters: charge.Parameters = {}) {
         }
       }
 
-      let swapCalls: Awaited<ReturnType<typeof AutoSwap.findCalls>>
-      if (!machineTokenRoute) {
+      // Selects the account and the calls that pay the charge in its own currency.
+      const resolveDirectCalls = async () => {
         account = await resolveAccount({
           kind: 'executeCalls',
           ...(autoSwap ? {} : { calls: transferCalls }),
         })
-        swapCalls = autoSwap
+        const swapCalls = autoSwap
           ? await AutoSwap.findCalls(client, {
               account: account.address,
               amountOut: BigInt(amount),
@@ -449,9 +449,10 @@ export function charge(parameters: charge.Parameters = {}) {
           })
           if (error) throw error
         }
+        return [...(swapCalls ?? []), ...transferCalls]
       }
 
-      const calls = machineTokenRoute?.calls ?? [...(swapCalls ?? []), ...transferCalls]
+      let calls: readonly unknown[] = machineTokenRoute?.calls ?? (await resolveDirectCalls())
 
       const mode = (() => {
         const explicitMode = context?.mode ?? parameters.mode
@@ -487,8 +488,8 @@ export function charge(parameters: charge.Parameters = {}) {
         return supportedModes[0]
       })()
 
-      const feeToken = await (async () => {
-        const explicitFeeToken = context?.feeToken ?? parameters.feeToken
+      const explicitFeeToken = context?.feeToken ?? parameters.feeToken
+      let feeToken = await (async () => {
         if (explicitFeeToken) return explicitFeeToken
         if (machineTokenRoute || isMachineTokenCurrency) {
           // An access key's spending limits may not cover OUSD, so it keeps the earlier order.
@@ -543,6 +544,22 @@ export function charge(parameters: charge.Parameters = {}) {
         if (spend && challenge.expires) Expires.assert(challenge.expires, challenge.id)
       }
 
+      // Runs a step that simulates the calls as the signing key before anything is signed. The route
+      // was only simulated as the account, so an access key whose scopes or limits exclude it is
+      // refused here: pay directly instead. A refused transaction moved nothing.
+      const simulate = async <value>(step: () => Promise<value>): Promise<value> => {
+        try {
+          return await Simulation.run({ account }, step)
+        } catch (error) {
+          if (!machineTokenRoute || !Simulation.isAccessKeyRefusal(error)) throw error
+          machineTokenRoute = undefined
+          calls = await resolveDirectCalls()
+          // As for any direct payment by an access key, the chain or the fee payer picks the token.
+          feeToken = explicitFeeToken
+          return await Simulation.run({ account }, step)
+        }
+      }
+
       if (mode === 'push') {
         assertUnexpired()
         assertCredentialFits({
@@ -554,7 +571,7 @@ export function charge(parameters: charge.Parameters = {}) {
           account.type === 'local'
             ? {
                 receipts: [
-                  await Simulation.run({ account }, () =>
+                  await simulate(() =>
                     sendTransactionSync(client, {
                       account,
                       calls,
@@ -607,7 +624,7 @@ export function charge(parameters: charge.Parameters = {}) {
       assertSponsorable()
       // Preparation estimates gas, which simulates the calls as the signing key. A spending-limit
       // or balance revert there would also revert on chain, at the fee payer's cost, so stop here.
-      const prepared = await Simulation.run({ account }, () =>
+      const prepared = await simulate(() =>
         prepareTransactionRequest(client, {
           account,
           calls,

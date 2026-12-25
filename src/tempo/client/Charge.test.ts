@@ -2808,6 +2808,102 @@ describe('pre-signing simulation', () => {
   })
 })
 
+describe('machine-token route refused by an access key', () => {
+  const chainId = 42431
+  const machineTokenCalls = [
+    { data: '0x1234', to: '0x4444444444444444444444444444444444444444' },
+    { data: '0x5678', to: '0x5555555555555555555555555555555555555555' },
+  ]
+  const directCalls = [
+    expect.objectContaining({ address: currency, functionName: 'transferWithMemo' }),
+  ]
+
+  /** Pays a charge whose MACH route passes the account's simulation but fails with `refusal`. */
+  async function pay(options: { mode: 'pull' | 'push'; refusal: Error }) {
+    vi.resetModules()
+    mockMachFeeSelection()
+    const accessKey = Account.fromSecp256k1(Secp256k1.randomPrivateKey(), { access: account })
+    const send = vi.fn(async (_client: unknown, parameters: { calls: readonly unknown[] }) => {
+      if (parameters.calls === machineTokenCalls) throw options.refusal
+      return { transactionHash: `0x${'ab'.repeat(32)}` }
+    })
+    const signTransaction = vi.fn(async () => '0xdeadbeef')
+    vi.doMock('viem/actions', () => ({
+      prepareTransactionRequest: send,
+      sendCallsSync: vi.fn(),
+      sendTransactionSync: send,
+      signTransaction,
+      signTypedData: vi.fn(),
+    }))
+    vi.doMock('../internal/machine-token-charge.js', () => ({
+      findRoute: vi.fn(async () => ({ calls: machineTokenCalls })),
+      getRoute: vi.fn(() => ({ calls: machineTokenCalls })),
+      isMachineToken: vi.fn(() => false),
+    }))
+    try {
+      const { charge: chargeWithMockedRoute } = await import('./Charge.js')
+      const client = createClient({
+        account: accessKey,
+        chain: { ...tempoLocalnet, id: chainId },
+        transport: http('http://127.0.0.1'),
+      })
+      const result = await chargeWithMockedRoute({
+        account: accessKey,
+        getClient: () => client,
+        mode: options.mode,
+      })
+        .createCredential({
+          challenge: createChallenge({
+            amount: '1',
+            chainId,
+            feePayer: options.mode === 'pull',
+            machineTokenEnabled: true,
+          }),
+          context: {},
+        })
+        .then(
+          (credential) => ({ credential: Credential.deserialize(credential) }),
+          (error: unknown) => ({ error }),
+        )
+      return { ...result, send, signTransaction }
+    } finally {
+      vi.doUnmock('viem/actions')
+      vi.doUnmock('viem/tempo')
+      vi.doUnmock('../internal/machine-token-charge.js')
+      vi.resetModules()
+    }
+  }
+
+  function reverted(errorName: 'CallNotAllowed' | 'SpendingLimitExceeded') {
+    const data = encodeErrorResult({ abi: Abis.accountKeychain, errorName })
+    return Object.assign(new Error('execution reverted'), { cause: { data } })
+  }
+
+  test.each([
+    { errorName: 'CallNotAllowed', mode: 'pull' },
+    { errorName: 'SpendingLimitExceeded', mode: 'pull' },
+    { errorName: 'CallNotAllowed', mode: 'push' },
+  ] as const)('pays directly after $errorName in $mode mode', async ({ errorName, mode }) => {
+    const result = await pay({ mode, refusal: reverted(errorName) })
+
+    expect(result).not.toHaveProperty('error')
+    expect(result.send).toHaveBeenCalledTimes(2)
+    expect(result.send.mock.calls[0]![1].calls).toBe(machineTokenCalls)
+    expect(result.send.mock.calls[1]![1].calls).toEqual(directCalls)
+    // The MACH route's fee token may be outside the access key's limits.
+    expect(result.send.mock.calls[1]![1]).not.toHaveProperty('feeToken')
+    expect(result.signTransaction).toHaveBeenCalledTimes(mode === 'pull' ? 1 : 0)
+  })
+
+  test('keeps any other failure of the route', async () => {
+    const refusal = new Error('request timed out')
+    const result = await pay({ mode: 'push', refusal })
+
+    expect(result).toHaveProperty('error', refusal)
+    expect(result.send).toHaveBeenCalledOnce()
+  })
+})
+
 describe('TIP-20 currency', () => {
   const nonTip20Currency = '0x1111111111111111111111111111111111111111'
 
