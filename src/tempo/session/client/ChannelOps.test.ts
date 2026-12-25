@@ -7,6 +7,7 @@ import {
   custom,
   encodeErrorResult,
   encodeFunctionResult,
+  getAddress,
   zeroAddress,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -90,7 +91,7 @@ describe('precompile client ChannelOps credential builders', () => {
       realm: 'api.example.com',
       request: {},
     })
-    const checksummed = '0x742d35Cc6634C0532925a3b844Bc9e7595f8fE00' as Address
+    const checksummed = getAddress('0x742d35cc6634c0532925a3b844bc9e7595f8fe00')
     const credential = Credential.deserialize(
       ChannelOps.serializeCredential(
         challenge,
@@ -98,7 +99,12 @@ describe('precompile client ChannelOps credential builders', () => {
           action: 'voucher',
           channelId,
           cumulativeAmount: '1',
-          descriptor: { ...descriptor, payee: checksummed, token: checksummed },
+          descriptor: {
+            ...descriptor,
+            payee: checksummed,
+            token: checksummed,
+            operator: checksummed,
+          },
           signature: '0x1234',
         },
         chainId,
@@ -106,8 +112,15 @@ describe('precompile client ChannelOps credential builders', () => {
       ),
     )
     const sent = (credential.payload as { descriptor: Record<string, string> }).descriptor
-    for (const field of ['payer', 'payee', 'operator', 'token', 'authorizedSigner'])
-      expect(sent[field]).toBe(sent[field]!.toLowerCase())
+    expect(sent).toMatchObject({
+      payer: account.address.toLowerCase(),
+      authorizedSigner: account.address.toLowerCase(),
+      payee: checksummed.toLowerCase(),
+      token: checksummed.toLowerCase(),
+      operator: checksummed.toLowerCase(),
+      salt: descriptor.salt,
+      expiringNonceHash: descriptor.expiringNonceHash,
+    })
     expect(credential.source).toBe(`did:pkh:eip155:42431:${account.address.toLowerCase()}`)
   })
 
