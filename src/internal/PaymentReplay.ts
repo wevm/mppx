@@ -1,7 +1,11 @@
 import type * as Credential from '../Credential.js'
+import { VerificationFailedError } from '../Errors.js'
 import type * as Method from '../Method.js'
 import type * as Receipt from '../Receipt.js'
 import * as ChallengeMeta from './challengeMeta.js'
+
+/** A transfer conflict that may still have a saved Receipt for this exact request. */
+export class TransferConflictError extends VerificationFailedError {}
 
 /**
  * Returns the original Receipt when `credential` already settled a payment for the same request,

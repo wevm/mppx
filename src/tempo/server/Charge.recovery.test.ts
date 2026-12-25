@@ -1185,7 +1185,7 @@ test('a failed broadcast record read for a mined transaction is not a replay', a
   expect(sends()).toBe(0)
 })
 
-test.each(['matching', 'legacy', 'other challenge', 'expired', 'pending'] as const)(
+test.each(['matching', 'legacy', 'read error', 'other challenge', 'expired', 'pending'] as const)(
   'a claimed transfer during recovery: %s',
   async (record) => {
     const { challengeId, pay, sends, signature, state, store, onPaymentSuccess } = await setup({
@@ -1202,6 +1202,13 @@ test.each(['matching', 'legacy', 'other challenge', 'expired', 'pending'] as con
     })
     const key = `mppx:charge:${hash}` as const
     expect(await Store.tryClaim(store, key, expires, 'other')).toBe(true)
+    if (record === 'read error') {
+      const get = store.get.bind(store)
+      store.get = async (k) => {
+        if (k === key) throw new Error('unavailable')
+        return get(k)
+      }
+    }
     state.outcome = record === 'pending' ? 'missing' : 'mined-before'
     const response = await pay()
     expect(response.status).toBe(402)
@@ -1411,6 +1418,33 @@ function settledKeys(spy: { mock: { calls: unknown[][] } }): string[] {
 }
 
 describe('a credential sent again after its payment settled', () => {
+  test('a stale broadcast record cannot hide a recovered Receipt', async () => {
+    const { challengeId, pay, sends, signature, state, store, onPaymentSuccess } = await setup({
+      error: alreadyKnown,
+      sponsored: false,
+    })
+    const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+    const key = `mppx:charge:broadcast:${hash}` as const
+    const marker = {
+      challengeId,
+      expires: Date.now() + 60_000,
+      owner: 'earlier',
+      type: 'mppx:broadcast',
+    } as const
+    await store.put(key, marker)
+    state.outcome = 'mined-before'
+    const paid = await pay()
+    expect(paid.status).toBe(200)
+    // Reproduce a failed best-effort delete after settling the earlier broadcast.
+    await store.put(key, marker)
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(paid.headers.get('Payment-Receipt'))
+    expect((await pay()).status).toBe(402)
+    expect(sends()).toBe(0)
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
+
   afterEach(() => {
     vi.useRealTimers()
   })

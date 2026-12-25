@@ -284,8 +284,9 @@ export function charge<const parameters extends charge.Parameters>(
     // The node can include the transfer before the first send returns. Its own
     // replay claim is not evidence that another attempt counted the transfer.
     const claim = await store.get(getHashStoreKey(hash)).catch(() => null)
+    if (claim == null) return new CredentialReplayedError({ reason })
     const owner =
-      typeof claim === 'object' && claim !== null && 'type' in claim && claim.type === 'mppx:replay'
+      typeof claim === 'object' && 'type' in claim && claim.type === 'mppx:replay'
         ? claim.owner
         : undefined
     if (await isOwnBroadcast(store, hash, challenge.id, { excludeOwner: owner })) {
@@ -294,7 +295,7 @@ export function charge<const parameters extends charge.Parameters>(
         receipt?.status === 'success' &&
         receipt.transactionHash.toLowerCase() === hash.toLowerCase()
       )
-        return new VerificationFailedError({ reason })
+        return new PaymentReplay.TransferConflictError({ reason })
     }
     return new CredentialReplayedError({ reason })
   }

@@ -940,7 +940,9 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         if (
           recoverable &&
           options.recover !== false &&
-          (e instanceof Errors.CredentialReplayedError || e instanceof Errors.PaymentExpiredError)
+          (e instanceof Errors.CredentialReplayedError ||
+            e instanceof PaymentReplay.TransferConflictError ||
+            e instanceof Errors.PaymentExpiredError)
         ) {
           const settled = await PaymentReplay.recover(method, {
             capturedRequest,
