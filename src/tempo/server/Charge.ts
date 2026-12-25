@@ -281,21 +281,25 @@ export function charge<const parameters extends charge.Parameters>(
     hash: `0x${string}`,
   ) {
     const reason = 'Transaction hash has already been used'
-    // The node can include the transfer before the first send returns. Its own
-    // replay claim is not evidence that another attempt counted the transfer.
+    // Hash payments claim a verified transfer without an owner. Transaction attempts
+    // always claim with an owner, including retries of an earlier broadcast. Those
+    // are Credential replays even if the old broadcast marker could not be deleted.
     const claim = await store.get(getHashStoreKey(hash)).catch(() => null)
-    if (claim == null) return new CredentialReplayedError({ reason })
-    const owner =
-      typeof claim === 'object' && 'type' in claim && claim.type === 'mppx:replay'
-        ? claim.owner
-        : undefined
-    if (await isOwnBroadcast(store, hash, challenge.id, { excludeOwner: owner })) {
+    if (
+      typeof claim === 'object' &&
+      claim !== null &&
+      'type' in claim &&
+      claim.type === 'mppx:replay' &&
+      claim.owner === undefined &&
+      claim.expires > Date.now() &&
+      (await isOwnBroadcast(store, hash, challenge.id))
+    ) {
       const receipt = await getTransactionReceipt(client, { hash }).catch(() => undefined)
       if (
         receipt?.status === 'success' &&
         receipt.transactionHash.toLowerCase() === hash.toLowerCase()
       )
-        return new PaymentReplay.TransferConflictError({ reason })
+        return new VerificationFailedError({ reason })
     }
     return new CredentialReplayedError({ reason })
   }
@@ -1388,7 +1392,7 @@ export function charge<const parameters extends charge.Parameters>(
             }
             await store.put(
               getBroadcastStoreKey(finalHash),
-              { challengeId: challenge.id, expires: recordExpires, owner, type: 'mppx:broadcast' },
+              { challengeId: challenge.id, expires: recordExpires, type: 'mppx:broadcast' },
               recordOptions,
             )
             recordWritten = true
@@ -2311,7 +2315,6 @@ async function tryClaimHash(
 type BroadcastMarker = {
   challengeId: string
   expires: number
-  owner?: string
   type: 'mppx:broadcast'
 }
 
@@ -2324,17 +2327,16 @@ async function isOwnBroadcast(
   store: Store.AtomicStore<charge.StoreItemMap>,
   hash: `0x${string}`,
   challengeId: string,
-  options: { strict?: boolean | undefined; excludeOwner?: string | undefined } = {},
+  options: { strict?: boolean | undefined } = {},
 ): Promise<boolean> {
   // With `strict`, a failed read throws rather than counting as no record.
   const read = store.get(getBroadcastStoreKey(hash))
   const marker: unknown = await (options.strict ? read : read.catch(() => null))
   if (typeof marker !== 'object' || marker === null) return false
-  const { challengeId: recorded, expires, owner, type } = marker as Partial<BroadcastMarker>
+  const { challengeId: recorded, expires, type } = marker as Partial<BroadcastMarker>
   return (
     type === 'mppx:broadcast' &&
     recorded === challengeId &&
-    (!options.excludeOwner || owner !== options.excludeOwner) &&
     typeof expires === 'number' &&
     expires > Date.now()
   )
