@@ -1,5 +1,11 @@
 # mppx
 
+## 0.24.3
+
+### Patch Changes
+
+- 10ac99e: Fixed Tempo charge recovery to return `verification-failed` when a mined transfer was already counted. Ordinary replays still return `invalid-challenge`.
+
 ## 0.24.2
 
 ### Patch Changes
