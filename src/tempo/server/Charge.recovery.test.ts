@@ -1185,6 +1185,49 @@ test('a failed broadcast record read for a mined transaction is not a replay', a
   expect(sends()).toBe(0)
 })
 
+test.each([
+  'hash payment',
+  'other attempt',
+  'read error',
+  'other challenge',
+  'expired',
+  'pending',
+] as const)('a claimed transfer during recovery: %s', async (record) => {
+  const { challengeId, pay, sends, signature, state, store, onPaymentSuccess } = await setup({
+    error: alreadyKnown,
+    sponsored: false,
+  })
+  const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+  const expires = Date.now() + 60_000
+  await store.put(`mppx:charge:broadcast:${hash}`, {
+    challengeId: record === 'other challenge' ? 'another-challenge' : challengeId,
+    expires: record === 'expired' ? Date.now() - 1 : expires,
+    type: 'mppx:broadcast',
+  })
+  const key = `mppx:charge:${hash}` as const
+  expect(
+    await Store.tryClaim(store, key, expires, record === 'other attempt' ? 'other' : undefined),
+  ).toBe(true)
+  if (record === 'read error') {
+    const get = store.get.bind(store)
+    store.get = async (k) => {
+      if (k === key) throw new Error('unavailable')
+      return get(k)
+    }
+  }
+  state.outcome = record === 'pending' ? 'missing' : 'mined-before'
+  const response = await pay()
+  expect(response.status).toBe(402)
+  expect(response.headers.get('Payment-Receipt')).toBeNull()
+  const problem = record === 'hash payment' ? 'verification-failed' : 'invalid-challenge'
+  expect(await response.json()).toMatchObject({
+    type: `https://paymentauth.org/problems/${problem}`,
+  })
+  expect(await Store.tryClaim(store, key, expires)).toBe(false)
+  expect(sends()).toBe(0)
+  expect(onPaymentSuccess).not.toHaveBeenCalled()
+})
+
 test("a transaction already mined after this server's own broadcast settles on retry", async () => {
   const { broadcast, challengeId, finalHash, sends, signature, state, store } = await setup({
     error: alreadyKnown,
@@ -1379,6 +1422,49 @@ function settledKeys(spy: { mock: { calls: unknown[][] } }): string[] {
 }
 
 describe('a credential sent again after its payment settled', () => {
+  test('a stale broadcast record cannot hide a recovered Receipt', async () => {
+    const { challengeId, pay, sends, signature, state, store, onPaymentSuccess } = await setup({
+      error: alreadyKnown,
+      sponsored: false,
+    })
+    const hash = keccak256(await Transaction.serialize(Transaction.deserialize(signature as never)))
+    const key = `mppx:charge:broadcast:${hash}` as const
+    const marker = {
+      challengeId,
+      expires: Date.now() + 60_000,
+      type: 'mppx:broadcast',
+    } as const
+    await store.put(key, marker)
+    state.outcome = 'mined-before'
+    // Pause after claiming the included transfer, then leave the old marker behind.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const remove = store.delete.bind(store)
+    const deleting = vi.spyOn(store, 'delete').mockImplementation(async (k) => {
+      if (k !== key) return remove(k)
+      await gate
+      throw new Error('unavailable')
+    })
+    const first = pay()
+    try {
+      await vi.waitFor(() => expect(deleting).toHaveBeenCalledWith(key))
+      await expectReplayedResponse(await pay())
+    } finally {
+      release()
+    }
+    const paid = await first
+    expect(paid.status).toBe(200)
+    expect(paid.headers.get('Payment-Receipt')).toBeTruthy()
+    const retry = await pay()
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Payment-Receipt')).toBe(paid.headers.get('Payment-Receipt'))
+    await expectReplayedResponse(await pay())
+    expect(sends()).toBe(0)
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
+
   afterEach(() => {
     vi.useRealTimers()
   })
