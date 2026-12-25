@@ -654,7 +654,10 @@ export async function broadcastOpenTransaction(
         },
       })
       FeePayer.assertRemainingValidity({ transaction: completed.transaction })
-      const serialized = await signTransaction(client, completed.transaction as never)
+      const serialized = await FeePayer.signSponsoredTransaction(
+        completed.transaction,
+        (transaction) => signTransaction(client, transaction as never),
+      )
       FeePayer.assertRemainingValidity({ transaction: completed.transaction })
       return serialized
     }
@@ -811,7 +814,10 @@ export async function broadcastTopUpTransaction(
         },
       })
       FeePayer.assertRemainingValidity({ transaction: completed.transaction })
-      const serialized = await signTransaction(client, completed.transaction as never)
+      const serialized = await FeePayer.signSponsoredTransaction(
+        completed.transaction,
+        (transaction) => signTransaction(client, transaction as never),
+      )
       FeePayer.assertRemainingValidity({ transaction: completed.transaction })
       return serialized
     }

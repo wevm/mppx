@@ -1151,10 +1151,10 @@ export function charge<const parameters extends charge.Parameters>(
                     // beside it. Nothing is broadcast until that simulation passes.
                     return {
                       feePayer: feePayerAccount.address,
-                      serializedTransaction: (await signTransaction(
-                        client,
-                        sponsored as never,
-                      )) as `0x${string}`,
+                      serializedTransaction: await FeePayer.signSponsoredTransaction(
+                        sponsored,
+                        (transaction) => signTransaction(client, transaction as never),
+                      ),
                       transaction: sponsored,
                     }
                   },

@@ -1072,7 +1072,9 @@ async function submitSubscriptionPayment(parameters: {
       },
     })
     FeePayer.assertRemainingValidity({ transaction: completed.transaction })
-    return await signTransaction(client, completed.transaction as never)
+    return await FeePayer.signSponsoredTransaction(completed.transaction, (transaction) =>
+      signTransaction(client, transaction as never),
+    )
   })()
   const transaction = Transaction.deserialize(
     serializedTransaction as Transaction.TransactionSerializedTempo,
