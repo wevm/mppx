@@ -1,5 +1,13 @@
 # mppx
 
+## 0.24.2
+
+### Patch Changes
+
+- 143697b: Fixed `tempo.session` not attributing an open or top-up to its payer when a TIP-1166 configurable account authorized the signing access key in the same transaction. Inline key authorizations bound to another account no longer authenticate the payer, configurable account authorizations must name the exact chain, and a failed config commitment read now returns a retryable error instead of rejecting the open or broadcasting it unsponsored.
+- faa2725: Fixed sponsored transactions to take only the fee payer signature from the fee payer account and reject any other result.
+- 285a702: Changed Tempo charge clients and servers to treat a received `null` memo (`methodDetails.memo` or `splits[i].memo`) as absent. A challenge whose `methodDetails.memo` is `null` now accepts a pushed (`hash`) payment bound by its attribution memo, and its transaction claims expire as for a challenge without a memo, instead of the payment being refused.
+
 ## 0.24.1
 
 ### Patch Changes
