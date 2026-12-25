@@ -971,7 +971,9 @@ export async function sendCredentialTransaction(parameters: SendCredentialTransa
     },
   })
   FeePayer.assertRemainingValidity({ transaction: completed.transaction, details })
-  const serialized = await signTempoTransaction(client, completed.transaction)
+  const serialized = await FeePayer.signSponsoredTransaction(completed.transaction, (transaction) =>
+    signTempoTransaction(client, transaction),
+  )
   FeePayer.assertRemainingValidity({ transaction: completed.transaction, details })
   const receipt = await sendRawTransactionSync(client, {
     serializedTransaction: serialized as Transaction.TransactionSerializedTempo,

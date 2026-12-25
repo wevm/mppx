@@ -391,6 +391,65 @@ export async function signFeePayerSimulation(
 }
 
 /**
+ * Co-signs a sponsored transaction with its fee payer account.
+ *
+ * `sign` serializes the transaction with the fee payer account (for example viem's
+ * `signTransaction`). Only the fee payer signature is taken from its result. It must recover to
+ * the fee payer's address over this transaction, and the envelope is rebuilt from this
+ * transaction's own fields, so the sender, the sender's signature and the calls stay as they were
+ * validated. An account that signs the transaction as its own sender, or signs anything other
+ * than this transaction's fee payer payload, is rejected.
+ */
+export async function signSponsoredTransaction(
+  transaction: SponsoredTransaction & { account?: unknown; feePayer: Account },
+  sign: (transaction: SponsoredTransaction & { feePayer: Account }) => Promise<Hex>,
+): Promise<Hex> {
+  const { account: _account, feePayer, ...rest } = transaction
+  const fail = (reason: string): never => {
+    throw new FeePayerValidationError(reason, { feePayer: feePayer.address })
+  }
+  if (!rest.from || !rest.signature) fail('sponsored transaction is missing its sender signature')
+
+  const signed = await sign(transaction)
+  const feePayerSignature = (() => {
+    try {
+      return TxEnvelopeTempo.deserialize(signed as TxEnvelopeTempo.Serialized).feePayerSignature
+    } catch {
+      return undefined
+    }
+  })()
+  if (!feePayerSignature) return fail('fee payer did not return a fee payer signature')
+
+  const recovered = (() => {
+    try {
+      return Secp256k1.recoverAddress({
+        payload: TxEnvelopeTempo.getFeePayerSignPayload(
+          TxEnvelopeTempo.from({
+            ...rest,
+            chainId: Number(rest.chainId),
+            feePayerSignature: undefined,
+            signature: undefined,
+            type: 'tempo',
+          } as never),
+          { sender: rest.from as never },
+        ),
+        signature: feePayerSignature,
+      })
+    } catch {
+      return undefined
+    }
+  })()
+  if (!recovered || !TempoAddress_internal.isEqual(recovered, feePayer.address))
+    fail('fee payer signature does not match the sponsored transaction')
+
+  return (await Transaction.serialize({
+    ...rest,
+    feePayer: true,
+    feePayerSignature,
+  } as never)) as Hex
+}
+
+/**
  * Runs the sender and final-envelope simulations around sponsorship.
  *
  * First, it simulates the sender's calls at the transaction's exact gas limit

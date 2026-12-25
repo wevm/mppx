@@ -43,11 +43,11 @@ const sourceToken = '0x6666666666666666666666666666666666666666' as const
 const feePayer = privateKeyToAccount(
   '0x59c6995e998f97a5a0044966f0945389d1fc6e60e7346d6c36c49d32f75b9a1b',
 )
+// The mock client has no Tempo serializer, so the fee payer signs with it directly.
 const mockFeePayer = {
   ...feePayer,
-  async signTransaction() {
-    return `0x76${'00'.repeat(32)}` as `0x${string}`
-  },
+  signTransaction: (transaction: Parameters<typeof feePayer.signTransaction>[0]) =>
+    feePayer.signTransaction(transaction, { serializer: Transaction.serialize } as never),
 }
 
 function createMockClient(
@@ -1186,9 +1186,9 @@ describe('precompile broadcastOpenTransaction', () => {
       const rpcMethods: string[] = []
       let simulations = 0
       const expire = () => vi.setSystemTime((Number(transaction.validBefore) - 14) * 1_000)
-      const sign = vi.fn(async () => {
+      const sign = vi.fn(async (transaction: Parameters<typeof feePayer.signTransaction>[0]) => {
         if (stage === 'signing') expire()
-        return `0x76${'00'.repeat(32)}` as Hex
+        return mockFeePayer.signTransaction(transaction)
       })
       await expect(
         Chain.sendCredentialTransaction({

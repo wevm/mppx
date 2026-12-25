@@ -21,6 +21,7 @@ import {
   preflightSponsorship,
   prepareSponsoredTransaction,
   signFeePayerSimulation,
+  signSponsoredTransaction,
   simulationTransaction,
   maxPolicyTotalFee,
   sponsoredPreflightGas,
@@ -1258,6 +1259,126 @@ describe('signFeePayerSimulation', () => {
   test('returns undefined without a sender', async () => {
     const { from: _, ...rest } = transaction
     expect(await signFeePayerSimulation({ ...rest, feePayer } as any)).toBeUndefined()
+  })
+})
+
+describe('signSponsoredTransaction', () => {
+  const sender = privateKeyToAccount(
+    '0x0000000000000000000000000000000000000000000000000000000000000061',
+  )
+  const feePayer = privateKeyToAccount(
+    '0x0000000000000000000000000000000000000000000000000000000000000062',
+  )
+  const other = privateKeyToAccount(
+    '0x0000000000000000000000000000000000000000000000000000000000000063',
+  )
+  const unsigned = {
+    calls: [
+      {
+        data: encodeFunctionData({ abi: Abis.tip20, functionName: 'transfer', args: [bogus, 1n] }),
+        to: defaults.tokens.pathUsd,
+      },
+    ],
+    chainId: defaults.chainId.mainnet,
+    feeToken: defaults.tokens.pathUsd,
+    gas: 100_000n,
+    maxFeePerGas: 2_000_000_000n,
+    maxPriorityFeePerGas: 0n,
+    nonce: 0n,
+    nonceKey: maxUint256,
+    type: 'tempo' as const,
+    validBefore: 1_800_000_000,
+  }
+
+  async function senderSigned() {
+    const serialized = await sender.signTransaction({ ...unsigned, feePayer: true } as any, {
+      serializer: Transaction.serialize,
+    })
+    return Transaction.deserialize(serialized as Transaction.TransactionSerializedTempo)
+  }
+
+  async function sponsored(account: typeof feePayer = feePayer) {
+    return { ...(await senderSigned()), account, feePayer: account } as any
+  }
+
+  // Signs like viem's `signTransaction` action does for a local account.
+  const localSign = (transaction: any) =>
+    transaction.feePayer.signTransaction(transaction, {
+      serializer: Transaction.serialize,
+    }) as Promise<`0x${string}`>
+
+  test('returns the envelope a local fee payer signs', async () => {
+    const transaction = await sponsored()
+    const expected = await localSign(transaction)
+
+    const serialized = await signSponsoredTransaction(transaction, localSign)
+
+    expect(serialized).toBe(expected)
+    const envelope = Transaction.deserialize(serialized as Transaction.TransactionSerializedTempo)
+    expect(envelope.from!.toLowerCase()).toBe(sender.address.toLowerCase())
+    expect(envelope.feePayerSignature).toBeDefined()
+  })
+
+  test('rejects an account that signs the transaction as its own sender', async () => {
+    const transaction = await sponsored()
+    // Drops the sender signature and fee payer marker, and signs the calls as a plain transaction.
+    const signAsSender = () =>
+      feePayer.signTransaction(unsigned as any, { serializer: Transaction.serialize })
+
+    await expect(signSponsoredTransaction(transaction, signAsSender as any)).rejects.toThrow(
+      'fee payer did not return a fee payer signature',
+    )
+  })
+
+  test('rejects a fee payer signature from another account', async () => {
+    const transaction = await sponsored()
+    const signAsOther = () => localSign({ ...transaction, account: other, feePayer: other })
+
+    await expect(signSponsoredTransaction(transaction, signAsOther)).rejects.toThrow(
+      'fee payer signature does not match the sponsored transaction',
+    )
+  })
+
+  test('rejects a fee payer signature over different calls', async () => {
+    const transaction = await sponsored()
+    const signChanged = () =>
+      localSign({
+        ...transaction,
+        calls: [{ ...transaction.calls[0], to: bogus }],
+      })
+
+    await expect(signSponsoredTransaction(transaction, signChanged)).rejects.toThrow(
+      'fee payer signature does not match the sponsored transaction',
+    )
+  })
+
+  test('keeps the sender signature from the validated transaction', async () => {
+    const transaction = await sponsored()
+    const otherSender = Transaction.deserialize(
+      (await other.signTransaction({ ...unsigned, feePayer: true } as any, {
+        serializer: Transaction.serialize,
+      })) as Transaction.TransactionSerializedTempo,
+    )
+    // Returns a valid fee payer signature, but swaps in another sender's signature.
+    const swapSender = async (tx: any) =>
+      (await Transaction.serialize({
+        ...Transaction.deserialize((await localSign(tx)) as Transaction.TransactionSerializedTempo),
+        signature: otherSender.signature,
+        feePayer: true,
+      } as any)) as `0x${string}`
+
+    const serialized = await signSponsoredTransaction(transaction, swapSender)
+
+    const envelope = Transaction.deserialize(serialized as Transaction.TransactionSerializedTempo)
+    expect(envelope.from!.toLowerCase()).toBe(sender.address.toLowerCase())
+  })
+
+  test('rejects a transaction without a sender signature', async () => {
+    const { signature: _, ...transaction } = await sponsored()
+
+    await expect(signSponsoredTransaction(transaction, localSign)).rejects.toThrow(
+      'sponsored transaction is missing its sender signature',
+    )
   })
 })
 
