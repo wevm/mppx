@@ -7,6 +7,7 @@ import {
   custom,
   encodeErrorResult,
   encodeFunctionResult,
+  getAddress,
   zeroAddress,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -80,6 +81,47 @@ describe('precompile client ChannelOps credential builders', () => {
       account,
     )
     expect(Credential.deserialize(credential).source).toBe(`did:pkh:eip155:42431:${payer}`)
+  })
+
+  test('sends the descriptor and source addresses in lowercase hex', () => {
+    const challenge = Challenge.from({
+      id: 'lowercase',
+      intent: 'session',
+      method: 'tempo',
+      realm: 'api.example.com',
+      request: {},
+    })
+    const checksummed = getAddress('0x742d35cc6634c0532925a3b844bc9e7595f8fe00')
+    const credential = Credential.deserialize(
+      ChannelOps.serializeCredential(
+        challenge,
+        {
+          action: 'voucher',
+          channelId,
+          cumulativeAmount: '1',
+          descriptor: {
+            ...descriptor,
+            payee: checksummed,
+            token: checksummed,
+            operator: checksummed,
+          },
+          signature: '0x1234',
+        },
+        chainId,
+        account,
+      ),
+    )
+    const sent = (credential.payload as { descriptor: Record<string, string> }).descriptor
+    expect(sent).toMatchObject({
+      payer: account.address.toLowerCase(),
+      authorizedSigner: account.address.toLowerCase(),
+      payee: checksummed.toLowerCase(),
+      token: checksummed.toLowerCase(),
+      operator: checksummed.toLowerCase(),
+      salt: descriptor.salt,
+      expiringNonceHash: descriptor.expiringNonceHash,
+    })
+    expect(credential.source).toBe(`did:pkh:eip155:42431:${account.address.toLowerCase()}`)
   })
 
   test('requires custom challenge escrows to be allowed or explicitly pinned', () => {
