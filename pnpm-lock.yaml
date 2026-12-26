@@ -214,6 +214,7 @@ overrides:
   js-yaml@>=4.0.0 <4.3.1: 4.3.1
   body-parser@>=2.0.0 <2.4.0: 2.4.0
   cross-spawn@>=7.0.0 <7.1.1: 7.1.1
+  semver@>=7.0.0 <7.8.6: 7.8.6
 
 importers:
 
