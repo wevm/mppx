@@ -314,28 +314,47 @@ test('prepared charge: reports an unknown outcome without a receipt and preserve
   expect(send).toHaveBeenCalledTimes(2)
 })
 
-test.each([1, 2])('prepared MCP: reports only the matching unknown outcome (id %i)', async (id) => {
+test.each([
+  { id: 1, mode: 'json', reports: 1 },
+  { id: 2, mode: 'json', reports: 0 },
+  { id: 1, mode: 'progress', reports: 1 },
+  { id: 2, mode: 'progress', reports: 0 },
+  { id: 1, mode: 'push', reports: 1 },
+  { id: 1, mode: 'reset', reports: 1 },
+])('prepared MCP: $mode reply with id $id', async ({ id, mode, reports }) => {
   const message = (id: number, data: unknown) =>
     Response.json({
       jsonrpc: '2.0',
       id,
       error: { code: Mcp.paymentRequiredCode, message: 'Payment Required', data },
     })
-  const reply = message(id, {
-    problem: { type: 'https://paymentauth.org/problems/payment-outcome-unknown' },
-  })
+  const problem = { type: 'https://paymentauth.org/problems/payment-outcome-unknown' }
+  const event = await message(id, { problem }).text()
+  const progress = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: {} })
+  const headers = { 'Content-Type': 'text/event-stream' }
+  let reply = message(id, mode === 'push' ? { challenges: [offer] } : { problem })
+  if (mode === 'progress')
+    reply = new Response(`data: ${progress}\n\ndata: ${event}\n\n`, { headers })
+  if (mode === 'reset')
+    reply = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error('reset'))
+        },
+      }),
+      { headers },
+    )
   const send = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(message(1, { challenges: [offer] }))
     .mockResolvedValueOnce(reply)
+  const method = {
+    name: 'test',
+    intent: 'charge',
+    createCredential: async () => Credential.serialize({ challenge: offer, payload: {} }),
+  }
   const client = Mppx.create({
-    methods: [
-      {
-        name: 'test',
-        intent: 'charge',
-        createCredential: async () => Credential.serialize({ challenge: offer, payload: {} }),
-      },
-    ],
+    methods: [mode === 'push' ? MethodResponse.registerBroadcastHash(method, () => hash) : method],
     fetch: send,
     polyfill: false,
   })
@@ -351,7 +370,10 @@ test.each([1, 2])('prepared MCP: reports only the matching unknown outcome (id %
     { requirePayment: true },
   )
   const response = await payment.pay()
-  expect(failed).toHaveBeenCalledTimes(id === 1 ? 1 : 0)
-  expect(await response.json()).toMatchObject({ id })
+  expect(failed).toHaveBeenCalledTimes(reports)
+  if (mode === 'push') expect(failed.mock.calls[0]![0].error.transactionHash).toBe(hash)
+  if (mode === 'reset') await expect(response.text()).rejects.toThrow('reset')
+  else if (mode === 'progress') expect(await response.text()).toContain(event)
+  else expect(await response.json()).toMatchObject({ id })
   expect(send).toHaveBeenCalledTimes(2)
 })

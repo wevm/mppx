@@ -591,9 +591,17 @@ export function create<
             return response
           if (response.status === 200) {
             // Streamable HTTP carries payment problems inside a matching JSON-RPC reply.
+            let outcome
+            try {
+              outcome = await McpProtocol.preparedOutcome(response, paidInit)
+            } catch (cause) {
+              // Reading the cloned SSE stream failed after the credential was sent.
+              await report(response, cause)
+              return response
+            }
             if (
-              (await McpProtocol.problemType(response, paidInit)) ===
-              Fetch.paymentOutcomeUnknownType
+              outcome?.problem === Fetch.paymentOutcomeUnknownType ||
+              (broadcast && outcome?.challenged)
             )
               await report(response)
           } else if (response.status >= 500 || response.status === 402) {

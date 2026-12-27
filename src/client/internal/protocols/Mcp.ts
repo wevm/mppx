@@ -151,7 +151,10 @@ function paymentRequiredChallenges(
   return paymentRequiredData(message)?.challenges ?? []
 }
 
-async function parseSseJsonRpcResponse(response: Response): Promise<Mcp.Response | undefined> {
+async function parseSseJsonRpcResponse(
+  response: Response,
+  observePaid = false,
+): Promise<Mcp.Response | undefined> {
   const reader = response.clone().body?.getReader()
   if (!reader) return undefined
 
@@ -164,7 +167,20 @@ async function parseSseJsonRpcResponse(response: Response): Promise<Mcp.Response
     dataEventSeen = true
     if (event.event !== 'message') return
     try {
-      message = parseMessage(JSON.parse(event.data))
+      const value = JSON.parse(event.data)
+      // Only observe past notifications after a credential was sent. Automatic
+      // payment must never authorize a challenge after the first data event.
+      if (
+        observePaid &&
+        value?.jsonrpc === '2.0' &&
+        value.id === undefined &&
+        typeof value.method === 'string' &&
+        value.method.startsWith('notifications/')
+      ) {
+        dataEventSeen = false
+        return
+      }
+      message = parseMessage(value)
     } catch {}
   })
 
@@ -277,6 +293,22 @@ export async function problemType(
   if (response.status === paymentRequiredStatus || id === undefined) return undefined
   const message = await parseJsonRpcResponse(response)
   if (!message || message.id !== id) return undefined
+  return messageProblemType(message)
+}
+
+/** Inspect a paid reply for observers, never to authorize another payment. */
+export async function preparedOutcome(response: Response, request: RequestInit) {
+  const id = mcpHttpRequestId(request)
+  if (id === undefined) return undefined
+  const message = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
+    ? await parseSseJsonRpcResponse(response, true)
+    : await parseJsonRpcResponse(response)
+  if (!message || message.id !== id) return undefined
+  if ('result' in message && message.result?._meta?.[Mcp.receiptMetaKey]) return undefined
+  return { problem: messageProblemType(message), challenged: !!paymentRequiredData(message) }
+}
+
+function messageProblemType(message: Mcp.Response): string | undefined {
   // Read without requiring Challenges: payment-outcome-unknown answers a Credential with none.
   // A result with a Receipt settled the payment, so it answers with no problem.
   const data =
