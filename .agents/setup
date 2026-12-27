@@ -17,7 +17,7 @@ step() {
 apt_packages() {
   local missing=()
   for pkg in libsecret-tools gnome-keyring dbus-x11; do
-    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
+    [[ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null)" == installed ]] || missing+=("$pkg")
   done
   if ((${#missing[@]})); then
     sudo apt-get update -qq
