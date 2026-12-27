@@ -6,6 +6,9 @@ name: Dependabot
 # tempoxyz/mpp-tools/.github/workflows/dependabot.yml, which the other MPP
 # SDKs call; that one mints its merge token through tempoxyz's github-sts,
 # which this repository is outside of, so this job merges with GITHUB_TOKEN.
+# GitHub starts no push workflows for a GITHUB_TOKEN push, so after merging
+# the job dispatches Main and Prerelease on main itself. Audit Remediation
+# follows Main through workflow_run.
 #
 # Runs on pull_request: GitHub blocks pull_request_target on public
 # repositories by default. Dependabot's pull_request token is read-only
@@ -35,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     permissions:
+      # Dispatches Main and Prerelease after merging.
+      actions: write
       checks: read
       contents: write
       # Secure runner fails same-repo pull_request jobs without an OIDC token.
@@ -132,4 +137,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA"
+          REPO: ${{ github.repository }}
+        run: |
+          gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA"
+          # Try both dispatches even if one fails, then fail the step.
+          status=0
+          gh workflow run main.yml --repo "$REPO" --ref main || status=1
+          gh workflow run prerelease.yml --repo "$REPO" --ref main || status=1
+          exit "$status"
