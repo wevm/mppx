@@ -42,7 +42,7 @@ dependencies() {
 playwright() {
   pnpm exec playwright install --only-shell chromium
   local shell
-  shell=$(find "$HOME/.cache/ms-playwright" -path '*chrome-headless-shell*' -name chrome-headless-shell -type f | head -1)
+  shell=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -name chrome-headless-shell -type f -print -quit 2>/dev/null || true)
   if [[ -z "$shell" ]] || ldd "$shell" | grep -q 'not found'; then
     pnpm exec playwright install-deps chromium
   fi
