@@ -37,6 +37,8 @@ jobs:
     permissions:
       checks: read
       contents: write
+      # Secure runner fails same-repo pull_request jobs without an OIDC token.
+      id-token: write
       pull-requests: write
     steps:
       - name: Secure runner
