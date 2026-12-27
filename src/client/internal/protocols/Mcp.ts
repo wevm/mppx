@@ -202,7 +202,10 @@ async function parseSseJsonRpcResponse(
 }
 
 /** Reads only a bounded JSON response, leaving the caller's stream untouched. */
-async function parseJsonResponse(response: Response): Promise<Mcp.Response | undefined> {
+async function parseJsonResponse(
+  response: Response,
+  observePaid = false,
+): Promise<Mcp.Response | undefined> {
   const reader = response.clone().body?.getReader()
   if (!reader) return undefined
   const decoder = new TextDecoder()
@@ -216,7 +219,8 @@ async function parseJsonResponse(response: Response): Promise<Mcp.Response | und
       if (received > maxInspectionBytes) return undefined
       text += decoder.decode(value, { stream: true })
     }
-  } catch {
+  } catch (error) {
+    if (observePaid && !(error instanceof SyntaxError)) throw error
     return undefined
   } finally {
     // A tee's cancellation can wait for the original stream; do not await it.
@@ -300,12 +304,26 @@ export async function problemType(
 export async function preparedOutcome(response: Response, request: RequestInit) {
   const id = mcpHttpRequestId(request)
   if (id === undefined) return undefined
-  const message = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
-    ? await parseSseJsonRpcResponse(response, true)
-    : await parseJsonRpcResponse(response)
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+  let message
+  if (contentType.includes('text/event-stream'))
+    message = await parseSseJsonRpcResponse(response, true)
+  else if (contentType.includes('application/json'))
+    message = await parseJsonResponse(response, true)
   if (!message || message.id !== id) return undefined
   if ('result' in message && message.result?._meta?.[Mcp.receiptMetaKey]) return undefined
-  return { problem: messageProblemType(message), challenged: !!paymentRequiredData(message) }
+  // The server also uses standard JSON-RPC codes for internal payment errors
+  // and invalid credentials. Require payment data, not just a tool error code.
+  const error = message.error
+  const data =
+    error?.code === Mcp.internalErrorCode || error?.code === Mcp.invalidParamsCode
+      ? paymentRequiredDataFromValue(error.data)
+      : paymentRequiredData(message)
+  return {
+    problem: data?.problem?.type ?? messageProblemType(message),
+    challenged: !!data,
+    serverError: (data?.httpStatus ?? 0) >= 500,
+  }
 }
 
 function messageProblemType(message: Mcp.Response): string | undefined {

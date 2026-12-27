@@ -595,11 +595,12 @@ export function create<
             try {
               outcome = await McpProtocol.preparedOutcome(response, paidInit)
             } catch (cause) {
-              // Reading the cloned SSE stream failed after the credential was sent.
+              // Reading the cloned MCP stream failed after the credential was sent.
               await report(response, cause)
               return response
             }
             if (
+              outcome?.serverError ||
               outcome?.problem === Fetch.paymentOutcomeUnknownType ||
               (broadcast && outcome?.challenged)
             )

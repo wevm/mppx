@@ -321,6 +321,11 @@ test.each([
   { id: 2, mode: 'progress', reports: 0 },
   { id: 1, mode: 'push', reports: 1 },
   { id: 1, mode: 'reset', reports: 1 },
+  { id: 1, mode: 'json-reset', reports: 1 },
+  { id: 1, mode: 'internal', reports: 1 },
+  { id: 1, mode: 'push-invalid', reports: 1 },
+  { id: 1, mode: 'tool-error', reports: 0 },
+  { id: 1, mode: 'payment-500', reports: 1 },
 ])('prepared MCP: $mode reply with id $id', async ({ id, mode, reports }) => {
   const message = (id: number, data: unknown) =>
     Response.json({
@@ -335,14 +340,28 @@ test.each([
   let reply = message(id, mode === 'push' ? { challenges: [offer] } : { problem })
   if (mode === 'progress')
     reply = new Response(`data: ${progress}\n\ndata: ${event}\n\n`, { headers })
-  if (mode === 'reset')
+  if (mode === 'payment-500') reply = message(id, { httpStatus: 500, challenges: [offer] })
+  if (mode === 'internal' || mode === 'push-invalid' || mode === 'tool-error')
+    reply = Response.json({
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: mode === 'push-invalid' ? Mcp.invalidParamsCode : Mcp.internalErrorCode,
+        message: 'error',
+        data:
+          mode === 'tool-error'
+            ? {}
+            : { challenges: [offer], httpStatus: mode === 'internal' ? 500 : 400 },
+      },
+    })
+  if (mode.endsWith('reset'))
     reply = new Response(
       new ReadableStream({
         start(controller) {
           controller.error(new Error('reset'))
         },
       }),
-      { headers },
+      { headers: mode === 'reset' ? headers : { 'Content-Type': 'application/json' } },
     )
   const send = vi
     .fn<typeof fetch>()
@@ -354,7 +373,9 @@ test.each([
     createCredential: async () => Credential.serialize({ challenge: offer, payload: {} }),
   }
   const client = Mppx.create({
-    methods: [mode === 'push' ? MethodResponse.registerBroadcastHash(method, () => hash) : method],
+    methods: [
+      mode.startsWith('push') ? MethodResponse.registerBroadcastHash(method, () => hash) : method,
+    ],
     fetch: send,
     polyfill: false,
   })
@@ -372,7 +393,7 @@ test.each([
   const response = await payment.pay()
   expect(failed).toHaveBeenCalledTimes(reports)
   if (mode === 'push') expect(failed.mock.calls[0]![0].error.transactionHash).toBe(hash)
-  if (mode === 'reset') await expect(response.text()).rejects.toThrow('reset')
+  if (mode.endsWith('reset')) await expect(response.text()).rejects.toThrow('reset')
   else if (mode === 'progress') expect(await response.text()).toContain(event)
   else expect(await response.json()).toMatchObject({ id })
   expect(send).toHaveBeenCalledTimes(2)
