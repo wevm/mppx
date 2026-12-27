@@ -12,3 +12,4 @@ test-results/
 .cursor
 _/foundry/
 .worktrees
+.amp/portals/*
