@@ -318,6 +318,7 @@ test.each([
   { id: 1, mode: 'json', reports: 1 },
   { id: 2, mode: 'json', reports: 0 },
   { id: 1, mode: 'progress', reports: 1 },
+  { id: 1, mode: 'stream', reports: 1 },
   { id: 2, mode: 'progress', reports: 0 },
   { id: 1, mode: 'push', reports: 1 },
   { id: 1, mode: 'reset', reports: 1 },
@@ -326,6 +327,7 @@ test.each([
   { id: 1, mode: 'push-invalid', reports: 1 },
   { id: 1, mode: 'tool-error', reports: 0 },
   { id: 1, mode: 'payment-500', reports: 1 },
+  { id: 1, mode: 'empty-503', reports: 1 },
 ])('prepared MCP: $mode reply with id $id', async ({ id, mode, reports }) => {
   const message = (id: number, data: unknown) =>
     Response.json({
@@ -340,7 +342,23 @@ test.each([
   let reply = message(id, mode === 'push' ? { challenges: [offer] } : { problem })
   if (mode === 'progress')
     reply = new Response(`data: ${progress}\n\ndata: ${event}\n\n`, { headers })
+  let finish: (() => void) | undefined
+  if (mode === 'stream')
+    reply = new Response(
+      new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder()
+          controller.enqueue(encoder.encode(`data: ${progress}\n\n`))
+          finish = () => {
+            controller.enqueue(encoder.encode(`data: ${event}\n\n`))
+            controller.close()
+          }
+        },
+      }),
+      { headers },
+    )
   if (mode === 'payment-500') reply = message(id, { httpStatus: 500, challenges: [offer] })
+  if (mode === 'empty-503') reply = message(id, { httpStatus: 503, challenges: [] })
   if (mode === 'internal' || mode === 'push-invalid' || mode === 'tool-error')
     reply = Response.json({
       jsonrpc: '2.0',
@@ -391,6 +409,22 @@ test.each([
     { requirePayment: true },
   )
   const response = await payment.pay()
+  if (finish) {
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+    expect((await reader.read()).value).toContain(progress)
+    expect(failed).not.toHaveBeenCalled()
+    finish()
+    expect((await reader.read()).value).toContain(event)
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1))
+    return
+  }
+  if (mode === 'progress' || mode === 'reset')
+    await response
+      .clone()
+      .text()
+      .catch(() => {})
+  if (reports && (mode === 'progress' || mode === 'reset'))
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(reports))
   expect(failed).toHaveBeenCalledTimes(reports)
   if (mode === 'push') expect(failed.mock.calls[0]![0].error.transactionHash).toBe(hash)
   if (mode.endsWith('reset')) await expect(response.text()).rejects.toThrow('reset')

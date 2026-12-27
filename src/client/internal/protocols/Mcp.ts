@@ -158,6 +158,9 @@ async function parseSseJsonRpcResponse(
   const reader = response.clone().body?.getReader()
   if (!reader) return undefined
 
+  const timeout = observePaid
+    ? setTimeout(() => void reader.cancel().catch(() => {}), 2_000)
+    : undefined
   const decoder = new TextDecoder()
   let received = 0
   let dataEventSeen = false
@@ -197,6 +200,7 @@ async function parseSseJsonRpcResponse(
       parser.feed(decoder.decode(value, { stream: true }))
     }
   } finally {
+    clearTimeout(timeout)
     void reader.cancel().catch(() => {})
   }
 }
@@ -319,14 +323,16 @@ export async function preparedOutcome(response: Response, request: RequestInit) 
     error?.code === Mcp.internalErrorCode || error?.code === Mcp.invalidParamsCode
       ? paymentRequiredDataFromValue(error.data)
       : paymentRequiredData(message)
+  // A payment server may fail without offering a usable retry challenge.
+  const status = data?.httpStatus ?? paymentEnvelope(message)?.httpStatus
   return {
     problem: data?.problem?.type ?? messageProblemType(message),
     challenged: !!data,
-    serverError: (data?.httpStatus ?? 0) >= 500,
+    serverError: typeof status === 'number' && status >= 500,
   }
 }
 
-function messageProblemType(message: Mcp.Response): string | undefined {
+function paymentEnvelope(message: Mcp.Response) {
   // Read without requiring Challenges: payment-outcome-unknown answers a Credential with none.
   // A result with a Receipt settled the payment, so it answers with no problem.
   const data =
@@ -338,7 +344,11 @@ function messageProblemType(message: Mcp.Response): string | undefined {
       : message.result?._meta?.[Mcp.receiptMetaKey]
         ? undefined
         : message.result?._meta?.[Mcp.paymentRequiredMetaKey]
-  const type = (data as { problem?: { type?: unknown } } | undefined)?.problem?.type
+  return data as { httpStatus?: unknown; problem?: { type?: unknown } } | undefined
+}
+
+function messageProblemType(message: Mcp.Response): string | undefined {
+  const type = paymentEnvelope(message)?.problem?.type
   return typeof type === 'string' ? type : undefined
 }
 

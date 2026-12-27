@@ -79,8 +79,9 @@ export declare namespace PreparedRequest {
        * `payment.failed` observers with a `PaymentOutcomeUnknownError`, as does any 402 or
        * identity proof failure after a push payment was broadcast. This includes an
        * unknown outcome in a matching MCP-over-HTTP reply. The caller still
-       * receives the response or error. When observers are registered, that
-       * response's body is read first, and one over 64 KiB or still arriving after 2 seconds is
+       * receives the response or error. MCP event streams return immediately; observers
+       * inspect a clone for up to 2 seconds. For HTTP errors with observers, the body is
+       * read first, and one over 64 KiB or still arriving after 2 seconds is
        * cut off and marked with an `Mppx-Body-Truncated: true` header.
        */
       pay: (context?: AnyContextFor<methods> | undefined) => Promise<Response>
@@ -591,20 +592,26 @@ export function create<
             return response
           if (response.status === 200) {
             // Streamable HTTP carries payment problems inside a matching JSON-RPC reply.
-            let outcome
-            try {
-              outcome = await McpProtocol.preparedOutcome(response, paidInit)
-            } catch (cause) {
-              // Reading the cloned MCP stream failed after the credential was sent.
-              await report(response, cause)
-              return response
+            const observe = async () => {
+              let outcome
+              try {
+                outcome = await McpProtocol.preparedOutcome(response, paidInit)
+              } catch (cause) {
+                // Reading the cloned MCP stream failed after the credential was sent.
+                await report(response, cause)
+                return
+              }
+              if (
+                outcome?.serverError ||
+                outcome?.problem === Fetch.paymentOutcomeUnknownType ||
+                (broadcast && outcome?.challenged)
+              )
+                await report(response)
             }
-            if (
-              outcome?.serverError ||
-              outcome?.problem === Fetch.paymentOutcomeUnknownType ||
-              (broadcast && outcome?.challenged)
-            )
-              await report(response)
+            // The caller may need to act on progress before the tool can finish.
+            if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream'))
+              void observe().catch(() => {})
+            else await observe()
           } else if (response.status >= 500 || response.status === 402) {
             const uncertain =
               response.status >= 500 ||
