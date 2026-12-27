@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Prepares a fresh Amp orb to build and test mppx. Safe to rerun: each step skips work already done.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+step() {
+  local name=$1
+  shift
+  local start=$SECONDS
+  echo "==> $name"
+  "$@"
+  echo "<== $name ($((SECONDS - start))s)"
+}
+
+# The CLI tests store keys in the system keyring, as CI does (.github/workflows/verify.yml).
+apt_packages() {
+  local missing=()
+  for pkg in libsecret-tools gnome-keyring dbus-x11; do
+    [[ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null)" == installed ]] || missing+=("$pkg")
+  done
+  if ((${#missing[@]})); then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+  fi
+}
+
+# Use the pnpm version that package.json pins in packageManager.
+pnpm_version() {
+  local want
+  want=$(node -p 'require("./package.json").packageManager.split("@")[1]')
+  if [[ "$(pnpm -v 2>/dev/null || true)" != "$want" ]]; then
+    sudo npm install -g --no-fund --no-audit "pnpm@$want"
+  fi
+}
+
+dependencies() {
+  pnpm install --frozen-lockfile --prefer-offline
+}
+
+# The browser project and the HTML payment page tests run headless, so the headless shell is enough.
+playwright() {
+  pnpm exec playwright install --only-shell chromium
+  local shell libs='not found'
+  shell=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -name chrome-headless-shell -type f -print -quit 2>/dev/null || true)
+  # A shell that is missing, or that ldd cannot inspect, counts as missing libraries.
+  if [[ -n "$shell" ]]; then
+    libs=$(ldd "$shell" 2>&1) || libs='not found'
+  fi
+  if [[ "$libs" == *'not found'* ]]; then
+    pnpm exec playwright install-deps chromium
+  fi
+}
+
+# Tests load the bundled HTML payment pages and the built CLI.
+build() {
+  pnpm build
+}
+
+step "System packages" apt_packages
+step "pnpm" pnpm_version
+step "Dependencies" dependencies
+step "Playwright Chromium" playwright
+step "Build" build
