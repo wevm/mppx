@@ -41,9 +41,13 @@ dependencies() {
 # The browser project and the HTML payment page tests run headless, so the headless shell is enough.
 playwright() {
   pnpm exec playwright install --only-shell chromium
-  local shell
+  local shell libs='not found'
   shell=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -name chrome-headless-shell -type f -print -quit 2>/dev/null || true)
-  if [[ -z "$shell" ]] || ldd "$shell" | grep -q 'not found'; then
+  # A shell that is missing, or that ldd cannot inspect, counts as missing libraries.
+  if [[ -n "$shell" ]]; then
+    libs=$(ldd "$shell" 2>&1) || libs='not found'
+  fi
+  if [[ "$libs" == *'not found'* ]]; then
     pnpm exec playwright install-deps chromium
   fi
 }
