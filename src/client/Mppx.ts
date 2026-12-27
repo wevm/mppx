@@ -79,7 +79,7 @@ export declare namespace PreparedRequest {
        * `payment.failed` observers with a `PaymentOutcomeUnknownError`, as does any 402 or
        * identity proof failure after a push payment was broadcast. This includes an
        * unknown outcome in a matching MCP-over-HTTP reply. The caller still
-       * receives the response or error. MCP event streams return immediately; observers
+       * receives the response or error. MCP replies return immediately; observers
        * inspect a clone for up to 2 seconds. For HTTP errors with observers, the body is
        * read first, and one over 64 KiB or still arriving after 2 seconds is
        * cut off and marked with an `Mppx-Body-Truncated: true` header.
@@ -608,10 +608,9 @@ export function create<
               )
                 await report(response)
             }
-            // The caller may need to act on progress before the tool can finish.
-            if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream'))
-              void observe().catch(() => {})
-            else await observe()
+            // Return the stream before a progress handler or reconciliation
+            // callback needs to consume it. Observers cannot change the result.
+            void observe().catch(() => {})
           } else if (response.status >= 500 || response.status === 402) {
             const uncertain =
               response.status >= 500 ||

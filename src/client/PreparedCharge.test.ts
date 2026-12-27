@@ -319,6 +319,8 @@ test.each([
   { id: 2, mode: 'json', reports: 0 },
   { id: 1, mode: 'progress', reports: 1 },
   { id: 1, mode: 'stream', reports: 1 },
+  { id: 1, mode: 'ping', reports: 1 },
+  { id: 1, mode: 'reconcile', reports: 1 },
   { id: 2, mode: 'progress', reports: 0 },
   { id: 1, mode: 'push', reports: 1 },
   { id: 1, mode: 'reset', reports: 1 },
@@ -342,6 +344,11 @@ test.each([
   let reply = message(id, mode === 'push' ? { challenges: [offer] } : { problem })
   if (mode === 'progress')
     reply = new Response(`data: ${progress}\n\ndata: ${event}\n\n`, { headers })
+  if (mode === 'ping') {
+    const ping = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
+    const other = JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} })
+    reply = new Response(`data: ${ping}\n\ndata: ${other}\n\ndata: ${event}\n\n`, { headers })
+  }
   let finish: (() => void) | undefined
   if (mode === 'stream')
     reply = new Response(
@@ -408,6 +415,11 @@ test.each([
     },
     { requirePayment: true },
   )
+  let release!: () => void
+  const consumed = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  if (mode === 'reconcile') client.on('payment.failed', () => consumed)
   const response = await payment.pay()
   if (finish) {
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
@@ -418,17 +430,12 @@ test.each([
     await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1))
     return
   }
-  if (mode === 'progress' || mode === 'reset')
-    await response
-      .clone()
-      .text()
-      .catch(() => {})
-  if (reports && (mode === 'progress' || mode === 'reset'))
-    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(reports))
+  if (mode.endsWith('reset')) await expect(response.text()).rejects.toThrow('reset')
+  else if (mode === 'progress' || mode === 'ping') expect(await response.text()).toContain(event)
+  else expect(await response.json()).toMatchObject({ id })
+  release()
+  if (reports) await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(reports))
   expect(failed).toHaveBeenCalledTimes(reports)
   if (mode === 'push') expect(failed.mock.calls[0]![0].error.transactionHash).toBe(hash)
-  if (mode.endsWith('reset')) await expect(response.text()).rejects.toThrow('reset')
-  else if (mode === 'progress') expect(await response.text()).toContain(event)
-  else expect(await response.json()).toMatchObject({ id })
   expect(send).toHaveBeenCalledTimes(2)
 })
