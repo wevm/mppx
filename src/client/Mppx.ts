@@ -15,6 +15,7 @@ import * as MethodChallenge from './internal/MethodChallenge.js'
 import * as MethodResponse from './internal/MethodResponse.js'
 import * as PaymentLifecycle from './internal/PaymentLifecycle.js'
 import * as ProofRealm from './internal/ProofRealm.js'
+import * as McpProtocol from './internal/protocols/Mcp.js'
 import * as SpendGate from './internal/SpendGate.js'
 import * as Spend from './Spend.js'
 import * as Transport from './Transport.js'
@@ -76,7 +77,8 @@ export declare namespace PreparedRequest {
        * Creates and sends a credential to the prepared request without following redirects.
        * For a charge, a transport error, 5xx or 402 carrying a Receipt or payment-outcome-unknown notifies
        * `payment.failed` observers with a `PaymentOutcomeUnknownError`, as does any 402 or
-       * identity proof failure after a push payment was broadcast. The caller still
+       * identity proof failure after a push payment was broadcast. This includes an
+       * unknown outcome in a matching MCP-over-HTTP reply. The caller still
        * receives the response or error. When observers are registered, that
        * response's body is read first, and one over 64 KiB or still arriving after 2 seconds is
        * cut off and marked with an `Mppx-Body-Truncated: true` header.
@@ -583,10 +585,18 @@ export function create<
             throw cause
           }
           if (
-            challenge.intent === Constants.Intents.charge &&
-            Fetch.hasEventObservers(events, 'payment.failed') &&
-            (response.status >= 500 || response.status === 402)
-          ) {
+            challenge.intent !== Constants.Intents.charge ||
+            !Fetch.hasEventObservers(events, 'payment.failed')
+          )
+            return response
+          if (response.status === 200) {
+            // Streamable HTTP carries payment problems inside a matching JSON-RPC reply.
+            if (
+              (await McpProtocol.problemType(response, paidInit)) ===
+              Fetch.paymentOutcomeUnknownType
+            )
+              await report(response)
+          } else if (response.status >= 500 || response.status === 402) {
             const uncertain =
               response.status >= 500 ||
               response.headers.has(Constants.Headers.paymentReceipt) ||

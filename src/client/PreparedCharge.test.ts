@@ -1,4 +1,4 @@
-import { Challenge, Credential, Errors, Receipt } from 'mppx'
+import { Challenge, Credential, Errors, Mcp, Receipt } from 'mppx'
 import { Mppx, Spend } from 'mppx/client'
 import { expect, test, vi } from 'vp/test'
 
@@ -311,5 +311,47 @@ test('prepared charge: reports an unknown outcome without a receipt and preserve
   expect(failed).toHaveBeenCalledOnce()
   expect(failed.mock.calls[0]![0].error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
   expect(await response.json()).toEqual(problem)
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
+test.each([1, 2])('prepared MCP: reports only the matching unknown outcome (id %i)', async (id) => {
+  const message = (id: number, data: unknown) =>
+    Response.json({
+      jsonrpc: '2.0',
+      id,
+      error: { code: Mcp.paymentRequiredCode, message: 'Payment Required', data },
+    })
+  const reply = message(id, {
+    problem: { type: 'https://paymentauth.org/problems/payment-outcome-unknown' },
+  })
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(message(1, { challenges: [offer] }))
+    .mockResolvedValueOnce(reply)
+  const client = Mppx.create({
+    methods: [
+      {
+        name: 'test',
+        intent: 'charge',
+        createCredential: async () => Credential.serialize({ challenge: offer, payload: {} }),
+      },
+    ],
+    fetch: send,
+    polyfill: false,
+  })
+  const failed = vi.fn()
+  client.on('payment.failed', failed)
+  const { payment } = await client.prepareRequest(
+    url,
+    {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} }),
+    },
+    { requirePayment: true },
+  )
+  const response = await payment.pay()
+  expect(failed).toHaveBeenCalledTimes(id === 1 ? 1 : 0)
+  expect(await response.json()).toMatchObject({ id })
   expect(send).toHaveBeenCalledTimes(2)
 })
