@@ -298,3 +298,18 @@ test('a prepared charge reports the terms a same-ID Credential pays', async () =
   expect(event.challenge.request).toEqual({ amount: '2' })
   expect(event.error.challenge.request).toEqual({ amount: '2' })
 })
+
+test('prepared charge: reports an unknown outcome without a receipt and preserves the problem', async () => {
+  const { failed, payment, send } = await setup()
+  const problem = { type: 'https://paymentauth.org/problems/payment-outcome-unknown' }
+  const reply = Response.json(problem, {
+    status: 402,
+    headers: { 'Content-Type': 'application/problem+json' },
+  })
+  send.mockResolvedValueOnce(reply)
+  const response = await payment.pay()
+  expect(failed).toHaveBeenCalledOnce()
+  expect(failed.mock.calls[0]![0].error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  expect(await response.json()).toEqual(problem)
+  expect(send).toHaveBeenCalledTimes(2)
+})

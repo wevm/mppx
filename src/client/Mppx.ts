@@ -74,7 +74,7 @@ export declare namespace PreparedRequest {
     PreparedPayment<methods, Transport.Transport<RequestInit, Response>> & {
       /**
        * Creates and sends a credential to the prepared request without following redirects.
-       * For a charge, a transport error, 5xx or 402 carrying a Receipt also notifies
+       * For a charge, a transport error, 5xx or 402 carrying a Receipt or payment-outcome-unknown notifies
        * `payment.failed` observers with a `PaymentOutcomeUnknownError`, as does any 402 or
        * identity proof failure after a push payment was broadcast. The caller still
        * receives the response or error. When observers are registered, that
@@ -584,23 +584,32 @@ export function create<
           }
           if (
             challenge.intent === Constants.Intents.charge &&
-            (response.status >= 500 ||
-              (response.status === 402 &&
-                // A Receipt (MPP or a settled x402 PAYMENT-RESPONSE) contradicts the 402, and a
-                // push payment already moved funds whatever the server answers.
-                (response.headers.has(Constants.Headers.paymentReceipt) ||
-                  Spend.readReceipt(response) !== undefined ||
-                  broadcast !== undefined)))
+            Fetch.hasEventObservers(events, 'payment.failed') &&
+            (response.status >= 500 || response.status === 402)
           ) {
-            // Release the connection before observers can make requests through it.
-            if (Fetch.hasEventObservers(events, 'payment.failed')) {
-              try {
-                response = await Fetch.bufferErrorBody(response)
-              } catch {
-                // The body cannot be read for observers; they still get its status and headers.
-              }
+            const uncertain =
+              response.status >= 500 ||
+              response.headers.has(Constants.Headers.paymentReceipt) ||
+              Spend.readReceipt(response) !== undefined ||
+              broadcast !== undefined
+            const problem = response.headers
+              .get('Content-Type')
+              ?.toLowerCase()
+              .includes('application/problem+json')
+            if (!uncertain && !problem) return response
+            // Bound the problem read and release the connection before notifying observers.
+            try {
+              response = await Fetch.bufferErrorBody(response)
+            } catch {
+              if (uncertain) await report(response)
+              return response
             }
-            await report(response)
+            if (
+              uncertain ||
+              (await Fetch.responseProblemType(response, undefined)) ===
+                Fetch.paymentOutcomeUnknownType
+            )
+              await report(response)
           }
           return response
         }
