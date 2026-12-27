@@ -140,5 +140,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA"
-          gh workflow run main.yml --repo "$REPO" --ref main
-          gh workflow run prerelease.yml --repo "$REPO" --ref main
+          # Try both dispatches even if one fails, then fail the step.
+          status=0
+          gh workflow run main.yml --repo "$REPO" --ref main || status=1
+          gh workflow run prerelease.yml --repo "$REPO" --ref main || status=1
+          exit "$status"

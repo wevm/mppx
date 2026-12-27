@@ -3,7 +3,8 @@ on:
   push:
     branches: [main]
   # The Dependabot workflow dispatches this after it merges, since its
-  # GITHUB_TOKEN merge starts no push run.
+  # GITHUB_TOKEN merge starts no push run. A dispatch can name any branch, so
+  # the jobs that open the version PR or publish to npm also check the ref.
   workflow_dispatch:
 
 permissions: {}
@@ -34,7 +35,7 @@ jobs:
   # version PR with an older commit's changesets after a newer push updated it.
   version-pr:
     name: Version PR
-    if: "${{ github.repository == 'wevm/mppx' && !startsWith(github.event.head_commit.message, 'chore: version packages') }}"
+    if: "${{ github.repository == 'wevm/mppx' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'chore: version packages') }}"
     permissions:
       contents: write
       pull-requests: write
@@ -73,7 +74,7 @@ jobs:
   # concurrency groups, so a push can't race a release run to npm.
   changesets:
     name: Changesets
-    if: github.repository == 'wevm/mppx'
+    if: github.repository == 'wevm/mppx' && github.ref == 'refs/heads/main'
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-publish
       cancel-in-progress: false
@@ -121,7 +122,7 @@ jobs:
   # checks for pending changesets itself.
   snapshot:
     name: Snapshot
-    if: github.repository == 'wevm/mppx'
+    if: github.repository == 'wevm/mppx' && github.ref == 'refs/heads/main'
     needs: verify
     # npm's trusted publisher for mppx accepts only jobs in this environment.
     environment: npm
