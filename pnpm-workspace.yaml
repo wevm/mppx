@@ -10,9 +10,9 @@ minimumReleaseAge: 1440
 trustPolicy: no-downgrade
 
 catalog:
-  file-type: '22.3.0'
+  file-type: '22.4.0'
   ox: '0.14.65'
-  typescript: '~7.0.2'
+  typescript: '~7.1.2'
 
 overrides:
   proxy-addr@>=1.1.0 <2.0.8: '2.0.8'
