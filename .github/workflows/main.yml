@@ -2,6 +2,9 @@ name: Main
 on:
   push:
     branches: [main]
+  # The Dependabot workflow dispatches this after it merges, since its
+  # GITHUB_TOKEN merge starts no push run.
+  workflow_dispatch:
 
 permissions: {}
 

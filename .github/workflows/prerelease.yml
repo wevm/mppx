@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The Dependabot workflow dispatches this after it merges, since its
+  # GITHUB_TOKEN merge starts no push run.
+  workflow_dispatch:
 
 permissions:
   contents: read
