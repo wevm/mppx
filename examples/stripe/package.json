@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.66.0",
-    "@stripe/stripe-js": "^9.17.0",
+    "@stripe/stripe-js": "^10.5.1",
     "@types/node": "^26.2.0",
     "@typescript/native-preview": "^7.0.0-dev.20260707.2",
     "mppx": "latest",

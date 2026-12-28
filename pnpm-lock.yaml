@@ -685,8 +685,8 @@ importers:
         specifier: ^1.66.0
         version: 1.67.0(@types/node@26.6.12)(bufferutil@4.1.0)(utf-8-validate@5.0.10)(vite@8.3.7(@types/node@26.6.12)(esbuild@0.28.1)(tsx@4.23.16)(yaml@2.9.0))(workerd@1.20261104.1)(wrangler@4.158.0(@types/node@26.6.12)(bufferutil@4.1.0)(utf-8-validate@5.0.10))
       '@stripe/stripe-js':
-        specifier: ^9.17.0
-        version: 9.17.0
+        specifier: ^10.5.1
+        version: 10.5.1
       '@types/node':
         specifier: ^26.2.0
         version: 26.6.12
@@ -862,8 +862,8 @@ importers:
   src/stripe/server/internal/html:
     dependencies:
       '@stripe/stripe-js':
-        specifier: 9.17.0
-        version: 9.17.0
+        specifier: 10.5.1
+        version: 10.5.1
       mppx:
         specifier: workspace:*
         version: link:../../../../..
@@ -2978,8 +2978,8 @@ packages:
     resolution: {integrity: sha512-tGaiUa8ylSeaLbQ5VuV9UP9y8n8GAuaG/Hl8tc5zp5qI5i3Bv7f9bYaptpN7BrddMUMbViOQj7g73fzatCJ4jw==}
     engines: {node: '>=22.0.0'}
 
-  '@stripe/stripe-js@9.17.0':
-    resolution: {integrity: sha512-uidL4OJum5kivsOAQnVfQmYLJ2zdgirtmT0zWgskASZ4TPXxpXQ0MNrzW4NsXB90uEqmPHpSEtciLFbF1QQvNA==}
+  '@stripe/stripe-js@10.5.1':
+    resolution: {integrity: sha512-tDWLuYzdwr6r4nFHFPz8M29NZJ6Q0UhJmuqN8+nsWIWCXw29np/7xlmB5P3PC2XEwPbkr7Kf6FTzPV696Umr0g==}
     engines: {node: '>=12.16'}
 
   '@swc/helpers@0.5.24':
@@ -7530,7 +7530,7 @@ snapshots:
     dependencies:
       jose: 6.2.12
 
-  '@stripe/stripe-js@9.17.0': {}
+  '@stripe/stripe-js@10.5.1': {}
 
   '@swc/helpers@0.5.24': {}
 
