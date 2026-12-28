@@ -297,7 +297,9 @@ export type Mppx<
        * })
        * ```
        */
-      compose(...entries: ComposeEntry<FlattenMethods<methods>>[]): ComposedHandler<transport>
+      compose(
+        ...entries: ComposeEntry<FlattenMethods<methods>>[]
+      ): ComposedHandler<transport> & WithHandle<transport>
     }
   : {}) &
   Handlers<FlattenMethods<methods>, transport> & {
@@ -402,10 +404,8 @@ type RouteIdentity<transport extends Transport.AnyTransport> =
 type MultiMethodFn<methods extends Method.AnyServer, transport extends Transport.AnyTransport> = {
   (
     options: MultiMethodOptions<methods> & RouteIdentity<transport> & { settle: 'after-handler' },
-  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.DeferredResponse>
-  (
-    options: MultiMethodOptions<methods> & RouteIdentity<transport>,
-  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+  ): Handler<transport, MethodFn.DeferredResponse>
+  (options: MultiMethodOptions<methods> & RouteIdentity<transport>): Handler<transport>
 }
 
 /**
@@ -513,10 +513,40 @@ export type MethodFn<
     options: MethodFn.Options<method, defaults> &
       RouteIdentity<transport> &
       MethodFn.AfterHandler<z.input<method['schema']['request']>>,
-  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.DeferredResponse>
-  (
-    options: MethodFn.Options<method, defaults> & RouteIdentity<transport>,
-  ): (input: Transport.InputOf<transport>) => Promise<MethodFn.Response<transport>>
+  ): Handler<transport, MethodFn.DeferredResponse>
+  (options: MethodFn.Options<method, defaults> & RouteIdentity<transport>): Handler<transport>
+}
+
+/**
+ * A configured route handler. Call it with the request for the two-step form: it resolves to a
+ * 402 Challenge or a paid result whose `withReceipt()` attaches the Receipt.
+ */
+export type Handler<
+  transport extends Transport.AnyTransport = Transport.Http,
+  response = MethodFn.Response<transport>,
+> = ((input: Transport.InputOf<transport>) => Promise<response>) & WithHandle<transport>
+
+/** The `handle()` method of a configured route handler. */
+export type WithHandle<transport extends Transport.AnyTransport = Transport.Http> = {
+  /**
+   * Runs the whole flow: resolves to the 402 Challenge response when payment is missing or
+   * invalid, and otherwise to the response `run` returns, with the Receipt attached. `run` is
+   * not called for the Challenge, or for a payment management request (such as a session's
+   * open or close) that the handler answers itself. With `settle: 'after-handler'`, settlement
+   * happens after `run` returns.
+   *
+   * @example
+   * ```ts
+   * export const handler = (request: Request) =>
+   *   mppx.charge({ amount: '0.1' }).handle(request, () => Response.json({ data: '...' }))
+   * ```
+   */
+  handle(
+    input: Transport.InputOf<transport>,
+    run: (
+      result: Omit<Extract<MethodFn.Response<transport>, { status: 200 }>, 'withReceipt'>,
+    ) => MaybePromise<Transport.ReceiptResponseOf<transport>>,
+  ): Promise<Transport.ChallengeOutputOf<transport> | Awaited<Transport.ReceiptOutputOf<transport>>>
 }
 /** @internal */
 export type AnyMethodFn = (options: any) => (input: any) => Promise<any>

@@ -1,0 +1,189 @@
+import { McpError } from '@modelcontextprotocol/sdk/types.js'
+import { Challenge, Credential, Mcp, Method, z } from 'mppx'
+import { Mppx, Transport } from 'mppx/server'
+import { describe, expect, test, vi } from 'vp/test'
+
+const realm = 'api.example.com'
+const secretKey = 'test-secret-key-test-secret-key-32'
+
+function createMethod<const name extends string>(
+  name: name,
+  options: { respond?: (() => Response | undefined) | undefined } = {},
+) {
+  return Method.toServer(
+    Method.from({
+      name,
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({ amount: z.string(), currency: z.string() }),
+      },
+    }),
+    {
+      async broadcast() {
+        return {
+          method: name,
+          reference: 'ref',
+          status: 'success' as const,
+          timestamp: new Date().toISOString(),
+        }
+      },
+      ...(options.respond && { respond: options.respond }),
+    },
+  )
+}
+
+const route = { amount: '1', currency: 'USD' }
+
+async function pay(
+  handler: (request: Request) => Promise<{ status: number; challenge?: unknown }>,
+  url = 'https://example.com/resource',
+) {
+  const first = await handler(new Request(url))
+  if (first.status !== 402) throw new Error('expected a challenge')
+  const challenge = Challenge.fromResponse(first.challenge as Response)
+  const credential = Credential.from({ challenge, payload: { token: 'valid' } })
+  return new Request(url, { headers: { Authorization: Credential.serialize(credential) } })
+}
+
+describe('handle', () => {
+  test('returns the 402 Challenge without running the route', async () => {
+    const mppx = Mppx.create({ methods: [createMethod('test')], realm, secretKey })
+    const run = vi.fn(() => Response.json({ ok: true }))
+
+    const response = await mppx.charge(route).handle(new Request('https://example.com/r'), run)
+
+    expect(response.status).toBe(402)
+    expect(response.headers.get('WWW-Authenticate')).toContain('Payment')
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  test('runs the route and attaches the Receipt once paid', async () => {
+    const mppx = Mppx.create({ methods: [createMethod('test')], realm, secretKey })
+    const handler = mppx.charge(route)
+    const request = await pay(handler)
+
+    const response = await handler.handle(request, () => Response.json({ ok: true }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true })
+    expect(response.headers.get('Payment-Receipt')).toBeTruthy()
+  })
+
+  test('behavior: matches the two-step form', async () => {
+    const mppx = Mppx.create({ methods: [createMethod('test')], realm, secretKey })
+    const handler = mppx.charge(route)
+    const request = await pay(handler)
+
+    const result = await handler(request.clone())
+    if (result.status !== 200) throw new Error()
+    const twoStep = result.withReceipt(new Response('ok', { status: 201 }))
+    const oneStep = await handler.handle(request, () => new Response('ok', { status: 201 }))
+
+    expect(oneStep.status).toBe(twoStep.status)
+    expect(await oneStep.text()).toBe(await twoStep.text())
+    expect(oneStep.headers.has('Payment-Receipt')).toBe(twoStep.headers.has('Payment-Receipt'))
+  })
+
+  test('behavior: passes the paid result to the route and awaits an async route', async () => {
+    const mppx = Mppx.create({ methods: [createMethod('test')], realm, secretKey })
+    const handler = mppx.charge(route)
+    const request = await pay(handler)
+
+    const response = await handler.handle(request, async (result) => {
+      await Promise.resolve()
+      return Response.json({ challenge: result.challenge?.method })
+    })
+
+    expect(await response.json()).toEqual({ challenge: 'test' })
+    expect(response.headers.get('Payment-Receipt')).toBeTruthy()
+  })
+
+  test('behavior: returns a management response without running the route', async () => {
+    const mppx = Mppx.create({
+      methods: [createMethod('test', { respond: () => new Response(null, { status: 204 }) })],
+      realm,
+      secretKey,
+    })
+    const handler = mppx.charge(route)
+    const request = await pay(handler)
+    const run = vi.fn(() => Response.json({ ok: true }))
+
+    const response = await handler.handle(request, run)
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get('Payment-Receipt')).toBeTruthy()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  test('behavior: rejects with the route error', async () => {
+    const mppx = Mppx.create({ methods: [createMethod('test')], realm, secretKey })
+    const handler = mppx.charge(route)
+    const request = await pay(handler)
+
+    await expect(
+      handler.handle(request, () => {
+        throw new Error('route failed')
+      }),
+    ).rejects.toThrow('route failed')
+  })
+
+  test('behavior: available on every handler form', async () => {
+    const alpha = createMethod('alpha')
+    const beta = createMethod('beta')
+    const mppx = Mppx.create({ methods: [alpha, beta], realm, secretKey })
+
+    const handlers = [
+      mppx.charge(route),
+      mppx['alpha/charge'](route),
+      mppx.alpha.charge(route),
+      mppx.compose([alpha, route], [beta, route]),
+    ]
+    for (const handler of handlers) {
+      expect(typeof handler.handle).toBe('function')
+      const response = await handler.handle(new Request('https://example.com/r'), () =>
+        Response.json({ ok: true }),
+      )
+      expect(response.status).toBe(402)
+    }
+
+    const handler = mppx.charge(route)
+    const response = await handler.handle(await pay(handler), () => Response.json({ ok: true }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Payment-Receipt')).toBeTruthy()
+  })
+
+  test('behavior: standalone compose() handlers have handle', async () => {
+    const alpha = createMethod('alpha')
+    const mppx = Mppx.create({ methods: [alpha], realm, secretKey })
+    const composed = Mppx.compose(mppx.charge(route))
+
+    const response = await composed.handle(
+      new Request('https://example.com/r'),
+      () => new Response(),
+    )
+
+    expect(response.status).toBe(402)
+  })
+
+  test('behavior: works with the mcp transport', async () => {
+    const method = createMethod('test')
+    const mppx = Mppx.create({ methods: [method], realm, secretKey, transport: Transport.mcpSdk() })
+    const handler = mppx.charge(route)
+    const run = vi.fn(() => ({ content: [{ type: 'text' as const, text: 'ok' }] }))
+
+    const challenged = await handler.handle({}, run)
+    expect(challenged).toBeInstanceOf(McpError)
+    expect(run).not.toHaveBeenCalled()
+
+    const data = (challenged as McpError).data as NonNullable<Mcp.ErrorObject['data']>
+    const credential = Credential.from({
+      challenge: data.challenges[0]!,
+      payload: { token: 'valid' },
+    })
+    const paid = await handler.handle({ _meta: { [Mcp.credentialMetaKey]: credential } }, run)
+
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(paid).toMatchObject({ _meta: { [Mcp.receiptMetaKey]: expect.anything() } })
+  })
+})

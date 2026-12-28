@@ -352,6 +352,25 @@ describe('Mppx type tests', () => {
     expectTypeOf(_handler._internal?.offers).toMatchTypeOf<readonly unknown[] | undefined>()
   })
 
+  test('handle returns the response a route returns, or the Challenge', () => {
+    const mppx = Mppx.create({ methods: [alphaMethod, betaMethod], realm, secretKey })
+    const route = { amount: '1', currency: 'USD', decimals: 6, recipient: '0x' }
+
+    const request = new Request('https://example.com')
+    expectTypeOf(mppx.alpha.charge(route).handle).toBeFunction()
+    expectTypeOf(mppx.alpha.charge(route).handle(request, () => Response.json({}))).toEqualTypeOf<
+      Promise<Response>
+    >()
+    expectTypeOf(mppx.charge(route).handle(request, async () => new Response())).toEqualTypeOf<
+      Promise<Response>
+    >()
+    expectTypeOf(
+      mppx.compose([alphaMethod, route], [betaMethod, route]).handle(request, () => new Response()),
+    ).toEqualTypeOf<Promise<Response>>()
+    // @ts-expect-error the route must return a response
+    mppx.alpha.charge(route).handle(request, () => 'not a response')
+  })
+
   test('static Mppx.compose accepts configured handlers', () => {
     expectTypeOf(Mppx.compose).toBeFunction()
   })

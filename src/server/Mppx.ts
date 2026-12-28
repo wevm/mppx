@@ -218,7 +218,7 @@ export function create<
     const aliasKey = mi.alias ? `${mi.name}/${mi.alias}` : undefined
     if (mi.extensions) Object.assign(fn, mi.extensions)
     Object.assign(fn, { _method: mi })
-    methodHandlers.set(mi, fn as AnyMethodFn)
+    methodHandlers.set(mi, fn as unknown as AnyMethodFn)
     if (!aliasKey || !handlers[wireKey]) handlers[wireKey] = fn
     if (aliasKey) handlers[aliasKey] = fn
   }
