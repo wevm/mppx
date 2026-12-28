@@ -226,6 +226,17 @@ export function composeHandlers(
             return undefined
           }
         }
+        const termsMatch = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
+          try {
+            return (
+              internal.name === credMethod &&
+              internal.intent === credIntent &&
+              getDispatchBindingMatch(internal, credReq) !== undefined
+            )
+          } catch {
+            return false
+          }
+        }
         const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
           bindingMatch(internal) !== undefined
         const exact = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
@@ -247,6 +258,10 @@ export function composeHandlers(
           prefer(exact) ??
           prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
           candidates[0] ??
+          // No offer accepts the Credential (for example, its Challenge was scoped to another HTTP
+          // method). The offer with the Credential's terms rejects it, so its retry Challenge is
+          // in the currency the client is paying.
+          handlers.find((handler) => getConfiguredOffers(handler).some(termsMatch)) ??
           handlers.find((handler) =>
             getConfiguredOffers(handler).some(
               (internal) => internal.name === credMethod && internal.intent === credIntent,
