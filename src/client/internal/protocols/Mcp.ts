@@ -183,8 +183,15 @@ async function parseSseJsonRpcResponse(
         parser.feed(decoder.decode())
         return message
       }
+      const remaining = maxInspectionBytes - received
+      if (value.byteLength > remaining) {
+        // An entire paid reply may precede trailing bytes in the same chunk.
+        // Never authorize a payment from a truncated discovery response.
+        if (paidId === undefined) return undefined
+        parser.feed(decoder.decode(value.subarray(0, remaining), { stream: true }))
+        return message
+      }
       received += value.byteLength
-      if (received > maxInspectionBytes) return undefined
       parser.feed(decoder.decode(value, { stream: true }))
     }
   } finally {

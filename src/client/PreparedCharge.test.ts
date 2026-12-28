@@ -28,6 +28,7 @@ async function setup(
     rejectProof?: boolean
     rejectSigning?: boolean
     signal?: AbortSignal
+    method?: string
   } = {},
 ) {
   const createCredential = vi.fn(async () => {
@@ -63,7 +64,11 @@ async function setup(
   client.on('payment.failed', failed)
   const { payment } = await client.prepareRequest(
     url,
-    options.signal ? { signal: options.signal } : undefined,
+    options.method
+      ? { method: options.method }
+      : options.signal
+        ? { signal: options.signal }
+        : undefined,
     { requirePayment: true },
   )
   return { client, createCredential, failed, payment, send }
@@ -299,6 +304,16 @@ test('a prepared charge reports the terms a same-ID Credential pays', async () =
   expect(event.error.challenge.request).toEqual({ amount: '2' })
 })
 
+test('prepared charge: a paid HEAD cannot disambiguate a bodiless 402', async () => {
+  const { failed, payment, send } = await setup({ method: 'HEAD' })
+  send.mockResolvedValueOnce(new Response(null, { status: 402 }))
+  const response = await payment.pay()
+  expect(response.status).toBe(402)
+  expect(response.body).toBeNull()
+  expect(failed).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
 test.each(['reset', 'truncated'])('prepared charge: unreadable 402 problem (%s)', async (mode) => {
   const { failed, payment, send } = await setup()
   const cause = new Error('reset')
@@ -345,6 +360,7 @@ test.each([
   { id: 1, mode: 'cancel', reports: 0 },
   { id: 1, mode: 'delayed-json', reports: 1 },
   { id: 1, mode: 'ping', reports: 1 },
+  { id: 1, mode: 'boundary', reports: 1 },
   { id: 1, mode: 'reconcile', reports: 1 },
   { id: 2, mode: 'progress', reports: 0 },
   { id: 1, mode: 'push', reports: 1 },
@@ -369,6 +385,8 @@ test.each([
   let reply = message(id, mode === 'push' ? { challenges: [offer] } : { problem })
   if (mode === 'progress')
     reply = new Response(`data: ${progress}\n\ndata: ${event}\n\n`, { headers })
+  if (mode === 'boundary')
+    reply = new Response(`data: ${event}\n\n:${'x'.repeat(1024 * 1024)}\n\n`, { headers })
   if (mode === 'ping') {
     const ping = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
     const other = JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} })
@@ -480,7 +498,8 @@ test.each([
     return
   }
   if (mode.endsWith('reset')) await expect(response.text()).rejects.toThrow('reset')
-  else if (mode === 'progress' || mode === 'ping') expect(await response.text()).toContain(event)
+  else if (mode === 'progress' || mode === 'ping' || mode === 'boundary')
+    expect(await response.text()).toContain(event)
   else expect(await response.json()).toMatchObject({ id })
   release()
   if (reports) await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(reports))

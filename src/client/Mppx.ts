@@ -75,7 +75,7 @@ export declare namespace PreparedRequest {
     PreparedPayment<methods, Transport.Transport<RequestInit, Response>> & {
       /**
        * Creates and sends a credential to the prepared request without following redirects.
-       * For a charge, a transport error, 5xx or 402 carrying a Receipt or payment-outcome-unknown notifies
+       * For a charge, a transport error, 5xx, paid HEAD 402, or 402 with a Receipt or payment-outcome-unknown notifies
        * `payment.failed` observers with a `PaymentOutcomeUnknownError`, as does any 402 or
        * identity proof failure after a push payment was broadcast. This includes an
        * unknown outcome in a matching MCP-over-HTTP reply. The caller still
@@ -603,6 +603,7 @@ export function create<
           } else if (response.status >= 500 || response.status === 402) {
             const uncertain =
               response.status >= 500 ||
+              paidRequest.method === 'HEAD' ||
               response.headers.has(Constants.Headers.paymentReceipt) ||
               Spend.readReceipt(response) !== undefined ||
               broadcast !== undefined
