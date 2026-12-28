@@ -245,8 +245,8 @@ importers:
         specifier: ^1.66.1
         version: 1.66.1
       '@stripe/agent-identity':
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: 0.3.1
+        version: 0.3.1
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -2974,8 +2974,8 @@ packages:
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
 
-  '@stripe/agent-identity@0.3.0':
-    resolution: {integrity: sha512-tGaiUa8ylSeaLbQ5VuV9UP9y8n8GAuaG/Hl8tc5zp5qI5i3Bv7f9bYaptpN7BrddMUMbViOQj7g73fzatCJ4jw==}
+  '@stripe/agent-identity@0.3.1':
+    resolution: {integrity: sha512-Hhe+lmgIxl311YMUqnFBblT9Cs/ynZ7j/2/q5E3/Fyy+0CyVH3CdrAp5fFe1y/yL2glbH8ducms+GrPm3SJ++Q==}
     engines: {node: '>=22.0.0'}
 
   '@stripe/stripe-js@9.17.0':
@@ -7526,7 +7526,7 @@ snapshots:
 
   '@speed-highlight/core@1.2.24': {}
 
-  '@stripe/agent-identity@0.3.0':
+  '@stripe/agent-identity@0.3.1':
     dependencies:
       jose: 6.2.12
 
