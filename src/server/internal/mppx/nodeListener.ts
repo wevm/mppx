@@ -47,7 +47,7 @@ export function toNodeListener(
   options?: Request.NodeConversionOptions | undefined,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<MethodFn.Response<any>> {
   return async (req, res) => {
-    let result: MethodFn.Response<any>
+    let input: globalThis.Request
     try {
       const incoming = Request.fromNodeListener(req, res, options)
       // Reads the body before the handler, to enforce its size limit, and hands the handler a
@@ -56,26 +56,18 @@ export function toNodeListener(
         ? await new globalThis.Response(incoming.body).arrayBuffer().catch(() => undefined)
         : undefined
       await Request.waitForBody(incoming)
-      result = await handler(
-        body ? RequestLine.copy(incoming, new globalThis.Request(incoming, { body })) : incoming,
-      )
+      input = body
+        ? RequestLine.copy(incoming, new globalThis.Request(incoming, { body }))
+        : incoming
     } catch (error) {
-      if (
-        !(error instanceof Request.RequestBodyTooLargeError) &&
-        !(error instanceof Request.UntrustedHostError)
-      )
-        throw error
-      const untrusted = error instanceof Request.UntrustedHostError
-      const response = new globalThis.Response(
-        untrusted ? 'Misdirected Request' : 'Payload Too Large',
-        {
-          status: untrusted ? 421 : 413,
-          headers: { 'Content-Type': 'text/plain' },
-        },
-      )
+      // The request couldn't be read: answer it here rather than rejecting, so a server that
+      // awaits this listener without a catch keeps running.
+      const response = requestErrorResponse(req, error)
       await NodeListener.sendResponse(res, response)
       return { challenge: response, status: 402 }
     }
+
+    const result: MethodFn.Response<any> = await handler(input)
 
     if (result.status === 402) {
       await NodeListener.sendResponse(res, result.challenge as globalThis.Response)
@@ -107,6 +99,22 @@ export function toNodeListener(
 
     return result
   }
+}
+
+/** Fetch can't represent these methods, so a request using one can't reach the handler. */
+const unsupportedMethods = new Set(['CONNECT', 'TRACE', 'TRACK'])
+
+/** The response to a request `toNodeListener` couldn't read. */
+function requestErrorResponse(req: IncomingMessage, error: unknown): globalThis.Response {
+  const [status, text]: [number, string] =
+    error instanceof Request.UntrustedHostError
+      ? [421, 'Misdirected Request']
+      : error instanceof Request.RequestBodyTooLargeError
+        ? [413, 'Payload Too Large']
+        : unsupportedMethods.has(req.method?.toUpperCase() ?? '')
+          ? [405, 'Method Not Allowed']
+          : [400, 'Bad Request']
+  return new globalThis.Response(text, { status, headers: { 'Content-Type': 'text/plain' } })
 }
 
 async function getManagementResponse(result: {
