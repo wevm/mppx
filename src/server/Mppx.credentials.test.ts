@@ -1,4 +1,5 @@
 import * as http from 'node:http'
+import * as net from 'node:net'
 
 import { BodyDigest, Challenge, Constants, Credential, Errors, Method, z } from 'mppx'
 import { Mppx } from 'mppx/server'
@@ -97,6 +98,55 @@ test('Mppx.toNodeListener answers repeated Authorization field lines with 400', 
     })
     expect(status).toBe(400)
     expect(verify).not.toHaveBeenCalled()
+  } finally {
+    server.close()
+  }
+})
+
+test('Mppx.toNodeListener answers a method Fetch cannot represent with 405', async () => {
+  const handler = vi.fn()
+  const listener = Mppx.toNodeListener(handler as never)
+  const server = await Http.createServer(async (req, res) => {
+    const result = await listener(req, res)
+    if (result.status !== 402) res.end('OK')
+  })
+  try {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const request = http.request(server.url, { method: 'TRACE' }, (response) => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+      request.on('error', reject)
+      request.end()
+    })
+    expect(status).toBe(405)
+    expect(handler).not.toHaveBeenCalled()
+  } finally {
+    server.close()
+  }
+})
+
+test('Mppx.toNodeListener resolves when the client aborts the request body', async () => {
+  const handler = vi.fn()
+  const listener = Mppx.toNodeListener(handler as never)
+  let settled!: (value: unknown) => void
+  const outcome = new Promise((resolve) => {
+    settled = resolve
+  })
+  const server = await Http.createServer((req, res) => {
+    listener(req, res).then(
+      (result) => settled({ status: result.status }),
+      (error) => settled({ error }),
+    )
+  })
+  try {
+    const socket = net.connect(server.port, '127.0.0.1')
+    await new Promise((resolve) => socket.once('connect', resolve))
+    socket.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\npartial')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    socket.destroy()
+    expect(await outcome).toEqual({ status: 402 })
+    expect(handler).not.toHaveBeenCalled()
   } finally {
     server.close()
   }
