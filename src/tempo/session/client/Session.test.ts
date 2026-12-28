@@ -1174,6 +1174,29 @@ describe('precompile client session', () => {
     expect(openDeposit(payload)).toBe(500n)
   })
 
+  test('parses maxDeposit in the decimals of the signing chain for a string chainId', async () => {
+    const method = session({
+      account,
+      currencies: [
+        defineToken({ addresses: { 4217: descriptor.token }, decimals: 18 }),
+        defineToken({ addresses: { 42431: descriptor.token }, decimals: 2 }),
+      ],
+      maxDeposit: '5',
+      getClient: () => client,
+    })
+    const payload = deserialize(
+      await method.createCredential({
+        challenge: makeChallenge({
+          suggestedDeposit: '1000',
+          methodDetails: { chainId: '4217', escrowContract: tip20ChannelEscrow },
+        } as never),
+        context: {},
+      }),
+    )
+
+    expect(openDeposit(payload)).toBe(500n)
+  })
+
   test('rejects a chainless challenge whose token is not on the signing chain', async () => {
     const method = session({
       account,

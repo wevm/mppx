@@ -271,7 +271,7 @@ export function session(parameters: session.Parameters = {}) {
   const resolveAmounts = (request: SpendingRequest, chainId?: number | undefined) => {
     const matched = policy.currencies
       ? Currency.find(policy.currencies, request.currency, {
-          chainId: request.methodDetails?.chainId ?? chainId ?? policy.chainId,
+          chainId: readChainId(request) ?? chainId ?? policy.chainId,
           decimals: decimalsParameter,
         })
       : undefined
