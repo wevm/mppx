@@ -47,6 +47,29 @@ import type { ConfiguredHandler, MethodFn } from './types.js'
 
 type ReceiptWrapper = (response?: unknown) => unknown
 
+/**
+ * Adds `handle()` to a route handler: it returns the 402 Challenge, returns a payment management
+ * response (such as a session's) without running the route, and otherwise runs the route and
+ * attaches the Receipt to its response.
+ * @internal
+ */
+export function withHandle<handler extends (input: any) => Promise<any>>(
+  handler: handler,
+): handler & { handle: (input: any, run: (result: any) => any) => Promise<any> } {
+  return Object.assign(handler, {
+    async handle(input: any, run: (result: any) => any) {
+      const result = await handler(input)
+      if (result.status === 402) return result.challenge
+      try {
+        return await result.withReceipt()
+      } catch (error) {
+        if (!isMissingReceiptResponseError(error)) throw error
+      }
+      return result.withReceipt(await run(result))
+    },
+  })
+}
+
 const streamingReceiptWrappers = new WeakSet<ReceiptWrapper>()
 const deferredReceiptWrappers = new WeakSet<ReceiptWrapper>()
 
@@ -1146,7 +1169,7 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
       } as unknown as MethodFn.Response
     }
 
-    return Object.assign(handler, { _internal: internal })
+    return withHandle(Object.assign(handler, { _internal: internal }))
   }) as createMethodFn.ReturnType
 }
 
