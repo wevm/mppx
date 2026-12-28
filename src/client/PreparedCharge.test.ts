@@ -341,6 +341,9 @@ test.each([
   { id: 2, mode: 'json', reports: 0 },
   { id: 1, mode: 'progress', reports: 1 },
   { id: 1, mode: 'stream', reports: 1 },
+  { id: 1, mode: 'delayed', reports: 1 },
+  { id: 1, mode: 'cancel', reports: 0 },
+  { id: 1, mode: 'delayed-json', reports: 1 },
   { id: 1, mode: 'ping', reports: 1 },
   { id: 1, mode: 'reconcile', reports: 1 },
   { id: 2, mode: 'progress', reports: 0 },
@@ -372,19 +375,23 @@ test.each([
     reply = new Response(`data: ${ping}\n\ndata: ${other}\n\ndata: ${event}\n\n`, { headers })
   }
   let finish: (() => void) | undefined
-  if (mode === 'stream')
+  const cancel = vi.fn()
+  if (mode === 'stream' || mode === 'cancel' || mode.startsWith('delayed'))
     reply = new Response(
       new ReadableStream({
+        cancel,
         start(controller) {
           const encoder = new TextEncoder()
-          controller.enqueue(encoder.encode(`data: ${progress}\n\n`))
+          if (mode !== 'delayed-json') controller.enqueue(encoder.encode(`data: ${progress}\n\n`))
           finish = () => {
-            controller.enqueue(encoder.encode(`data: ${event}\n\n`))
+            controller.enqueue(
+              encoder.encode(mode === 'delayed-json' ? event : `data: ${event}\n\n`),
+            )
             controller.close()
           }
         },
       }),
-      { headers },
+      { headers: mode === 'delayed-json' ? { 'Content-Type': 'application/json' } : headers },
     )
   if (mode === 'payment-500') reply = message(id, { httpStatus: 500, challenges: [offer] })
   if (mode === 'empty-503') reply = message(id, { httpStatus: 503, challenges: [] })
@@ -442,7 +449,27 @@ test.each([
     release = resolve
   })
   if (mode === 'reconcile') client.on('payment.failed', () => consumed)
+  if (mode.startsWith('delayed')) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const response = await payment.pay()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(failed).not.toHaveBeenCalled()
+      finish!()
+      expect(await response.text()).toContain(event)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1))
+    return
+  }
   const response = await payment.pay()
+  if (mode === 'cancel') {
+    await response.body!.cancel()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(failed).not.toHaveBeenCalled()
+    return
+  }
   if (finish) {
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
     expect((await reader.read()).value).toContain(progress)

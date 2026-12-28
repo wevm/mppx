@@ -152,14 +152,10 @@ function paymentRequiredChallenges(
 }
 
 async function parseSseJsonRpcResponse(
-  response: Response,
+  reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
   paidId?: string | number,
 ): Promise<Mcp.Response | undefined> {
-  const reader = response.clone().body?.getReader()
   if (!reader) return undefined
-
-  const timeout =
-    paidId !== undefined ? setTimeout(() => void reader.cancel().catch(() => {}), 2_000) : undefined
   const decoder = new TextDecoder()
   let received = 0
   let dataEventSeen = false
@@ -192,21 +188,16 @@ async function parseSseJsonRpcResponse(
       parser.feed(decoder.decode(value, { stream: true }))
     }
   } finally {
-    clearTimeout(timeout)
     void reader.cancel().catch(() => {})
   }
 }
 
 /** Reads only a bounded JSON response, leaving the caller's stream untouched. */
 async function parseJsonResponse(
-  response: Response,
+  reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
   observePaid = false,
 ): Promise<Mcp.Response | undefined> {
-  const reader = response.clone().body?.getReader()
   if (!reader) return undefined
-  const timeout = observePaid
-    ? setTimeout(() => void reader.cancel().catch(() => {}), 2_000)
-    : undefined
   const decoder = new TextDecoder()
   let received = 0
   let text = ''
@@ -222,7 +213,6 @@ async function parseJsonResponse(
     if (observePaid && !(error instanceof SyntaxError)) throw error
     return undefined
   } finally {
-    clearTimeout(timeout)
     // A tee's cancellation can wait for the original stream; do not await it.
     void reader.cancel().catch(() => {})
   }
@@ -235,8 +225,10 @@ function parseJsonRpcResponse(response: Response): Promise<Mcp.Response | undefi
   const promise = (async (): Promise<Mcp.Response | undefined> => {
     const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
     if (Number(response.headers.get('content-length')) > maxInspectionBytes) return undefined
-    if (contentType.includes('application/json')) return parseJsonResponse(response)
-    if (contentType.includes('text/event-stream')) return parseSseJsonRpcResponse(response)
+    if (contentType.includes('application/json'))
+      return parseJsonResponse(response.clone().body?.getReader())
+    if (contentType.includes('text/event-stream'))
+      return parseSseJsonRpcResponse(response.clone().body?.getReader())
     return undefined
   })()
   responseCache.set(response, promise)
@@ -300,16 +292,55 @@ export async function problemType(
   return messageProblemType(message)
 }
 
-/** Inspect a paid reply for observers, never to authorize another payment. */
-export async function preparedOutcome(response: Response, request: RequestInit) {
+/** Follow a paid MCP reply until the matching result, byte limit or caller cancellation. */
+export function observePrepared(
+  response: Response,
+  request: RequestInit,
+  notify: (outcome: ReturnType<typeof preparedOutcome>, cause?: unknown) => Promise<void>,
+): Response {
   const id = mcpHttpRequestId(request)
-  if (id === undefined) return undefined
-  const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
-  let message
-  if (contentType.includes('text/event-stream'))
-    message = await parseSseJsonRpcResponse(response, id)
-  else if (contentType.includes('application/json'))
-    message = await parseJsonResponse(response, true)
+  if (id === undefined || !response.body) return response
+  const type = response.headers.get('content-type')?.toLowerCase() ?? ''
+  const sse = type.includes('text/event-stream')
+  if (!sse && !type.includes('application/json')) return response
+
+  // A slow tool can still report a payment error. Don't use a wall-clock
+  // cutoff, and don't let the inspection branch keep a cancelled request alive.
+  const observer = response.clone().body!.getReader()
+  const caller = response.body.getReader()
+  let cancelled = false
+  const message = sse ? parseSseJsonRpcResponse(observer, id) : parseJsonResponse(observer, true)
+  void message
+    .then(
+      (reply) => {
+        if (!cancelled) return notify(preparedOutcome(reply, id))
+      },
+      (cause) => {
+        if (!cancelled) return notify(undefined, cause)
+      },
+    )
+    .catch(() => {})
+
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const chunk = await caller.read()
+      if (cancelled) return
+      if (chunk.done) controller.close()
+      else controller.enqueue(chunk.value)
+    },
+    cancel(reason) {
+      cancelled = true
+      void observer.cancel(reason).catch(() => {})
+      return caller.cancel(reason)
+    },
+  })
+  const result = new Response(body, response)
+  for (const key of ['redirected', 'type', 'url'] as const)
+    Object.defineProperty(result, key, { value: response[key] })
+  return result
+}
+
+function preparedOutcome(message: Mcp.Response | undefined, id: string | number) {
   if (!message || message.id !== id) return undefined
   if ('result' in message && message.result?._meta?.[Mcp.receiptMetaKey]) return undefined
   // The server also uses standard JSON-RPC codes for internal payment errors
