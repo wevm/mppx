@@ -623,14 +623,17 @@ export function create<
               .includes('application/problem+json')
             if (!uncertain && !problem) return response
             // Bound the problem read and release the connection before notifying observers.
+            const original = response
             try {
               response = await Fetch.bufferErrorBody(response)
-            } catch {
-              if (uncertain) await report(response)
+            } catch (cause) {
+              await report(response, cause)
               return response
             }
+            // A truncated problem cannot rule out a settled payment either.
             if (
               uncertain ||
+              response !== original ||
               (await Fetch.responseProblemType(response, undefined)) ===
                 Fetch.paymentOutcomeUnknownType
             )

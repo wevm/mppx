@@ -299,6 +299,28 @@ test('a prepared charge reports the terms a same-ID Credential pays', async () =
   expect(event.error.challenge.request).toEqual({ amount: '2' })
 })
 
+test.each(['reset', 'truncated'])('prepared charge: unreadable 402 problem (%s)', async (mode) => {
+  const { failed, payment, send } = await setup()
+  const cause = new Error('reset')
+  const body =
+    mode === 'reset'
+      ? new ReadableStream({ start: (controller) => controller.error(cause) })
+      : 'x'.repeat(65537)
+  send.mockResolvedValueOnce(
+    new Response(body, { status: 402, headers: { 'Content-Type': 'application/problem+json' } }),
+  )
+  const response = await payment.pay()
+  expect(response.status).toBe(402)
+  expect(failed).toHaveBeenCalledOnce()
+  const { error } = failed.mock.calls[0]![0]
+  expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+  if (mode === 'reset') {
+    expect(error.cause).toBe(cause)
+    await expect(response.text()).rejects.toBe(cause)
+  } else expect(response.headers.get('Mppx-Body-Truncated')).toBe('true')
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
 test('prepared charge: reports an unknown outcome without a receipt and preserves the problem', async () => {
   const { failed, payment, send } = await setup()
   const problem = { type: 'https://paymentauth.org/problems/payment-outcome-unknown' }
