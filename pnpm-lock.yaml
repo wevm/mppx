@@ -278,14 +278,14 @@ importers:
         specifier: 2.33.0
         version: 2.33.0(bufferutil@4.1.0)(express@5.3.0(supports-color@10.2.2))(mppx@+)(typescript@7.1.2)(utf-8-validate@5.0.10)
       '@x402/hono':
-        specifier: 2.33.0
-        version: 2.33.0(bufferutil@4.1.0)(hono@4.13.26)(typescript@7.1.2)(utf-8-validate@5.0.10)
+        specifier: 2.34.0
+        version: 2.34.0(bufferutil@4.1.0)(hono@4.13.26)(typescript@7.1.2)(utf-8-validate@5.0.10)
       '@x402/mcp':
-        specifier: 2.33.0
-        version: 2.33.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)
+        specifier: 2.34.0
+        version: 2.34.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)
       '@x402/next':
-        specifier: 2.33.0
-        version: 2.33.0(bufferutil@4.1.0)(next@16.5.3(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(typescript@7.1.2)(utf-8-validate@5.0.10)
+        specifier: 2.34.0
+        version: 2.34.0(bufferutil@4.1.0)(next@16.5.3(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(typescript@7.1.2)(utf-8-validate@5.0.10)
       browserslist:
         specifier: ^4.30.0
         version: 4.30.0
@@ -314,8 +314,8 @@ importers:
         specifier: 4.13.26
         version: 4.13.26
       incur:
-        specifier: ^0.12.1
-        version: 0.12.1
+        specifier: ^0.13.0
+        version: 0.13.0
       isows:
         specifier: ^1.0.8
         version: 1.0.8(ws@8.23.4(bufferutil@4.1.0)(utf-8-validate@5.0.10))
@@ -329,8 +329,8 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
       pkg-pr-new:
-        specifier: 0.0.95
-        version: 0.0.95
+        specifier: 0.0.96
+        version: 0.0.96
       playwright:
         specifier: ^1.66.1
         version: 1.66.1
@@ -3571,6 +3571,9 @@ packages:
   '@x402/core@2.33.0':
     resolution: {integrity: sha512-F25PMAxQjcxvqg9ZqpQlyevOhvY2nRRkXBaRIP02wnG2fmVKjEMjChW3t22QBom8HmLolUJf3JfKNW+BmjPqHA==}
 
+  '@x402/core@2.34.0':
+    resolution: {integrity: sha512-4cOv3NfmNOpiLVMY5H8EYPFOI6OXKds0DMZNlJX5jKkkO+352EoZjyUhsxMqTE0zXa5AQsFhby/a37o5gFJbtg==}
+
   '@x402/evm@2.33.0':
     resolution: {integrity: sha512-za5gmNht9+ku4rbH1ikWzsPVSyzptJuUFULsDd3rpIpYFl+tD1nmEgRV5jxJYbTxd32aSPXm6yeV+Kzp6h9AiA==}
 
@@ -3586,22 +3589,25 @@ packages:
   '@x402/extensions@2.33.0':
     resolution: {integrity: sha512-8zpSf5ooIgUdGrS2IwmNnUS6LY/L5zqkMlu3bDwbCsTPHKFPVPs1P6S6YJEZ8KFAENVL7EBOCBEXhGhCicyKOg==}
 
-  '@x402/hono@2.33.0':
-    resolution: {integrity: sha512-HKNOxBAgwPyrKd9DI+Rs3JOREs9gp50ECNFmYrpLyNhP8qAvdu6M8QYPJrVu/b8Uwjvl4WVXaBkbzs9XypPAOA==}
+  '@x402/extensions@2.34.0':
+    resolution: {integrity: sha512-pNRYp9BYZtYblXpFKPRdk3K4zV3joNT/4wI2XVSvJsa+eVv9TXtMw7+WwK6Pk1IeqYx10QqxHn41B3xfu72Czg==}
+
+  '@x402/hono@2.34.0':
+    resolution: {integrity: sha512-XwWB37MFEy1darVsaTNe/mXmKHFJKOv9sLxlVCpN00NoLTh7/EzPFN+hQGNsThRZWZDhmomWWpdIRCTK1gUYAg==}
     peerDependencies:
-      '@x402/paywall': ^2.33.0
+      '@x402/paywall': ^2.34.0
       hono: 4.13.26
     peerDependenciesMeta:
       '@x402/paywall':
         optional: true
 
-  '@x402/mcp@2.33.0':
-    resolution: {integrity: sha512-7u0owSnLKagELJMGrUdcFnU3Fy1QkiL2A5aUzlSBWx6zErRSyltpjiIJWeDG5xuNI4buPrDfUWZYNegcBP1XYg==}
+  '@x402/mcp@2.34.0':
+    resolution: {integrity: sha512-nzZzs6krSeYe1qagcBUpPWtewPiS4mI43GY4u4mhBm6TH2RF6VqFCEsZ9OfcVN7mOKanU0W9LquqYIb59uyHMA==}
 
-  '@x402/next@2.33.0':
-    resolution: {integrity: sha512-GtKsqGx2H0UXRlIS76TtQWVo6jitI19OFtsxk7Vp9NhyaHcTjR3Fg2iexBPrA1Vc7ULnE0wKGM5oFU7igGuR9Q==}
+  '@x402/next@2.34.0':
+    resolution: {integrity: sha512-qh9ZLFZEH4UgtZt2xQD3vFvk9nT29A5dSwxHj8KvZiUPP69C8OLxaGuwZEluYAUA+2xrbFwci98GuWEr/5yI6w==}
     peerDependencies:
-      '@x402/paywall': ^2.33.0
+      '@x402/paywall': ^2.34.0
       next: '>=16.4.6'
     peerDependenciesMeta:
       '@x402/paywall':
@@ -4505,8 +4511,8 @@ packages:
     resolution: {integrity: sha512-JmXMZ6wuvDmLiHEml9ykzqO6lwFbof0GG4IkcGaENdCRDDmMVnny7s5HsIgHCbaq0w2MyPhDqkhTUgS2LU2PHA==}
     engines: {node: '>=0.8.19'}
 
-  incur@0.12.1:
-    resolution: {integrity: sha512-y5atxNsiBf2nSBbz2GLtdcn0KZ9fOXQjhepCy+/IAvYpPc6e55ZaQdpWpI9Do2sYUczsAq+RQ8+8NJFrIlT4JA==}
+  incur@0.13.0:
+    resolution: {integrity: sha512-dWW7LdDDtsgPyxjtAXUE+gzVrS8Ml3KdXNg+xiwRsnu9bEgU45GmfmrDqb3IJN6Ktc2twxtFtU6Syb2321uL/g==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -5041,8 +5047,8 @@ packages:
     resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
     engines: {node: '>=16.20.0'}
 
-  pkg-pr-new@0.0.95:
-    resolution: {integrity: sha512-rpuo5k4FIEHW7A84KBGE4iNTbBxX1+ehtKSKOeRXWuxdIEQCOhSg1X8Wop0Hpn+/YYH1AoKTkHg7RZqsdsZ2zQ==}
+  pkg-pr-new@0.0.96:
+    resolution: {integrity: sha512-Bf+yC07plGl4//ojB/w8JM15+k+EXU7t5dfDTgOo5sNCAM9Ap7ZLQ9CKnqG4Pt5MuY3iIA/lc0iDz8ARJSDI9w==}
     hasBin: true
 
   playwright-core@1.66.1:
@@ -8033,6 +8039,10 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
+  '@x402/core@2.34.0':
+    dependencies:
+      zod: 4.6.7
+
   '@x402/evm@2.33.0(bufferutil@4.1.0)(mppx@+)(typescript@7.1.2)(utf-8-validate@5.0.10)':
     dependencies:
       '@x402/core': 2.33.0
@@ -8074,10 +8084,28 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@x402/hono@2.33.0(bufferutil@4.1.0)(hono@4.13.26)(typescript@7.1.2)(utf-8-validate@5.0.10)':
+  '@x402/extensions@2.34.0(bufferutil@4.1.0)(typescript@7.1.2)(utf-8-validate@5.0.10)':
     dependencies:
-      '@x402/core': 2.33.0
-      '@x402/extensions': 2.33.0(bufferutil@4.1.0)(mppx@+)(typescript@7.1.2)(utf-8-validate@5.0.10)
+      '@noble/curves': 1.9.7
+      '@scure/base': 1.2.6
+      '@signinwithethereum/siwe': 4.2.1(viem@2.57.19(bufferutil@4.1.0)(mppx@+)(typescript@7.1.2)(utf-8-validate@5.0.10)(zod@4.6.7))
+      '@x402/core': 2.34.0
+      ajv: 8.18.0
+      jose: 5.10.0
+      tweetnacl: 1.0.3
+      viem: 2.57.19(bufferutil@4.1.0)(mppx@+)(typescript@7.1.2)(utf-8-validate@5.0.10)(zod@4.6.7)
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - bufferutil
+      - ethers
+      - mppx
+      - typescript
+      - utf-8-validate
+
+  '@x402/hono@2.34.0(bufferutil@4.1.0)(hono@4.13.26)(typescript@7.1.2)(utf-8-validate@5.0.10)':
+    dependencies:
+      '@x402/core': 2.34.0
+      '@x402/extensions': 2.34.0(bufferutil@4.1.0)(typescript@7.1.2)(utf-8-validate@5.0.10)
       hono: 4.13.26
     transitivePeerDependencies:
       - bufferutil
@@ -8086,19 +8114,19 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@x402/mcp@2.33.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)':
+  '@x402/mcp@2.34.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)':
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.3(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7)
-      '@x402/core': 2.33.0
+      '@x402/core': 2.34.0
       zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - supports-color
 
-  '@x402/next@2.33.0(bufferutil@4.1.0)(next@16.5.3(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(typescript@7.1.2)(utf-8-validate@5.0.10)':
+  '@x402/next@2.34.0(bufferutil@4.1.0)(next@16.5.3(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(typescript@7.1.2)(utf-8-validate@5.0.10)':
     dependencies:
-      '@x402/core': 2.33.0
-      '@x402/extensions': 2.33.0(bufferutil@4.1.0)(mppx@+)(typescript@7.1.2)(utf-8-validate@5.0.10)
+      '@x402/core': 2.34.0
+      '@x402/extensions': 2.34.0(bufferutil@4.1.0)(typescript@7.1.2)(utf-8-validate@5.0.10)
       next: 16.5.3(@opentelemetry/api@1.9.1)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
     transitivePeerDependencies:
       - bufferutil
@@ -9020,7 +9048,7 @@ snapshots:
 
   imurmurhash@0.1.4: {}
 
-  incur@0.12.1:
+  incur@0.13.0:
     dependencies:
       '@cfworker/json-schema': 4.1.1
       '@modelcontextprotocol/server': 2.5.0
@@ -9562,7 +9590,7 @@ snapshots:
 
   pkce-challenge@5.0.1: {}
 
-  pkg-pr-new@0.0.95: {}
+  pkg-pr-new@0.0.96: {}
 
   playwright-core@1.66.1: {}
 
