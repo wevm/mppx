@@ -228,13 +228,10 @@ export function composeHandlers(
         }
         const termsMatch = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
           try {
-            return (
-              internal.name === credMethod &&
-              internal.intent === credIntent &&
-              getDispatchBindingMatch(internal, credReq) !== undefined
-            )
+            if (internal.name !== credMethod || internal.intent !== credIntent) return undefined
+            return getDispatchBindingMatch(internal, credReq)
           } catch {
-            return false
+            return undefined
           }
         }
         const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
@@ -257,17 +254,29 @@ export function composeHandlers(
           prefer((internal) => exact(internal) && internal._paymentCheck !== undefined) ??
           prefer(exact) ??
           prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
-          candidates[0] ??
-          // No offer accepts the Credential (for example, its Challenge was scoped to another HTTP
-          // method). The offer with the Credential's terms rejects it, so its retry Challenge is
-          // in the currency the client is paying.
-          handlers.find((handler) => getConfiguredOffers(handler).some(termsMatch)) ??
-          handlers.find((handler) =>
-            getConfiguredOffers(handler).some(
-              (internal) => internal.name === credMethod && internal.intent === credIntent,
-            ),
-          )
+          candidates[0]
         if (match) return call(match)
+
+        // No offer accepts the Credential (for example, its Challenge was scoped to another HTTP
+        // method). The offer with the Credential's terms rejects it, an exact match first, so its
+        // retry Challenge is for the offer the client is paying. An offer that can't be made for
+        // this request is skipped, and the 402 below answers when none is left.
+        const withOffer = (
+          predicate: (internal: ReturnType<typeof getConfiguredOffers>[number]) => boolean,
+        ) => handlers.filter((handler) => getConfiguredOffers(handler).some(predicate))
+        const fallbacks = new Set([
+          ...withOffer((internal) => termsMatch(internal) === 'exact'),
+          ...withOffer((internal) => termsMatch(internal) !== undefined),
+          ...withOffer(
+            (internal) => internal.name === credMethod && internal.intent === credIntent,
+          ),
+        ])
+        for (const handler of fallbacks)
+          try {
+            return await call(handler)
+          } catch (error) {
+            if (!(error instanceof Errors.OfferUnavailableError)) throw error
+          }
       }
 
       // Unrecognized or malformed credentials still use the currently eligible

@@ -6,6 +6,7 @@ import * as Credential from '../Credential.js'
 import * as Mcp from '../Mcp.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
+import * as RequestBody from './internal/requestBody.js'
 import * as Scope from './internal/scope.js'
 import * as Mppx from './Mppx.js'
 import * as Transport from './Transport.js'
@@ -130,6 +131,80 @@ test('a credential scoped to another route is rejected with a challenge in its c
     expect(methods[1 - index]!.broadcast).not.toHaveBeenCalled()
     vi.clearAllMocks()
   }
+})
+
+test('a credential scoped to another route is rejected by the offer that pins its terms', async () => {
+  const pinned = Method.from({
+    name: 'test',
+    intent: 'charge',
+    schema: {
+      credential: { payload: z.object({ token: z.string() }) },
+      request: z.object({
+        amount: z.string(),
+        currency: z.string(),
+        chainId: z.optional(z.number()),
+      }),
+    },
+  })
+  const method = Method.toServer<typeof pinned, { currency: string }>(pinned, {
+    defaults: { currency: 'B' },
+    broadcast: vi.fn(async () => ({
+      method: 'test',
+      status: 'success' as const,
+      reference: 'B',
+      timestamp: new Date().toISOString(),
+    })),
+  })
+  const server = Mppx.create({ methods: [method], secretKey })
+  const route = server.compose([method, { amount: '1' }], [method, { amount: '1', chainId: 42431 }])
+  const request = (verb: string, headers: HeadersInit = {}) =>
+    Scope.attach(new Request('https://example.com', { method: verb, headers }), `${verb} /`)
+  const offered = await route(request('GET'))
+  if (offered.status !== 402) throw new Error('Expected payment offers')
+  const challenge = Challenge.fromResponseList(offered.challenge)[1]!
+  expect(challenge.request.chainId).toBe(42431)
+  const authorization = Credential.serialize(
+    Credential.from({ challenge, payload: { token: 'fixture' } }),
+  )
+  const rejected = await route(request('POST', { authorization }))
+  if (rejected.status !== 402) throw new Error('Expected a retry challenge')
+  expect(
+    Challenge.fromResponseList(rejected.challenge).map(({ request }) => request.chainId),
+  ).toEqual([42431])
+})
+
+test('a credential scoped to another route is rejected with a 402 when its offer needs an unavailable body', async () => {
+  const methods = fixture()
+  const server = Mppx.create({ methods: [methods], secretKey })
+  const route = server.compose(
+    [methods[0]!, { amount: '1' }],
+    [methods[1]!, { amount: '1', digest: true }],
+  )
+  const offered = await route(
+    Scope.attach(new Request('https://example.com', { method: 'GET' }), 'GET /'),
+  )
+  if (offered.status !== 402) throw new Error('Expected payment offers')
+  const challenge = Challenge.fromResponseList(offered.challenge).find(
+    ({ request }) => request.currency === 'B',
+  )!
+  const authorization = Credential.serialize(
+    Credential.from({ challenge, payload: { token: 'fixture' } }),
+  )
+  const rejected = await route(
+    Scope.attach(
+      RequestBody.markUnavailable(
+        new Request('https://example.com', {
+          method: 'POST',
+          body: '{"a":1}',
+          headers: { authorization },
+        }),
+        'The request body reached mppx only as a parsed value.',
+      ),
+      'POST /',
+    ),
+  )
+  expect(rejected.status).toBe(402)
+  for (const method of methods) expect(method.broadcast).not.toHaveBeenCalled()
 })
 
 test('standalone verification selects the matching configured currency', async () => {
