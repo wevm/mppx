@@ -1,5 +1,14 @@
 # mppx
 
+## 0.24.3
+
+### Patch Changes
+
+- 10ac99e: Fixed Tempo charge recovery to return `verification-failed` when a mined transfer was already counted. Ordinary replays still return `invalid-challenge`.
+- 379eba4: Fixed `Mppx.toNodeListener` to answer a request it can't read with an error response instead of rejecting: `405` for a method Fetch can't represent (`CONNECT`, `TRACE`, `TRACK`) and `400` for a request whose body didn't arrive, such as an aborted upload.
+- cd58b5e: Fixed `tempo.charge` and `tempo.session` clients to check the currency on the resolved signing chain when a challenge's `methodDetails.chainId` is `null`, as they already did when it is absent.
+- 5580404: Reported uncertain prepared charge outcomes to `payment.failed` observers while preserving the HTTP response or transport error.
+
 ## 0.24.2
 
 ### Patch Changes

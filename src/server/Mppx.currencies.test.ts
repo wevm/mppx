@@ -6,6 +6,7 @@ import * as Credential from '../Credential.js'
 import * as Mcp from '../Mcp.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
+import * as Scope from './internal/scope.js'
 import * as Mppx from './Mppx.js'
 import * as Transport from './Transport.js'
 
@@ -105,6 +106,29 @@ test('HTTP entry points preserve method instances and invoke only the selected c
       expect(methods[1 - index]!.broadcast).not.toHaveBeenCalled()
       vi.clearAllMocks()
     }
+  }
+})
+
+test('a credential scoped to another route is rejected with a challenge in its currency', async () => {
+  const methods = fixture()
+  const server = Mppx.create({ methods: [methods], secretKey })
+  const route = server.charge({ amount: '1' })
+  const request = (method: string, headers: HeadersInit = {}) =>
+    Scope.attach(new Request('https://example.com', { method, headers }), `${method} /`)
+  const offered = await route(request('GET'))
+  if (offered.status !== 402) throw new Error('Expected payment offers')
+  for (const [index, challenge] of Challenge.fromResponseList(offered.challenge).entries()) {
+    const authorization = (challenge: Challenge.Challenge) =>
+      Credential.serialize(Credential.from({ challenge, payload: { token: 'fixture' } }))
+    const rejected = await route(request('POST', { authorization: authorization(challenge) }))
+    if (rejected.status !== 402) throw new Error('Expected a retry challenge')
+    const retry = Challenge.fromResponseList(rejected.challenge)
+    expect(retry.map(({ request }) => request.currency)).toEqual([challenge.request.currency])
+    const accepted = await route(request('POST', { authorization: authorization(retry[0]!) }))
+    expect(accepted.status).toBe(200)
+    expect(methods[index]!.broadcast).toHaveBeenCalledTimes(1)
+    expect(methods[1 - index]!.broadcast).not.toHaveBeenCalled()
+    vi.clearAllMocks()
   }
 })
 
