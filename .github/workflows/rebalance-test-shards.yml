@@ -52,7 +52,7 @@ jobs:
           pnpm exec vp fmt --write test/runtime/tempo-suites.ts
 
       - name: Open rebalance pull request
-        uses: wevm/actions/vendor/peter-evans/create-pull-request/v8.1.1@e0e99cfdac7c74eadc3ee7281015c0bf0496d6ac
+        uses: wevm/actions/vendor/peter-evans/create-pull-request/v8.1.1@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb
         with:
           branch: chore/rebalance-test-shards
           base: main
