@@ -15,7 +15,9 @@ import * as MethodChallenge from './internal/MethodChallenge.js'
 import * as MethodResponse from './internal/MethodResponse.js'
 import * as PaymentLifecycle from './internal/PaymentLifecycle.js'
 import * as ProofRealm from './internal/ProofRealm.js'
+import * as McpProtocol from './internal/protocols/Mcp.js'
 import * as SpendGate from './internal/SpendGate.js'
+import * as Spend from './Spend.js'
 import * as Transport from './Transport.js'
 
 export type Methods = readonly (Method.AnyClient | readonly Method.AnyClient[])[]
@@ -71,7 +73,17 @@ export declare namespace PreparedRequest {
   /** A request-bound payment that can be inspected or paid. */
   type Payment<methods extends readonly Method.AnyClient[]> = Readonly<
     PreparedPayment<methods, Transport.Transport<RequestInit, Response>> & {
-      /** Creates and sends a credential to the prepared request without following redirects. */
+      /**
+       * Creates and sends a credential to the prepared request without following redirects.
+       * For a charge, a transport error, 5xx, paid HEAD 402, or 402 with a Receipt or payment-outcome-unknown notifies
+       * `payment.failed` observers with a `PaymentOutcomeUnknownError`, as does any 402 or
+       * identity proof failure after a push payment was broadcast. This includes an
+       * unknown outcome in a matching MCP-over-HTTP reply. The caller still
+       * receives the response or error. MCP replies return immediately; observers
+       * inspect up to 1 MiB while the stream is open. For HTTP errors with observers, the body is
+       * read first, and one over 64 KiB or still arriving after 2 seconds is
+       * cut off and marked with an `Mppx-Body-Truncated: true` header.
+       */
       pay: (context?: AnyContextFor<methods> | undefined) => Promise<Response>
     }
   >
@@ -523,12 +535,114 @@ export function create<
           ...paidInit,
           redirect: 'manual',
         })
-        if (!identityClient) return rawFetch(paidRequest)
-        const { response } = await identityClient.send(rawFetch, paidRequest, {
-          challenge: payment.challenge,
-          headers: preparedHttp.identityHeaders,
-        })
-        return response
+        // A resumed payment may carry an earlier Challenge, and a handler's Credential may pay
+        // another offer, even one sharing the selected offer's ID: report the offer its echo
+        // repeats exactly, else the echo.
+        const challenge =
+          SpendGate.replacedChallenge(credential, payment.challenges) ??
+          MethodResponse.credentialChallenge(credential, payment.challenge, { exact: true })
+        const method =
+          paymentMethod.name === challenge.method && paymentMethod.intent === challenge.intent
+            ? paymentMethod
+            : methods.find((m) => m.name === challenge.method && m.intent === challenge.intent)
+        // The push payment broadcast when the Credential was created, read through any installed
+        // method for the offer it pays, as automatic payment does.
+        const broadcast = Fetch.getBroadcastPayment(methods, paymentMethod, credential, challenge)
+        const report = (response?: Response, cause?: unknown) => {
+          if (challenge.intent !== Constants.Intents.charge) return
+          return events.emit(
+            'payment.failed',
+            createPaymentFailedPayload({
+              challenge,
+              challenges: payment.challenges,
+              method,
+              error: new Errors.PaymentOutcomeUnknownError({
+                challenge,
+                credential,
+                transactionHash:
+                  broadcast?.transactionHash ??
+                  (method && MethodResponse.getTransactionHash(method, credential)),
+                cause,
+              }),
+              response,
+            }),
+          )
+        }
+        let sent = false
+        // Observe the wire send, not credential creation or a prover that may decline before it.
+        const send: typeof rawFetch = async (...args) => {
+          sent = true
+          const [input, init] = args
+          const abortedBeforeSend = (
+            init?.signal ?? (input instanceof Request ? input.signal : undefined)
+          )?.aborted
+          let response: Response
+          try {
+            response = await rawFetch(...args)
+          } catch (cause) {
+            // fetch rejects an already aborted request before sending it: a pull Credential then
+            // paid nothing, but a push payment was broadcast when its Credential was created.
+            if (!abortedBeforeSend || !method || broadcast) await report(undefined, cause)
+            throw cause
+          }
+          if (
+            challenge.intent !== Constants.Intents.charge ||
+            !Fetch.hasEventObservers(events, 'payment.failed')
+          )
+            return response
+          if (response.status === 200) {
+            return McpProtocol.observePrepared(response, paidInit, async (outcome, cause) => {
+              if (
+                cause !== undefined ||
+                outcome?.serverError ||
+                outcome?.problem === Fetch.paymentOutcomeUnknownType ||
+                (broadcast && outcome?.challenged)
+              )
+                await report(response, cause)
+            })
+          } else if (response.status >= 500 || response.status === 402) {
+            const uncertain =
+              response.status >= 500 ||
+              paidRequest.method === 'HEAD' ||
+              response.headers.has(Constants.Headers.paymentReceipt) ||
+              Spend.readReceipt(response) !== undefined ||
+              broadcast !== undefined
+            const problem = response.headers
+              .get('Content-Type')
+              ?.toLowerCase()
+              .includes('application/problem+json')
+            if (!uncertain && !problem) return response
+            // Bound the problem read and release the connection before notifying observers.
+            const original = response
+            try {
+              response = await Fetch.bufferErrorBody(response)
+            } catch (cause) {
+              await report(response, cause)
+              return response
+            }
+            // A truncated problem cannot rule out a settled payment either.
+            if (
+              uncertain ||
+              response !== original ||
+              (await Fetch.responseProblemType(response, undefined)) ===
+                Fetch.paymentOutcomeUnknownType
+            )
+              await report(response)
+          }
+          return response
+        }
+        if (!identityClient) return send(paidRequest)
+        try {
+          const { response } = await identityClient.send(send, paidRequest, {
+            challenge: payment.challenge,
+            headers: preparedHttp.identityHeaders,
+          })
+          return response
+        } catch (error) {
+          // A prover that declines before the send leaves a push payment already broadcast.
+          if (!sent && broadcast) await report(undefined, error)
+          throw error
+        }
       },
     })
     return Object.freeze({
@@ -945,7 +1059,7 @@ function createPaymentFailedPayload<
   challenges?: readonly Challenge.Challenge[] | undefined
   error: unknown
   method?: methods[number] | undefined
-  response: response
+  response?: response | undefined
 }): Fetch.PaymentFailedPayload<methods, response> {
   return Object.freeze({
     ...(parameters.challenge ? { challenge: snapshotValue(parameters.challenge) } : {}),
@@ -954,7 +1068,9 @@ function createPaymentFailedPayload<
       : {}),
     error: parameters.error,
     ...(parameters.method ? { method: snapshotMethod(parameters.method) } : {}),
-    response: snapshotResponse(parameters.response),
+    ...(parameters.response !== undefined
+      ? { response: snapshotResponse(parameters.response) }
+      : {}),
   }) as never
 }
 

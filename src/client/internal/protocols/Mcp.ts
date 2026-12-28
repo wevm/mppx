@@ -151,20 +151,27 @@ function paymentRequiredChallenges(
   return paymentRequiredData(message)?.challenges ?? []
 }
 
-async function parseSseJsonRpcResponse(response: Response): Promise<Mcp.Response | undefined> {
-  const reader = response.clone().body?.getReader()
+async function parseSseJsonRpcResponse(
+  reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+  paidId?: string | number,
+): Promise<Mcp.Response | undefined> {
   if (!reader) return undefined
-
   const decoder = new TextDecoder()
   let received = 0
   let dataEventSeen = false
   let message: Mcp.Response | undefined
   const parser = createParser((event) => {
     if (dataEventSeen || !event.data) return
-    dataEventSeen = true
+    // Automatic authorization must stop at the first data event. Observers
+    // of an already paid request can wait for its reply past server requests,
+    // notifications and replies to other IDs.
+    dataEventSeen = paidId === undefined
     if (event.event !== 'message') return
     try {
-      message = parseMessage(JSON.parse(event.data))
+      const parsed = parseMessage(JSON.parse(event.data))
+      if (paidId !== undefined && parsed?.id !== paidId) return
+      message = parsed
+      dataEventSeen = true
     } catch {}
   })
 
@@ -176,8 +183,15 @@ async function parseSseJsonRpcResponse(response: Response): Promise<Mcp.Response
         parser.feed(decoder.decode())
         return message
       }
+      const remaining = maxInspectionBytes - received
+      if (value.byteLength > remaining) {
+        // An entire paid reply may precede trailing bytes in the same chunk.
+        // Never authorize a payment from a truncated discovery response.
+        if (paidId === undefined) return undefined
+        parser.feed(decoder.decode(value.subarray(0, remaining), { stream: true }))
+        return message
+      }
       received += value.byteLength
-      if (received > maxInspectionBytes) return undefined
       parser.feed(decoder.decode(value, { stream: true }))
     }
   } finally {
@@ -186,8 +200,10 @@ async function parseSseJsonRpcResponse(response: Response): Promise<Mcp.Response
 }
 
 /** Reads only a bounded JSON response, leaving the caller's stream untouched. */
-async function parseJsonResponse(response: Response): Promise<Mcp.Response | undefined> {
-  const reader = response.clone().body?.getReader()
+async function parseJsonResponse(
+  reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+  observePaid = false,
+): Promise<Mcp.Response | undefined> {
   if (!reader) return undefined
   const decoder = new TextDecoder()
   let received = 0
@@ -200,7 +216,8 @@ async function parseJsonResponse(response: Response): Promise<Mcp.Response | und
       if (received > maxInspectionBytes) return undefined
       text += decoder.decode(value, { stream: true })
     }
-  } catch {
+  } catch (error) {
+    if (observePaid && !(error instanceof SyntaxError)) throw error
     return undefined
   } finally {
     // A tee's cancellation can wait for the original stream; do not await it.
@@ -215,8 +232,10 @@ function parseJsonRpcResponse(response: Response): Promise<Mcp.Response | undefi
   const promise = (async (): Promise<Mcp.Response | undefined> => {
     const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
     if (Number(response.headers.get('content-length')) > maxInspectionBytes) return undefined
-    if (contentType.includes('application/json')) return parseJsonResponse(response)
-    if (contentType.includes('text/event-stream')) return parseSseJsonRpcResponse(response)
+    if (contentType.includes('application/json'))
+      return parseJsonResponse(response.clone().body?.getReader())
+    if (contentType.includes('text/event-stream'))
+      return parseSseJsonRpcResponse(response.clone().body?.getReader())
     return undefined
   })()
   responseCache.set(response, promise)
@@ -277,6 +296,77 @@ export async function problemType(
   if (response.status === paymentRequiredStatus || id === undefined) return undefined
   const message = await parseJsonRpcResponse(response)
   if (!message || message.id !== id) return undefined
+  return messageProblemType(message)
+}
+
+/** Follow a paid MCP reply until the matching result, byte limit or caller cancellation. */
+export function observePrepared(
+  response: Response,
+  request: RequestInit,
+  notify: (outcome: ReturnType<typeof preparedOutcome>, cause?: unknown) => Promise<void>,
+): Response {
+  const id = mcpHttpRequestId(request)
+  if (id === undefined || !response.body) return response
+  const type = response.headers.get('content-type')?.toLowerCase() ?? ''
+  const sse = type.includes('text/event-stream')
+  if (!sse && !type.includes('application/json')) return response
+
+  // A slow tool can still report a payment error. Don't use a wall-clock
+  // cutoff, and don't let the inspection branch keep a cancelled request alive.
+  const observer = response.clone().body!.getReader()
+  const caller = response.body.getReader()
+  let cancelled = false
+  const message = sse ? parseSseJsonRpcResponse(observer, id) : parseJsonResponse(observer, true)
+  void message
+    .then(
+      (reply) => {
+        if (!cancelled) return notify(preparedOutcome(reply, id))
+      },
+      (cause) => {
+        if (!cancelled) return notify(undefined, cause)
+      },
+    )
+    .catch(() => {})
+
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const chunk = await caller.read()
+      if (cancelled) return
+      if (chunk.done) controller.close()
+      else controller.enqueue(chunk.value)
+    },
+    cancel(reason) {
+      cancelled = true
+      void observer.cancel(reason).catch(() => {})
+      return caller.cancel(reason)
+    },
+  })
+  const result = new Response(body, response)
+  for (const key of ['redirected', 'type', 'url'] as const)
+    Object.defineProperty(result, key, { value: response[key] })
+  return result
+}
+
+function preparedOutcome(message: Mcp.Response | undefined, id: string | number) {
+  if (!message || message.id !== id) return undefined
+  if ('result' in message && message.result?._meta?.[Mcp.receiptMetaKey]) return undefined
+  // The server also uses standard JSON-RPC codes for internal payment errors
+  // and invalid credentials. Require payment data, not just a tool error code.
+  const error = message.error
+  const data =
+    error?.code === Mcp.internalErrorCode || error?.code === Mcp.invalidParamsCode
+      ? paymentRequiredDataFromValue(error.data)
+      : paymentRequiredData(message)
+  // A payment server may fail without offering a usable retry challenge.
+  const status = data?.httpStatus ?? paymentEnvelope(message)?.httpStatus
+  return {
+    problem: data?.problem?.type ?? messageProblemType(message),
+    challenged: !!data,
+    serverError: typeof status === 'number' && status >= 500,
+  }
+}
+
+function paymentEnvelope(message: Mcp.Response) {
   // Read without requiring Challenges: payment-outcome-unknown answers a Credential with none.
   // A result with a Receipt settled the payment, so it answers with no problem.
   const data =
@@ -288,7 +378,11 @@ export async function problemType(
       : message.result?._meta?.[Mcp.receiptMetaKey]
         ? undefined
         : message.result?._meta?.[Mcp.paymentRequiredMetaKey]
-  const type = (data as { problem?: { type?: unknown } } | undefined)?.problem?.type
+  return data as { httpStatus?: unknown; problem?: { type?: unknown } } | undefined
+}
+
+function messageProblemType(message: Mcp.Response): string | undefined {
+  const type = paymentEnvelope(message)?.problem?.type
   return typeof type === 'string' ? type : undefined
 }
 

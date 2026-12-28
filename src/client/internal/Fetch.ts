@@ -78,9 +78,9 @@ let originalFetch: typeof globalThis.fetch | undefined
 /**
  * Returns the payment the client broadcast itself for `credential`, read through the selected
  * method or any installed method for the offer the credential pays. A credential a method can't
- * read may carry one, so it counts as broadcast, with an unknown hash.
+ * read may carry one, so it counts as broadcast, with an unknown hash. @internal
  */
-function getBroadcastPayment(
+export function getBroadcastPayment(
   methods: readonly Method.AnyClient[],
   selected: Method.AnyClient,
   credential: string,
@@ -637,7 +637,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     function finishSent() {
       const charge = sentCredential
         ? {
-            challenge: credentialChallenge(
+            challenge: MethodResponse.credentialChallenge(
               sentCredential.credential,
               sentCredential.candidate.challenge,
             ),
@@ -654,7 +654,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       if (!sentCredential) return undefined
       const { candidate, credential } = sentCredential
       return unknownPayment(
-        credentialChallenge(credential, candidate.challenge),
+        MethodResponse.credentialChallenge(credential, candidate.challenge),
         credential,
         candidate.method,
       ).error
@@ -1100,7 +1100,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         const effectiveContext = preparedCredential ? preparedCredential.context : context
         // Identity proofs bind to the Challenge the credential pays, which can be an earlier one
         // (a resumed Zone withdrawal) rather than the one just selected.
-        const paidChallenge = credentialChallenge(credential, selectedChallenge)
+        const paidChallenge = MethodResponse.credentialChallenge(credential, selectedChallenge)
         await events.emit(
           'credential.created',
           createCredentialCreatedPayload({
@@ -1565,7 +1565,11 @@ export function createEventDispatcher<
   return dispatcher
 }
 
-function hasEventObservers(dispatcher: ClientEventDispatcher, name: keyof ClientEventMap): boolean {
+/** Whether a dispatcher has handlers for an event. @internal */
+export function hasEventObservers(
+  dispatcher: ClientEventDispatcher,
+  name: keyof ClientEventMap,
+): boolean {
   return eventObserverChecks.get(dispatcher)?.(name) ?? true
 }
 
@@ -2080,24 +2084,7 @@ function isWrappedFetch(fetch: typeof globalThis.fetch): fetch is WrappedFetch {
   return Boolean((fetch as WrappedFetch)[MPPX_FETCH_WRAPPER])
 }
 
-/** @internal */
-/**
- * Returns the Challenge a serialized credential pays: the selected one, or the earlier
- * Challenge a method resumed a payment for (keeping the selected one's credential header).
- */
-function credentialChallenge(
-  credential: string,
-  selected: Challenge.Challenge,
-): Challenge.Challenge {
-  try {
-    const { challenge } = Credential.deserializeReceived(credential)
-    if (challenge.id === selected.id) return selected
-    return { ...challenge, ...(selected.header !== undefined && { header: selected.header }) }
-  } catch {
-    return selected
-  }
-}
-
+/** Checks a Credential before it is attached to a request header. */
 export function validateCredentialHeaderValue(credential: string): void {
   if (!credential.trim()) throw new Error('Credential header value must be non-empty')
   if (credential.includes('\r') || credential.includes('\n')) {
