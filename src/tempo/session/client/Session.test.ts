@@ -1189,22 +1189,25 @@ describe('precompile client session', () => {
     ).rejects.toThrow(`Tempo session currency is not allowed: ${descriptor.token}.`)
   })
 
-  test('rejects a null-chainId challenge whose token is not on the signing chain', async () => {
-    const method = session({
-      account,
-      currencies: [defineToken({ addresses: { 4217: descriptor.token }, decimals: 6 })],
-      getClient: () => client,
-    })
+  test.each([null, '4217'])(
+    'rejects a challenge with chainId %j whose token is not on the signing chain',
+    async (chainId) => {
+      const method = session({
+        account,
+        currencies: [defineToken({ addresses: { 4217: descriptor.token }, decimals: 6 })],
+        getClient: () => client,
+      })
 
-    await expect(
-      method.createCredential({
-        challenge: makeChallenge({
-          methodDetails: { chainId: null, escrowContract: tip20ChannelEscrow },
-        } as never),
-        context: {},
-      }),
-    ).rejects.toThrow(`Tempo session currency is not allowed: ${descriptor.token}.`)
-  })
+      await expect(
+        method.createCredential({
+          challenge: makeChallenge({
+            methodDetails: { chainId, escrowContract: tip20ChannelEscrow },
+          } as never),
+          context: {},
+        }),
+      ).rejects.toThrow(`Tempo session currency is not allowed: ${descriptor.token}.`)
+    },
+  )
 
   test('uses suggestedDeposit when below maxDeposit', async () => {
     const method = session({ account, decimals: 0, maxDeposit: '1000', getClient: () => client })

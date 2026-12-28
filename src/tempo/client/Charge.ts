@@ -171,7 +171,7 @@ export function charge(parameters: charge.Parameters = {}) {
       // stays payable.
       const { amount, methodDetails } = challenge.request as ChargeRequest
       const modes = methodDetails?.supportedModes as readonly string[] | undefined
-      const challengeChainId = methodDetails?.chainId ?? undefined
+      const challengeChainId = methodDetails?.chainId
       const explicitMode =
         (context !== undefined && typeof context === 'object' && context !== null
           ? chargeContextSchema.safeParse(context).data?.mode
@@ -1763,7 +1763,7 @@ function assertChallengePolicy(
   }
 
   // Chain pinning: reject a challenge whose chain ID conflicts with the pinned one.
-  const challengeChainId = methodDetails?.chainId ?? undefined
+  const challengeChainId = methodDetails?.chainId
   if (
     parameters.expectedChainId !== undefined &&
     challengeChainId !== undefined &&
