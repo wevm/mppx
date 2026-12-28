@@ -214,8 +214,8 @@ export function charge(parameters: charge.Parameters = {}) {
           'The Zone withdrawal this challenge resumes is no longer outstanding. Retry the request to pay it.',
         )
       assertChallengePolicy(parameters, caps, challenge.request)
-      // Sign on the pinned chain when the challenge omits a chain ID.
-      const challengeChainId = challenge.request.methodDetails?.chainId
+      // Sign on the pinned chain when the challenge omits a chain ID (absent or null).
+      const challengeChainId = challenge.request.methodDetails?.chainId ?? undefined
       const resolvedChainId =
         challengeChainId ??
         parameters.expectedChainId ??

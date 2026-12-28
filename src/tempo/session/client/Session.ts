@@ -187,7 +187,7 @@ function assertSpendingPolicy(
   // and `createCredential` checks the currency again on the resolved chain before signing.
   const currency = policy.currencies
     ? Currency.find(policy.currencies, request.currency, {
-        chainId: request.methodDetails?.chainId ?? signingChainId ?? policy.chainId,
+        chainId: readChainId(request) ?? signingChainId ?? policy.chainId,
         decimals: policy.decimals,
       })
     : undefined
@@ -207,6 +207,12 @@ function assertSpendingPolicy(
     amount > parseMaxAmount(policy.maxAmount, currency?.decimals)!
   )
     throw new Error('Tempo session amount exceeds maxAmount.')
+}
+
+/** The challenge's chain ID, or `undefined` when it names none or a non-numeric one, as signing reads it. */
+function readChainId(request: SpendingRequest): number | undefined {
+  const chainId = request.methodDetails?.chainId
+  return typeof chainId === 'number' ? chainId : undefined
 }
 
 /** Returns whether a session challenge satisfies the client policy. */
@@ -265,7 +271,7 @@ export function session(parameters: session.Parameters = {}) {
   const resolveAmounts = (request: SpendingRequest, chainId?: number | undefined) => {
     const matched = policy.currencies
       ? Currency.find(policy.currencies, request.currency, {
-          chainId: request.methodDetails?.chainId ?? chainId ?? policy.chainId,
+          chainId: readChainId(request) ?? chainId ?? policy.chainId,
           decimals: decimalsParameter,
         })
       : undefined
@@ -349,8 +355,9 @@ export function session(parameters: session.Parameters = {}) {
         allowedChainIds,
         getClient,
       })
-      // A challenge without a chain ID was checked without one: check its currency on this chain.
-      if (context?.action !== 'close' && challenge.request.methodDetails?.chainId === undefined)
+      // A challenge without a numeric chain ID was checked without one: check its currency on the
+      // chain the client signs on.
+      if (context?.action !== 'close' && readChainId(challenge.request) === undefined)
         assertSpendingPolicy(policy, challenge.request, resolved.chainId)
       const attempt = MethodResponse.getAttempt(parameters)
       const origin = MethodResponse.getOrigin(parameters) ?? configuredOrigin?.origin
