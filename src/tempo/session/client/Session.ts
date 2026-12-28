@@ -350,7 +350,7 @@ export function session(parameters: session.Parameters = {}) {
         getClient,
       })
       // A challenge without a chain ID was checked without one: check its currency on this chain.
-      if (context?.action !== 'close' && challenge.request.methodDetails?.chainId === undefined)
+      if (context?.action !== 'close' && challenge.request.methodDetails?.chainId == null)
         assertSpendingPolicy(policy, challenge.request, resolved.chainId)
       const attempt = MethodResponse.getAttempt(parameters)
       const origin = MethodResponse.getOrigin(parameters) ?? configuredOrigin?.origin

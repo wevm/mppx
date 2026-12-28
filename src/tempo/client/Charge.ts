@@ -171,7 +171,7 @@ export function charge(parameters: charge.Parameters = {}) {
       // stays payable.
       const { amount, methodDetails } = challenge.request as ChargeRequest
       const modes = methodDetails?.supportedModes as readonly string[] | undefined
-      const challengeChainId = methodDetails?.chainId
+      const challengeChainId = methodDetails?.chainId ?? undefined
       const explicitMode =
         (context !== undefined && typeof context === 'object' && context !== null
           ? chargeContextSchema.safeParse(context).data?.mode
@@ -214,8 +214,8 @@ export function charge(parameters: charge.Parameters = {}) {
           'The Zone withdrawal this challenge resumes is no longer outstanding. Retry the request to pay it.',
         )
       assertChallengePolicy(parameters, caps, challenge.request)
-      // Sign on the pinned chain when the challenge omits a chain ID.
-      const challengeChainId = challenge.request.methodDetails?.chainId
+      // Sign on the pinned chain when the challenge omits a chain ID (absent or null).
+      const challengeChainId = challenge.request.methodDetails?.chainId ?? undefined
       const resolvedChainId =
         challengeChainId ??
         parameters.expectedChainId ??
@@ -967,6 +967,7 @@ function assertCredentialFits(credential: Parameters<typeof Credential.serialize
     if (!(error instanceof Credential.InvalidCredentialEncodingError)) return
     throw new Error(
       `Credential for challenge ${credential.challenge.id} would be too large to send, so it was not paid.`,
+      { cause: error },
     )
   }
 }
@@ -1763,7 +1764,7 @@ function assertChallengePolicy(
   }
 
   // Chain pinning: reject a challenge whose chain ID conflicts with the pinned one.
-  const challengeChainId = methodDetails?.chainId
+  const challengeChainId = methodDetails?.chainId ?? undefined
   if (
     parameters.expectedChainId !== undefined &&
     challengeChainId !== undefined &&

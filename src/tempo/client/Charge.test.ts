@@ -2249,6 +2249,28 @@ describe('tempo.charge client', () => {
         method.createCredential({ challenge: createChallenge({ chainId: 1 }), context: {} }),
       ).rejects.toThrow('Chain ID mismatch: expected 1, got 42431.')
     })
+
+    test('checks the currency on the resolved chain when the challenge chainId is null', async () => {
+      const mainnetClient = createClient({
+        account,
+        chain: { ...tempoLocalnet, id: 4217 },
+        transport: http('http://127.0.0.1'),
+      })
+      const method = charge({
+        account,
+        currencies: [defineToken({ addresses: { 42431: currency }, decimals: 6 })],
+        getClient: () => mainnetClient,
+      })
+      const challenge = createChallenge({ amount: '1000000' })
+      const request = {
+        ...challenge.request,
+        methodDetails: { ...challenge.request.methodDetails, chainId: null },
+      } as unknown as ChargeRequest
+
+      await expect(
+        method.createCredential({ challenge: { ...challenge, request }, context: {} }),
+      ).rejects.toThrow(`Tempo charge currency is not allowed: ${currency}.`)
+    })
   })
 })
 
