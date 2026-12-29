@@ -551,9 +551,9 @@ export function hasPaymentScheme(value: string): boolean {
   // A bare `Payment` scheme with no parameters is still a (malformed) Payment challenge.
   return (
     AuthParams.schemeStarts(value, Constants.Schemes.payment).length > 0 ||
-    AuthParams.split(value, { quoted: false }).some(
-      ({ text }) => text.toLowerCase() === Constants.Schemes.payment.toLowerCase(),
-    )
+    value
+      .split(',')
+      .some((part) => part.trim().toLowerCase() === Constants.Schemes.payment.toLowerCase())
   )
 }
 

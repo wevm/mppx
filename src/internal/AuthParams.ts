@@ -41,8 +41,11 @@ export type Member = {
  */
 export function split(value: string, { quoted = true }: { quoted?: boolean } = {}): Member[] {
   const members: Member[] = []
-  const push = (start: number, end: number, open: boolean) =>
-    members.push({ start, end, text: value.slice(start, end).trim(), open })
+  const push = (start: number, end: number, open: boolean) => {
+    const text = value.slice(start, end).trim()
+    // Skip a blank member: callers never match one.
+    if (text) members.push({ start, end, text, open })
+  }
   let start = 0
   let inQuotes = false
   for (let i = 0; i <= value.length; i++) {
@@ -65,9 +68,10 @@ export function split(value: string, { quoted = true }: { quoted?: boolean } = {
  * whitespace after the scheme counts, so a separator other than SP is rejected as malformed.
  */
 export function schemeStarts(value: string, scheme: string): number[] {
-  const pattern = new RegExp(`^(\\s*)${scheme}(?=\\s)`, 'i')
-  return split(value).flatMap(({ start, end }) => {
-    const match = pattern.exec(value.slice(start, end))
+  const pattern = new RegExp(`(\\s*)${scheme}(?=\\s)`, 'iy')
+  return split(value).flatMap(({ start }) => {
+    pattern.lastIndex = start
+    const match = pattern.exec(value)
     return match ? [start + match[1]!.length] : []
   })
 }
@@ -77,16 +81,20 @@ function readQuoted(
   input: string,
   start: number,
 ): { value: string; end: number; legacyEscape: boolean } {
-  let value = ''
+  // Collect segments and join once: repeated `+=` leaves a rope with one node per escape.
+  const parts: string[] = []
   let legacyEscape = false
   let segment = start
   for (let i = start; i < input.length; i++) {
     const char = input[i]!
     assertQuotedCharacter(char.charCodeAt(0))
-    if (char === '"') return { value: value + input.slice(segment, i), end: i + 1, legacyEscape }
+    if (char === '"') {
+      parts.push(input.slice(segment, i))
+      return { value: parts.join(''), end: i + 1, legacyEscape }
+    }
     if (char !== '\\') continue
     // quoted-pair: keep the next character as is, so `\u2014` is the text `u2014`.
-    value += input.slice(segment, i)
+    parts.push(input.slice(segment, i))
     i++
     segment = i
     if (i >= input.length) break

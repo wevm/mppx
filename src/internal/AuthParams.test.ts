@@ -60,6 +60,11 @@ describe('parse', () => {
     )
   })
 
+  test('decodes a value dense with quoted-pairs', () => {
+    const n = 10_000
+    expect(AuthParams.parse(`a="${'\\\\x'.repeat(n)}"`).params.a).toBe('\\x'.repeat(n))
+  })
+
   test('reads quoted-pair as the escaped character', () => {
     expect(AuthParams.parse('a="x\\"y\\\\z"').params).toEqual({ a: 'x"y\\z' })
     expect(AuthParams.parse('a="\\u2014"').params).toEqual({ a: 'u2014' })
@@ -117,6 +122,11 @@ describe('split', () => {
       '2"',
       'b',
     ])
+  })
+
+  test('omits blank members', () => {
+    expect(AuthParams.split(' ,, a ,\t, b ,').map(({ text }) => text)).toEqual(['a', 'b'])
+    expect(AuthParams.split(',,,')).toEqual([])
   })
 
   test('recovers the members it was joined from', () => {
