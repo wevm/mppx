@@ -607,10 +607,11 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
  * @see https://paymentauth.org/draft-stripe-charge-00.html#name-challenge-binding
  */
 function chargeBinding(request: z.output<typeof Methods.charge.schema.request>) {
-  const { amount, currency, methodDetails, recipient } = request
+  const { amount, currency, externalId, methodDetails, recipient } = request
   return {
     amount,
     currency,
+    externalId,
     metadata: methodDetails?.metadata,
     networkId: methodDetails?.networkId,
     recipient,

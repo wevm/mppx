@@ -44,9 +44,9 @@ export function charge(parameters: charge.NativeConfig): Method.AnyServer {
         recipient: config.recipient,
       },
       transport,
-      async validate({ credential }) {
+      async validate({ credential, envelope }) {
         const payload = credential.payload as Types.AuthorizationPayload
-        const request = credential.challenge.request as Types.ChargeRequest
+        const request = routeRequest(credential, envelope)
         const chainId = request.methodDetails.chainId
         const isX402Credential = X402.isCredential(credential)
 
@@ -114,13 +114,13 @@ export function charge(parameters: charge.NativeConfig): Method.AnyServer {
           intent: Methods.charge.intent,
           method: Methods.charge.name,
           payer,
-          request: credential.challenge.request,
+          request: request as never,
           source,
         }
       },
-      async broadcast({ credential }) {
+      async broadcast({ credential, envelope }) {
         const payload = credential.payload as Types.AuthorizationPayload
-        const request = credential.challenge.request as Types.ChargeRequest
+        const request = routeRequest(credential, envelope)
         const settled = await config.settle({
           credential,
           payload,
@@ -299,6 +299,18 @@ function resolveConfig(config: charge.NativeConfig): ResolvedConfig {
         : undefined,
     x402,
   }
+}
+
+/**
+ * The request a Credential is verified against: the route's own, which the server bound the
+ * Credential to before this ran, rather than the Credential's echo of it. A standalone call
+ * without route context has only the echoed Challenge, whose `id` was already authenticated.
+ */
+function routeRequest(
+  credential: Credential.Credential,
+  envelope: Method.VerifiedChallengeEnvelope | undefined,
+): Types.ChargeRequest {
+  return (envelope?.request ?? credential.challenge.request) as Types.ChargeRequest
 }
 
 function createPaths(config: ResolvedConfig): HttpPaths {

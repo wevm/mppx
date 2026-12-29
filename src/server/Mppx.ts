@@ -9,7 +9,7 @@ import * as Method from '../Method.js'
 import type * as Receipt from '../Receipt.js'
 import * as z from '../zod.js'
 import * as MethodEvents from './internal/methodEvents.js'
-import { getChallengeBindingMismatch, matchesStandaloneMethod } from './internal/mppx/binding.js'
+import { matchesStandaloneMethod, verifyBinding } from './internal/mppx/binding.js'
 import {
   hydrateCredentialMeta,
   resolveRouteChallenge,
@@ -342,13 +342,14 @@ export function create<
       )
     }
 
-    if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
-      await fail(
-        new Errors.InvalidChallengeError({
-          id: credential.challenge.id,
-          reason: 'challenge was not issued by this server',
-        }),
-      )
+    // Authenticates the echo before anything reads it. The route's terms are bound below, once the
+    // method and route context are resolved.
+    {
+      const failure = await verifyBinding({
+        credentialChallenge: credential.challenge,
+        secretKeys,
+      })
+      if (failure) await fail(failure.error)
     }
 
     if (methodCandidates.length > 1) {
@@ -432,9 +433,11 @@ export function create<
       )
 
     let parsedRequest = credential.challenge.request as Record<string, unknown>
-    let request: z.input<typeof mi.schema.request>
+    let request = credential.challenge.request as z.input<typeof mi.schema.request>
     try {
-      request = shouldValidateRoute
+      // With route context, the route's own request is what the method receives; without it, the
+      // Challenge this server issued (authenticated above) is the only request there is.
+      const resolved = shouldValidateRoute
         ? await resolveRouteChallenge({
             capturedRequest: options?.capturedRequest,
             credential: parsedCredential,
@@ -447,22 +450,19 @@ export function create<
             request: mi.request as never,
             routeRequest: options?.request ?? {},
             secretKey: secretKey!,
-          }).then((resolved) => {
-            const mismatch = getChallengeBindingMismatch(
-              resolved.challenge,
-              credential.challenge,
-              mi.stableBinding as never,
-            )
-            if (mismatch)
-              throw new Errors.InvalidChallengeError({
-                id: credential.challenge.id,
-                reason: `credential ${mismatch} does not match this route's requirements`,
-              })
-
-            parsedRequest = resolved.parsedRequest
-            return resolved.request as z.input<typeof mi.schema.request>
           })
-        : (credential.challenge.request as z.input<typeof mi.schema.request>)
+        : undefined
+      if (resolved) {
+        const failure = await verifyBinding({
+          credentialChallenge: credential.challenge,
+          expected: resolved.challenge,
+          secretKeys,
+          stableBinding: mi.stableBinding as never,
+        })
+        if (failure) throw failure.error
+        parsedRequest = resolved.parsedRequest
+        request = resolved.request as z.input<typeof mi.schema.request>
+      }
     } catch (e) {
       if (e instanceof Errors.PaymentError)
         await fail(e, {

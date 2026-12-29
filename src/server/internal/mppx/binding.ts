@@ -1,11 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
 
 import * as Challenge from '../../../Challenge.js'
+import * as Errors from '../../../Errors.js'
+import * as BodyDigest_internal from '../../../internal/bodyDigest.js'
 import * as ChallengeMeta from '../../../internal/challengeMeta.js'
+import { constantTimeEqual } from '../../../internal/constantTimeEqual.js'
 import * as Method from '../../../Method.js'
+import { matchesBodyDigest } from './challenge.js'
 import type { ConfiguredHandler } from './types.js'
 
-const coreBindingFields = ['amount', 'currency', 'recipient'] as const
+const coreBindingFields = ['amount', 'currency', 'externalId', 'recipient'] as const
 const methodBindingFields = ['chainId', 'memo', 'sessionProtocol', 'splits', 'unitType'] as const
 const pinnedRequestBindingFields = [...coreBindingFields, ...methodBindingFields] as const
 
@@ -14,6 +18,72 @@ type MethodBindingField = (typeof methodBindingFields)[number]
 type PinnedRequestBindingField = (typeof pinnedRequestBindingFields)[number]
 type PinnedChallengeField = 'method' | 'intent' | 'realm' | 'opaque' | PinnedRequestBindingField
 type StableBinding = Record<string, unknown>
+
+/** Why a Credential's echoed Challenge is not accepted for a route. */
+export type BindingFailure = {
+  error: Errors.InvalidChallengeError
+  /**
+   * `issuer`: this server did not issue the echoed Challenge. `route`: its terms differ from the
+   * route's. `body`: the request body does not match its digest.
+   */
+  kind: 'body' | 'issuer' | 'route'
+}
+
+/**
+ * Binds a Credential to a route. The one place that decides whether a Credential's echoed
+ * Challenge is acceptable, so it runs before any method-specific verification, and methods then
+ * work from the route's own request, never the echo.
+ *
+ * It checks, in order, that
+ * 1. the echoed Challenge `id` is this server's HMAC over the echo, which authenticates every echoed
+ *    field, `expires`, `digest` and `opaque` included
+ *    ({@link https://paymentauth.org/draft-httpauth-payment-00.html#section-5.1.2.1.1});
+ * 2. the echo agrees with `expected`, the Challenge the route issues now, on method, intent, realm,
+ *    `opaque` and the request fields the method pins (amount, currency, recipient, `externalId`,
+ *    memo, splits, chain and the rest of its stable binding). `expires` is not compared: it is
+ *    per issuance and the HMAC authenticates it, and `CredentialExpiry` enforces it;
+ * 3. the body digest the echo carries matches the request body, and a route that binds the body
+ *    accepts no Credential without one.
+ *
+ * Without `expected`, only the first check runs. Without `body`, the third does not.
+ *
+ * @returns The failure, or `undefined` when the Credential is bound to the route.
+ */
+export async function verifyBinding(parameters: {
+  /** The request body's digest, when the route binds the body, and the request to compare it with. */
+  body?: { digest: string | undefined; input: unknown } | undefined
+  credentialChallenge: Challenge.Challenge
+  /** The Challenge the route issues for this request. */
+  expected?: Challenge.Challenge | undefined
+  secretKeys: readonly string[]
+  stableBinding?: Method.StableBindingFn<Method.Method> | undefined
+}): Promise<BindingFailure | undefined> {
+  const { body, credentialChallenge, expected, secretKeys, stableBinding } = parameters
+  const { id } = credentialChallenge
+  const fail = (kind: BindingFailure['kind'], reason: string): BindingFailure => ({
+    error: new Errors.InvalidChallengeError({ id, reason }),
+    kind,
+  })
+
+  if (!Challenge.verify(credentialChallenge, { secretKey: secretKeys }))
+    return fail('issuer', 'challenge was not issued by this server')
+  if (!expected) return undefined
+
+  const mismatch = getChallengeBindingMismatch(expected, credentialChallenge, stableBinding)
+  if (mismatch)
+    return fail('route', `credential ${mismatch} does not match this route's requirements`)
+
+  if (!body) return undefined
+  const submitted = credentialChallenge.digest
+  const matches =
+    submitted === undefined
+      ? body.digest === undefined
+      : body.digest !== undefined
+        ? constantTimeEqual(body.digest, BodyDigest_internal.normalize(submitted))
+        : await matchesBodyDigest(body.input, submitted)
+  if (!matches) return fail('body', 'request body does not match the challenge digest')
+  return undefined
+}
 
 export function getChallengeBindingMismatch(
   expectedChallenge: Challenge.Challenge,
@@ -148,6 +218,7 @@ function getPinnedRequestBinding(request: Record<string, unknown>): PinnedReques
   // Hex addresses compare case-insensitively, so a Challenge issued with a checksummed address
   // still binds to a request that now carries it in lowercase.
   const currency = normalizeAddress(request.currency ?? methodDetails.currency)
+  const externalId = normalizeScalar(request.externalId)
   const memo = normalizeHex(methodDetails.memo)
   const recipient = normalizeAddress(request.recipient ?? methodDetails.recipient)
   const sessionProtocol = normalizeScalar(methodDetails.sessionProtocol)
@@ -158,6 +229,7 @@ function getPinnedRequestBinding(request: Record<string, unknown>): PinnedReques
     coreBinding: {
       ...(amount !== undefined ? { amount } : {}),
       ...(currency !== undefined ? { currency } : {}),
+      ...(externalId !== undefined ? { externalId } : {}),
       ...(recipient !== undefined ? { recipient } : {}),
     },
     methodBinding: {
