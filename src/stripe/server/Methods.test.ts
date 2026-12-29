@@ -1309,6 +1309,35 @@ describe('stripe.create() minimum amount', () => {
     expect(challenges.map((challenge) => challenge.method)).toEqual(['solana'])
   })
 
+  test.each([
+    ['1.5', ['other']],
+    ['9'.repeat(40), ['solana', 'other']],
+  ])(
+    'a composed route with a custom rail does not throw for the amount %j',
+    async (amount, offered) => {
+      const mp = createStripe({
+        client: createMockStripeClient(),
+        networkId: 'test-profile',
+        livemode: false,
+        depositAddresses: { solana: 'SOLaddr' },
+      })
+      const methods = mp.defaultMethods().additional({ solana: () => createOtherRail() })
+      const solana = findMethod(methods, 'solana', 'charge')
+      const other = { ...createOtherRail(), name: 'other' }
+      const mppx = Mppx.create({
+        methods: [solana, other],
+        realm: 'api.example.com',
+        secretKey: 'test-secret-key-test-secret-key-32',
+      })
+      const handle = mppx.compose([solana, { amount }], [other, { amount: '1' }])
+      const result = await handle(new Request('https://example.com/paid'))
+      expect(result.status).toBe(402)
+      if (result.status !== 402) throw new Error()
+      const challenges = Challenge.fromResponseList(result.challenge)
+      expect(challenges.map((challenge) => challenge.method)).toEqual(offered)
+    },
+  )
+
   test('a composed route drops only a Stripe offer whose quote is under 1 cent', async () => {
     const base = createBase()
     // A request hook that quotes under 0.01 after canOffer approved the configured amount.

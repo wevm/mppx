@@ -186,7 +186,7 @@ export declare namespace recordPayment {
 }
 
 /** Converts raw crypto token units to whole US cents, flooring: a fraction of a cent never counts. */
-export function toAmountCents(amount: string): number {
+function toAmountCents(amount: string): number {
   const raw = Amount.fromAtomic(amount, { decimals: cryptoDecimals })
   return Amount.toNumber(Amount.floor(raw, 2))
 }

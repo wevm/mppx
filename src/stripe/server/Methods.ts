@@ -21,7 +21,6 @@ import {
   cryptoDecimals,
   recordCryptoPayment,
   recordPayment as _recordPayment,
-  toAmountCents,
 } from './internal/record-payment.js'
 import { type ConnectConfig } from './internal/request.js'
 
@@ -687,7 +686,8 @@ function createPaymentSuccessHandler(
 function assertRecordableAmount(request: unknown) {
   const amount = (request as { amount?: unknown } | undefined)?.amount
   if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
-  if (Amount.fromAtomic(amount).atomic > 0n && toAmountCents(amount) < 1)
+  const raw = Amount.fromAtomic(amount, { decimals: cryptoDecimals })
+  if (raw.atomic > 0n && Amount.floor(raw, 2).atomic < 1n)
     throw new Errors.OfferUnavailableError(
       `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
     )
