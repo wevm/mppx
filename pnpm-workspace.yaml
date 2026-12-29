@@ -27,7 +27,7 @@ overrides:
   ox: 'catalog:'
   viem: '2.57.19'
   path-to-regexp@<8.4.0: '8.4.0'
-  tar@<8.0.4: '8.0.4'
+  tar@<8.1.6: '8.1.6'
   postcss@<=8.5.22: '8.5.23'
   nanoid@<3.3.18: '3.3.18'
   '@modelcontextprotocol/sdk@>=1.10.0 <1.32.0': '1.32.0'
