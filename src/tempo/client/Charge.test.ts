@@ -2558,6 +2558,15 @@ describe('amount cap', () => {
     else expect(create).not.toThrow()
   })
 
+  test('display cap finer than decimals keeps the parse error as its cause', () => {
+    try {
+      charge({ account, currencies: [currency], decimals: 6, maxAmount: '1.0000005' })
+      expect.unreachable()
+    } catch (error) {
+      expect((error as { cause?: unknown }).cause).toBeInstanceOf(RangeError)
+    }
+  })
+
   test('accepts zero-amount proofs under a zero cap', async () => {
     const signer = { ...account }
     const signTypedData = vi.spyOn(signer, 'signTypedData')

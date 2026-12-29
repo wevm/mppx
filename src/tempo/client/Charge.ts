@@ -1700,10 +1700,12 @@ function parseMaxAmount(maxAmount: string | undefined, decimals: number | undefi
     return Amount.fromDecimal(maxAmount, decimals, { exact: true }).atomic
   } catch (error) {
     if (!(error instanceof RangeError)) throw error
-    throw new Error(
+    const wrapped = new Error(
       `Tempo charge maxAmount ${maxAmount} has more fractional digits than ${decimals} decimals allow.`,
-      { cause: error },
     )
+    // Defined manually so consumers on pre-ES2022 libs still typecheck.
+    Object.defineProperty(wrapped, 'cause', { configurable: true, value: error, writable: true })
+    throw wrapped
   }
 }
 
