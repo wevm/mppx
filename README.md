@@ -70,14 +70,6 @@ export async function handler(request: Request) {
 }
 ```
 
-`handle()` does the same in one call: it returns the 402 Challenge when payment is missing, and otherwise attaches the Receipt to the response your function returns.
-
-```ts
-export async function handler(request: Request) {
-  return mppx.charge({ amount: '0.1' }).handle(request, () => Response.json({ data: '...' }))
-}
-```
-
 Generate `MPP_SECRET_KEY` with `openssl rand -hex 32`. This example charges 0.1 OUSD on Tempo testnet; remove `testnet: true` to charge on mainnet.
 
 ### Client
