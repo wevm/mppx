@@ -11,4 +11,20 @@ export type Protocol = {
     credential: string,
     options?: { challenge?: Challenge.Challenge | undefined },
   ) => RequestInit
+  /**
+   * Request headers that carry this protocol's credential. A request that already carries one
+   * counts as a paid attempt.
+   */
+  credentialHeaders?: readonly string[] | undefined
+  /**
+   * Headers purged from a request before another protocol's credential is attached, so a retry
+   * never carries a stale credential of this protocol.
+   */
+  staleHeaders?: readonly string[] | undefined
+  /** Reads this protocol's receipt from a paid response; `undefined` when it carries none. */
+  readReceipt?:
+    | ((
+        response: Response,
+      ) => { protocol: string; raw: Record<string, unknown>; reference: string } | undefined)
+    | undefined
 }

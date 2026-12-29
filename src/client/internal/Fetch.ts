@@ -12,7 +12,6 @@ import { exactText } from '../../internal/exactText.js'
 import * as Https from '../../internal/https.js'
 import type { MaybePromise } from '../../internal/types.js'
 import type * as Method from '../../Method.js'
-import * as x402_Types from '../../x402/internal/Types.js'
 import type * as z from '../../zod.js'
 import * as Spend from '../Spend.js'
 import * as Transport from '../Transport.js'
@@ -525,13 +524,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // Whether the first request already carried a Payment credential the caller attached.
     const initialCredentialSent =
       hasPaymentCredential(initialHeaders) || Mcp_protocol.hasCredential(initialBody)
-    // A HEAD response has no body for a replay's invalid-challenge problem, so an x402
-    // credential the caller attached counts as sent too: a 402 answering it may be a replay.
+    // A HEAD response has no body for a replay's invalid-challenge problem, so a credential in
+    // another protocol the transport speaks, such as x402, counts as sent too: a 402 answering it
+    // may be a replay.
     const headCredentialSent =
       sentHead &&
       (initialCredentialSent ||
-        initialHeaders.has(x402_Types.paymentSignatureHeader) ||
-        initialHeaders.has(x402_Types.legacyPaymentSignatureHeader))
+        (transport.credentialHeaders ?? []).some((name) => initialHeaders.has(name)))
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =
@@ -1224,6 +1223,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               method: selected.method,
               requirement: reportedOffer && spender.resolve(reportedOffer),
               response,
+              transport,
             }),
           )
         }
@@ -1668,9 +1668,10 @@ function createPaymentResponsePayload<
   method: methods[number]
   requirement?: Spend.Requirement | undefined
   response: response
+  transport: Transport.AnyTransport
 }): PaymentResponsePayload<methods, response> {
-  const { requirement, response } = parameters
-  const receipt = response instanceof Response ? Spend.readReceipt(response) : undefined
+  const { requirement, response, transport } = parameters
+  const receipt = response instanceof Response ? Spend.readReceipt(response, transport) : undefined
   return Object.freeze({
     ...(requirement ? { amount: requirement.amount.toString(), requirement } : {}),
     ...(receipt ? { receipt } : {}),

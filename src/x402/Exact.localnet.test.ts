@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 
-import { evm as evmClient, Mppx as ClientMppx } from 'mppx/client'
+import { evm as evmClient, Mppx as ClientMppx, Transport } from 'mppx/client'
 import { evm, Mppx as ServerMppx, NodeListener, Request as ServerRequest } from 'mppx/server'
+import { protocol as x402Protocol } from 'mppx/x402'
 import type { Abi, Address, Hex } from 'viem'
 import {
   createClient,
@@ -254,6 +255,7 @@ async function createPaidServer(harness: Harness): Promise<Http.TestServer> {
 
 function createX402Client(asset: ReturnType<typeof evm.assets.define>) {
   return ClientMppx.create({
+    transport: Transport.http({ protocols: [x402Protocol()] }),
     methods: [
       evmClient.charge({
         account: payer,
