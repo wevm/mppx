@@ -1,4 +1,4 @@
-import { Challenge, Credential, type Method } from 'mppx'
+import { Challenge, Credential, Method, z } from 'mppx'
 import { evm, Mppx, stripe, tempo } from 'mppx/server'
 import { createClient, custom } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -207,6 +207,57 @@ describe.each(Object.entries(cases))('credential-to-route binding: %s', (_, test
     const { detail } = await present(testCase.route)
 
     expect(detail).not.toContain("does not match this route's requirements")
+  })
+})
+
+describe('credential-to-route binding: composed dispatch', () => {
+  test('dispatches a Credential whose externalId was added by the request hook', async () => {
+    const charge = Method.from({
+      name: 'alpha',
+      intent: 'charge',
+      schema: {
+        credential: { payload: z.object({ token: z.string() }) },
+        request: z.object({
+          amount: z.string(),
+          externalId: z.optional(z.string()),
+        }),
+      },
+    })
+    const method = Method.toServer(charge, {
+      request({ request }) {
+        return { ...request, externalId: `order-${request.amount}` }
+      },
+      async broadcast() {
+        return {
+          method: 'alpha',
+          reference: 'tx-alpha',
+          status: 'success' as const,
+          timestamp: new Date().toISOString(),
+        }
+      },
+    })
+    const mppx = Mppx.create({ methods: [method], realm, secretKey })
+    const handle = mppx.compose([method, { amount: '100' }], [method, { amount: '999' }])
+
+    const issued = await handle(new Request('https://api.example.com/paid'))
+    if (issued.status !== 402) throw new Error('Expected a Challenge')
+    const challenges = Challenge.fromResponseList(issued.challenge)
+    expect(challenges.map((challenge) => challenge.request.externalId)).toEqual([
+      'order-100',
+      'order-999',
+    ])
+
+    const result = await handle(
+      new Request('https://api.example.com/paid', {
+        headers: {
+          Authorization: Credential.serialize(
+            Credential.from({ challenge: challenges[1]!, payload: { token: 'valid' } }),
+          ),
+        },
+      }),
+    )
+
+    expect(result.status).toBe(200)
   })
 })
 

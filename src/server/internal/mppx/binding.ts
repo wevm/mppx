@@ -187,8 +187,14 @@ export function getConfiguredRequestBindingMismatch(
   const expected = getPinnedRequestBinding(configuredRequest)
   const actual = getPinnedRequestBinding(actualRequest)
 
+  // Like the method fields, `externalId` is compared only when the route request sets it: its
+  // `request()` hook may add one per issuance.
   return (
-    getCoreBindingMismatch(expected.coreBinding, actual.coreBinding) ??
+    coreBindingFields.find(
+      (field) =>
+        (field !== 'externalId' || expected.coreBinding[field] !== undefined) &&
+        !isDeepStrictEqual(expected.coreBinding[field], actual.coreBinding[field]),
+    ) ??
     methodBindingFields.find(
       (field) =>
         expected.methodBinding[field] !== undefined &&
