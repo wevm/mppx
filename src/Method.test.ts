@@ -142,7 +142,7 @@ describe('credential execution', () => {
   test('method factories reject removed options', () => {
     // @ts-expect-error currency was removed.
     expect(() => tempo({ currency: '0x20c0000000000000000000000000000000000000' })).toThrow(
-      /tempo: currency was removed. Use currencies: \[currency\]./,
+      /tempo: currency was removed. Use currencies: \[ousd, currency\]/,
     )
     expect(() =>
       // @ts-expect-error zoneCredentialGraceMs was renamed.

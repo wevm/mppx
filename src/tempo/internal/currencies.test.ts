@@ -1,5 +1,5 @@
 import { defineToken, ousd, tokens as tokenSets } from 'viem/tokens'
-import { describe, expect, test } from 'vp/test'
+import { afterEach, describe, expect, test, vi } from 'vp/test'
 
 import { resolve } from './currencies.js'
 import { tokens } from './defaults.js'
@@ -127,5 +127,44 @@ describe('resolve', () => {
     })),
   ])('rejects $parameters', ({ parameters, message }) => {
     expect(() => resolve(parameters)).toThrow(message)
+  })
+})
+
+describe('OUSD warning', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.resetModules()
+  })
+
+  /** Loads a fresh module, since the warning is logged once per process. */
+  async function setup() {
+    vi.resetModules()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    return { resolve: (await import('./currencies.js')).resolve, warn }
+  }
+
+  test('warns once when an explicit mainnet list leaves out OUSD', async () => {
+    const { resolve, warn } = await setup()
+    expect(resolve({ currencies: [tokens.usdc] }).map((offer) => offer.currency)).toEqual([
+      tokens.usdc,
+    ])
+    resolve({ currencies: [tokens.usdc, tokens.pathUsd] })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toContain('leaves out OUSD')
+  })
+
+  test.each([
+    { name: 'defaults', parameters: {} },
+    { name: 'OUSD listed by token', parameters: { currencies: [tokens.usdc, ousd] } },
+    {
+      name: 'OUSD listed by lowercase address',
+      parameters: { currencies: [tokens.ousd.toLowerCase() as `0x${string}`] },
+    },
+    { name: 'testnet', parameters: { testnet: true, currencies: [tokens.pathUsd] } },
+    { name: 'another chain', parameters: { chainId: 31337, currencies: [tokens.pathUsd] } },
+  ])('does not warn for $name', async ({ parameters }) => {
+    const { resolve, warn } = await setup()
+    resolve(parameters)
+    expect(warn).not.toHaveBeenCalled()
   })
 })

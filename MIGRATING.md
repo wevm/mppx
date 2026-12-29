@@ -2,23 +2,43 @@
 
 These deprecated APIs were removed. Passing a removed server option now throws a `TypeError` at setup instead of being ignored. The sections below cover the larger migrations.
 
-| Removed                                                                                                                                | Use                                                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `currency` on `tempo()`, `tempo.charge()`, `tempo.session()`, `tempo.subscription()` and `evm()`                                       | `currencies: [currency]`. Off Tempo mainnet, also set `chainId` (or `testnet: true` for Moderato): currencies resolve on mainnet otherwise |
-| server `stripe.charge()`                                                                                                               | `stripe.spt()` or `stripe.create({ ... }).spt.charge()`                                                                                    |
-| server `mppx.verifyCredential()`                                                                                                       | `mppx.broadcastCredential()`                                                                                                               |
-| `zoneCredentialGraceMs` on `tempo.charge()`                                                                                            | `credentialGraceMs`                                                                                                                        |
-| `feePayerPolicy.maxInFlightReservations`, `feePayerPolicy.maxInFlightTotalFee`                                                         | `sponsorBudget.maxInFlightReservations`, `sponsorBudget.maxInFlightTotalFee`                                                               |
-| `settleScheduled` on `tempo.Ws.serve()`                                                                                                | `onChargeCommitted`                                                                                                                        |
-| `verifyCredentialPayload`, `VerifyCredentialPayloadParameters`, `VerifyCredentialActionParameters`                                     | `broadcastCredentialPayload`, `BroadcastCredentialPayloadParameters`, `BroadcastCredentialActionParameters`                                |
-| `Tempo.SessionLegacy`                                                                                                                  | The TIP-1034 `Tempo.Session`                                                                                                               |
-| `x402.Assets.ViemToken`                                                                                                                | `Token` from `viem/tokens`                                                                                                                 |
-| `Algorithms`, `Headers`, `SignatureAlgorithm`, `Signer`, `SigningKey`, `KeyResolver`, `SigningContext` from `mppx/extensions/identity` | The same names from `mppx/extensions/identity/http-signature`                                                                              |
-| `EmailOtp.Constants.header`, `EmailOtp.Constants.requiredHeader`                                                                       | `Attestation.Constants.header`, `Attestation.Constants.requiredHeader`                                                                     |
-| A function `audience` on attestation, email OTP and World ID verifiers                                                                 | The server's origin as a string                                                                                                            |
-| `Identity.Rejection`'s `code` option and property                                                                                      | `status: 'forbidden'` or `'unavailable'`                                                                                                   |
-| `code` on a `missing` or `invalid` identity outcome                                                                                    | `status: 'forbidden'` or `'unavailable'`                                                                                                   |
-| `stage` and `challenge` on identity verifiers, the `Identity.Stage` type                                                               | Omit them; use `identity: { payment }` for checks on the paid retry                                                                        |
+| Removed                                                                                                                                | Use                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `currency` on `tempo()`, `tempo.charge()`, `tempo.session()` and `tempo.subscription()`                                                | `currencies: [ousd, usdce]`, the default. See [Accept OUSD](#accept-ousd-when-you-replace-currency)         |
+| `currency` on `evm()`                                                                                                                  | `currencies: [currency]`                                                                                    |
+| server `stripe.charge()`                                                                                                               | `stripe.spt()` or `stripe.create({ ... }).spt.charge()`                                                     |
+| server `mppx.verifyCredential()`                                                                                                       | `mppx.broadcastCredential()`                                                                                |
+| `zoneCredentialGraceMs` on `tempo.charge()`                                                                                            | `credentialGraceMs`                                                                                         |
+| `feePayerPolicy.maxInFlightReservations`, `feePayerPolicy.maxInFlightTotalFee`                                                         | `sponsorBudget.maxInFlightReservations`, `sponsorBudget.maxInFlightTotalFee`                                |
+| `settleScheduled` on `tempo.Ws.serve()`                                                                                                | `onChargeCommitted`                                                                                         |
+| `verifyCredentialPayload`, `VerifyCredentialPayloadParameters`, `VerifyCredentialActionParameters`                                     | `broadcastCredentialPayload`, `BroadcastCredentialPayloadParameters`, `BroadcastCredentialActionParameters` |
+| `Tempo.SessionLegacy`                                                                                                                  | The TIP-1034 `Tempo.Session`                                                                                |
+| `x402.Assets.ViemToken`                                                                                                                | `Token` from `viem/tokens`                                                                                  |
+| `Algorithms`, `Headers`, `SignatureAlgorithm`, `Signer`, `SigningKey`, `KeyResolver`, `SigningContext` from `mppx/extensions/identity` | The same names from `mppx/extensions/identity/http-signature`                                               |
+| `EmailOtp.Constants.header`, `EmailOtp.Constants.requiredHeader`                                                                       | `Attestation.Constants.header`, `Attestation.Constants.requiredHeader`                                      |
+| A function `audience` on attestation, email OTP and World ID verifiers                                                                 | The server's origin as a string                                                                             |
+| `Identity.Rejection`'s `code` option and property                                                                                      | `status: 'forbidden'` or `'unavailable'`                                                                    |
+| `code` on a `missing` or `invalid` identity outcome                                                                                    | `status: 'forbidden'` or `'unavailable'`                                                                    |
+| `stage` and `challenge` on identity verifiers, the `Identity.Stage` type                                                               | Omit them; use `identity: { payment }` for checks on the paid retry                                         |
+
+# Accept OUSD when you replace `currency`
+
+Tempo servers accept OUSD, then USDC.e, on mainnet by default. An explicit `currencies` list replaces that default, so `currencies: [usdce]` keeps a server on USDC.e only. List both tokens, or omit `currencies`:
+
+```ts
+import { tempo } from 'mppx/server'
+import { ousd, usdce } from 'viem/tokens'
+
+// Before: USDC.e only
+tempo({ currency: '0x20C000000000000000000000b9537d11c60E8b50', recipient })
+
+// After: OUSD and USDC.e
+tempo({ currencies: [ousd, usdce], recipient })
+```
+
+The recipient receives whichever token the client pays with. To accept a single token on purpose, list only that token. A mainnet server whose list leaves out OUSD logs one warning per process.
+
+Off Tempo mainnet, also set `chainId` (or `testnet: true` for Moderato, where the default is OUSD, then pathUSD): currencies resolve on mainnet otherwise.
 
 # Session settlement callbacks were removed
 
