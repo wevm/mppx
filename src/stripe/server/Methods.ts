@@ -18,6 +18,7 @@ import { buildAnalytics } from './internal/analytics.js'
 import { findOrCreateDepositAddress as _findOrCreateDepositAddress } from './internal/deposit-address.js'
 import * as HostedFeePayer from './internal/hosted-fee-payer.js'
 import {
+  cryptoDecimals,
   recordCryptoPayment,
   recordPayment as _recordPayment,
   toAmountCents,
@@ -315,9 +316,15 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   )
 
   // All stripe-managed crypto rails use 6-decimal stablecoins. Reject amounts
-  // below 1 cent since Stripe cannot record them.
-  const cryptoCanOffer = ({ request }: { request: { amount: string } }) =>
-    toAmountCents(request.amount) >= 1
+  // below 1 cent since Stripe cannot record them, and amounts that aren't atomic digits.
+  const cryptoCanOffer = ({ request }: { request: { amount: string } }) => {
+    try {
+      const raw = Amount.fromAtomic(request.amount, { decimals: cryptoDecimals })
+      return Amount.floor(raw, 2).atomic >= 1n
+    } catch {
+      return false
+    }
+  }
 
   function makeSptCharge(params?: { paymentMethodTypes?: string[] }): Method.AnyServer {
     return charge_({

@@ -30,6 +30,32 @@ describe('recordCryptoPayment', () => {
     )
   })
 
+  test.each(['0x2710', '1.5', ''])(
+    'reports the unparsable amount %j to onRecordError without throwing',
+    async (amount) => {
+      const create = vi.fn()
+      const onRecordError = vi.fn()
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      await expect(
+        recordCryptoPayment(createClient(create), {
+          amount,
+          network: 'tempo',
+          analyticsMetadata: {},
+          onRecordError,
+          reference: '0xtx123',
+        }),
+      ).resolves.toBeUndefined()
+
+      expect(create).not.toHaveBeenCalled()
+      expect(onRecordError).toHaveBeenCalledExactlyOnceWith(
+        expect.any(TypeError),
+        expect.objectContaining({ amount, network: 'tempo', reference: '0xtx123' }),
+      )
+      error.mockRestore()
+    },
+  )
+
   test('retries without optional fields after a definitive invalid request', async () => {
     const invalidRequest = Object.assign(new Error('Invalid customer'), {
       type: 'StripeInvalidRequestError',

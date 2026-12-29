@@ -510,6 +510,25 @@ describe('stripe.create() canOffer minimum amount', () => {
     ).toBe(true)
   })
 
+  test.each([
+    ['0x2710', false],
+    ['1.5', false],
+    ['', false],
+    ['-10000', false],
+    ['9'.repeat(40), true],
+  ])('tempo does not throw for the amount %j', (amount, offered) => {
+    const mp = createStripe({
+      client: createMockStripeClient(),
+      networkId: 'test-profile',
+      livemode: false,
+      depositAddresses: { tempo: '0xtempoaddr' },
+    })
+    const tempoMethod = findMethod(mp.defaultMethods(), 'tempo', 'charge')
+    expect(tempoMethod.canOffer!({ input: new Request('http://x'), request: { amount } })).toBe(
+      offered,
+    )
+  })
+
   test.each(['0', '1', '9999', '10000', '20000'])(
     'session minimum cannot be overridden by an offer policy: %s',
     async (amount) => {

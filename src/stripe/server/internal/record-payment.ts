@@ -41,45 +41,47 @@ export function recordCryptoPayment(
     onRecordError,
   } = parameters
   const { customer, hooks, metadata, receipt_email } = paymentIntentOptions ?? {}
-  const amountCents = toAmountCents(amount)
-  if (amountCents < 1) {
-    console.warn(
-      `[stripe] skipping PI recording: ${amount} raw units on ${network} floors to ${amountCents} cents (below Stripe minimum)`,
-    )
-    return Promise.resolve()
-  }
-
-  const requiredParams = paymentIntentParams({
-    amountCents,
-    metadata: analyticsMetadata,
-    network,
-    reference,
-  })
-  const options = {
-    idempotencyKey: reference,
-    ...(connect && { connect }),
-  }
-  const hasOptionalParams = paymentIntentOptions !== undefined
-  return createPaymentIntent(
-    client,
-    {
-      ...requiredParams,
-      ...(customer !== undefined && { customer }),
-      ...(hooks !== undefined && { hooks }),
-      metadata: { ...analyticsMetadata, ...metadata },
-      ...(receipt_email !== undefined && { receipt_email }),
-    },
-    options,
-  )
-    .catch((error: unknown) => {
-      if (!hasOptionalParams || !isDefinitiveInvalidRequestError(error)) throw error
-      console.warn(
-        '[stripe] optional PI recording fields were rejected; retrying without them:',
-        error,
-      )
-      return createPaymentIntent(client, requiredParams, {
-        ...options,
-        idempotencyKey: `${reference}_fallback`,
+  // Inside the chain, so an amount that can't be parsed reaches `onRecordError` instead of throwing.
+  return Promise.resolve()
+    .then(() => {
+      const amountCents = toAmountCents(amount)
+      if (amountCents < 1) {
+        console.warn(
+          `[stripe] skipping PI recording: ${amount} raw units on ${network} floors to ${amountCents} cents (below Stripe minimum)`,
+        )
+        return
+      }
+      const requiredParams = paymentIntentParams({
+        amountCents,
+        metadata: analyticsMetadata,
+        network,
+        reference,
+      })
+      const options = {
+        idempotencyKey: reference,
+        ...(connect && { connect }),
+      }
+      const hasOptionalParams = paymentIntentOptions !== undefined
+      return createPaymentIntent(
+        client,
+        {
+          ...requiredParams,
+          ...(customer !== undefined && { customer }),
+          ...(hooks !== undefined && { hooks }),
+          metadata: { ...analyticsMetadata, ...metadata },
+          ...(receipt_email !== undefined && { receipt_email }),
+        },
+        options,
+      ).catch((error: unknown) => {
+        if (!hasOptionalParams || !isDefinitiveInvalidRequestError(error)) throw error
+        console.warn(
+          '[stripe] optional PI recording fields were rejected; retrying without them:',
+          error,
+        )
+        return createPaymentIntent(client, requiredParams, {
+          ...options,
+          idempotencyKey: `${reference}_fallback`,
+        })
       })
     })
     .then(

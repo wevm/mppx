@@ -1,7 +1,7 @@
 import { Challenge, Credential } from 'mppx'
 import { Budget, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
 import { Mppx, tempo } from 'mppx/server'
-import { TxEnvelopeTempo } from 'ox/tempo'
+import { TempoAddress, TxEnvelopeTempo } from 'ox/tempo'
 import {
   BaseError,
   ContractFunctionExecutionError,
@@ -206,6 +206,21 @@ describe('tempo.charge client zone selection', () => {
       ),
     })
   }
+
+  test('withdraws to a Tempo-formatted recipient the allowlist admits', async () => {
+    const calls: string[] = []
+    const method = tempo_client.charge({
+      expectedRecipients: [merchant],
+      getClient: () => l1,
+      zone: { client: failingZoneClient(calls, 'prepare') },
+    })
+    const c = await challenge({ recipient: TempoAddress.format(merchant) })
+    // The withdrawal is built from the resolved address, so it reaches the Zone RPC.
+    await expect(method.createCredential({ challenge: c as never, context: {} })).rejects.toThrow(
+      'connection lost',
+    )
+    expect(calls).toContain('eth_call')
+  })
 
   test('does not withdraw again after a withdrawal with an unknown outcome', async () => {
     const calls: string[] = []

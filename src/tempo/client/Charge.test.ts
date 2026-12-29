@@ -1,6 +1,6 @@
 import { Challenge, Credential } from 'mppx'
 import { Mppx } from 'mppx/client'
-import { TxEnvelopeTempo } from 'ox/tempo'
+import { TempoAddress, TxEnvelopeTempo } from 'ox/tempo'
 import {
   type Address,
   createClient,
@@ -2356,6 +2356,12 @@ describe('recipient allowlist', () => {
       name: 'matching recipients',
       allowed: [recipient, currency],
       splits: [{ recipient: currency, amount: '0.1' }],
+      error: undefined,
+    },
+    {
+      name: 'Tempo-formatted recipients of allowed addresses',
+      allowed: [recipient, TempoAddress.format(currency)],
+      splits: [{ recipient: TempoAddress.format(currency), amount: '0.1' }],
       error: undefined,
     },
     {

@@ -1253,7 +1253,7 @@ async function lookUpZoneWithdrawal(
     search: entry.search,
     senderTags,
     timeoutMs: 0,
-    to: (entry.challenge.request as ChargeRequest).recipient as Address,
+    to: TempoAddress.from((entry.challenge.request as ChargeRequest).recipient as string),
   })
 }
 
@@ -1350,7 +1350,7 @@ async function resumeZoneCredential(options: ZoneCredentialOptions, entry: Pendi
 async function waitForZoneCredential(options: ZoneCredentialOptions, entry: PendingZoneWithdrawal) {
   const { client, origin, pending, zone, zoneId } = options
   const { challenge } = entry
-  const recipient = (challenge.request as ChargeRequest).recipient as Address
+  const recipient = TempoAddress.from((challenge.request as ChargeRequest).recipient as string)
   const key = zoneWithdrawalKey(challenge)
   const foreign = key !== zoneWithdrawalKey(options.challenge)
   if (
@@ -1586,7 +1586,8 @@ async function requestZoneWithdrawal(
   if (!account) throw new Error('`zone.client` requires an account.')
   const amount = Amount.fromAtomic(request.amount).atomic
   const currency = request.currency as Address
-  const recipient = request.recipient as Address
+  // The withdrawal encodes a hex address, so a Tempo-formatted recipient is resolved first.
+  const recipient = TempoAddress.from(request.recipient as string)
   const memo = Attribution.encode({
     challengeId: challenge.id,
     clientId,
@@ -1807,9 +1808,9 @@ function assertChallengePolicy(
   }
 
   if (parameters.expectedRecipients) {
-    const { expectedRecipients } = parameters
-    const isAllowed = (value: string) =>
-      expectedRecipients.some((a) => TempoAddress.isEqual(a, value as Address))
+    // Resolved once, so each recipient is a set lookup however many splits the challenge has.
+    const allowed = new Set(parameters.expectedRecipients.map((a) => TempoAddress.from(a)))
+    const isAllowed = (value: string) => allowed.has(TempoAddress.from(value))
     if (!recipient || !isAllowed(recipient))
       throw new Error(`Unexpected primary recipient: ${recipient}`)
     const splits = methodDetails?.splits as readonly { recipient: string }[] | undefined
