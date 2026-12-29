@@ -4,7 +4,8 @@ import { x402ResourceServer } from '@x402/core/server'
 import { ExactEvmScheme } from '@x402/evm/exact/server'
 import express from 'express'
 import { Receipt } from 'mppx'
-import { evm, Fetch } from 'mppx/client'
+import { evm, Fetch, Transport } from 'mppx/client'
+import { protocol as x402Protocol } from 'mppx/x402'
 import { mpp } from 'mppx/x402/express'
 import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, test } from 'vp/test'
@@ -137,6 +138,7 @@ describe('x402 Express compatibility', () => {
       expect(unpaid.headers.get(Types.paymentRequiredHeader)).toBeTruthy()
 
       const mppFetch = Fetch.from({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         methods: [method],
         orderChallenges: (candidates) =>
           [...candidates].sort(
@@ -150,6 +152,7 @@ describe('x402 Express compatibility', () => {
       expect(Receipt.fromResponse(mppResponse).reference).toBe(transaction)
 
       const x402Fetch = Fetch.from({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         methods: [method],
         orderChallenges: (candidates) =>
           [...candidates].sort(
@@ -172,6 +175,7 @@ describe('x402 Express compatibility', () => {
     const { calls, getHandlerCalls, server } = await createServer({ skipHandler: true })
     try {
       const mppFetch = Fetch.from({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         methods: [method],
         orderChallenges: (candidates) =>
           [...candidates].sort(
@@ -198,7 +202,10 @@ describe('x402 Express compatibility', () => {
       skipHandlerResponse: { body: 'accepted', contentType: 'text/plain' },
     })
     try {
-      const mppFetch = Fetch.from({ methods: [method] })
+      const mppFetch = Fetch.from({
+        methods: [method],
+        transport: Transport.http({ protocols: [x402Protocol()] }),
+      })
 
       const response = await mppFetch(`${server.url}/api/data`)
 

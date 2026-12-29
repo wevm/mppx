@@ -1,6 +1,7 @@
-import type { Account, Address } from 'viem'
-import { parseUnits } from 'viem'
+import type { Account, Address as ViemAddress } from 'viem'
 
+import * as Address from '../Address.js'
+import * as Amount from '../Amount.js'
 import * as Constants from '../Constants.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
@@ -18,7 +19,7 @@ const split = z.object({
   memo: z.optional(z.hash()),
   recipient: z.pipe(
     z.string(),
-    z.transform((v) => v as Address),
+    z.transform((v) => v as ViemAddress),
   ),
 })
 
@@ -31,7 +32,7 @@ const subscriptionPeriodUnitSeconds = {
 
 const normalizedAddress = z.pipe(
   z.address(),
-  z.transform((value) => value.toLowerCase() as Address),
+  z.transform((value) => Address.from(value) as ViemAddress),
 )
 
 const subscriptionAccessKey = z.object({
@@ -89,7 +90,7 @@ const uint64String = z
 function positiveParsedAmount(message: string) {
   return z.refine((value) => {
     const { amount, decimals } = value as { amount: string; decimals: number }
-    return parseUnits(amount, decimals) > 0n
+    return Amount.fromDecimal(amount, decimals).atomic > 0n
   }, message)
 }
 
@@ -163,14 +164,14 @@ export const charge = Method.from({
           z.refine(({ amount, decimals, splits }) => {
             if (!splits) return true
 
-            const totalAmount = parseUnits(amount, decimals)
+            const totalAmount = Amount.fromDecimal(amount, decimals).atomic
             const splitTotal = splits.reduce(
-              (sum, split) => sum + parseUnits(split.amount, decimals),
+              (sum, split) => sum + Amount.fromDecimal(split.amount, decimals).atomic,
               0n,
             )
 
             return (
-              splits.every((split) => parseUnits(split.amount, decimals) > 0n) &&
+              splits.every((split) => Amount.fromDecimal(split.amount, decimals).atomic > 0n) &&
               splitTotal < totalAmount
             )
           }, 'Invalid splits'),
@@ -189,7 +190,7 @@ export const charge = Method.from({
           ...rest
         }) => ({
           ...rest,
-          amount: parseUnits(amount, decimals).toString(),
+          amount: Amount.toString(Amount.fromDecimal(amount, decimals)),
           ...(machineTokenEnabled !== undefined ||
           chainId !== undefined ||
           feePayer !== undefined ||
@@ -204,7 +205,7 @@ export const charge = Method.from({
                   ...(splits !== undefined && {
                     splits: splits.map((split) => ({
                       ...split,
-                      amount: parseUnits(split.amount, decimals).toString(),
+                      amount: Amount.toString(Amount.fromDecimal(split.amount, decimals)),
                     })),
                   }),
                   ...(supportedModes !== undefined && { supportedModes }),
@@ -294,7 +295,7 @@ export const session = Method.from({
         })
         .check(
           z.refine(
-            ({ amount, decimals }) => parseUnits(amount, decimals) > 0n,
+            ({ amount, decimals }) => Amount.fromDecimal(amount, decimals).atomic > 0n,
             'Session amount must be greater than 0',
           ),
         ),
@@ -316,17 +317,17 @@ export const session = Method.from({
           ...rest
         }) => ({
           ...rest,
-          amount: parseUnits(amount, decimals).toString(),
+          amount: Amount.toString(Amount.fromDecimal(amount, decimals)),
           ...(suggestedDeposit
             ? {
-                suggestedDeposit: parseUnits(suggestedDeposit, decimals).toString(),
+                suggestedDeposit: Amount.toString(Amount.fromDecimal(suggestedDeposit, decimals)),
               }
             : {}),
           methodDetails: {
             escrowContract,
             ...(channelId !== undefined && { channelId }),
             ...(minVoucherDelta !== undefined && {
-              minVoucherDelta: parseUnits(minVoucherDelta, decimals).toString(),
+              minVoucherDelta: Amount.toString(Amount.fromDecimal(minVoucherDelta, decimals)),
             }),
             ...(chainId !== undefined && { chainId }),
             ...(feePayer !== undefined && { feePayer }),
@@ -395,7 +396,7 @@ export const subscription = Method.from({
 
           return {
             ...rest,
-            amount: parseUnits(amount, decimals).toString(),
+            amount: Amount.toString(Amount.fromDecimal(amount, decimals)),
             subscriptionExpires: subscriptionExpires.toISOString(),
             ...(Object.keys(nextMethodDetails).length > 0
               ? {

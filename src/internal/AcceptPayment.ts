@@ -1,5 +1,5 @@
 import * as Challenge from '../Challenge.js'
-import * as x402_ChallengeBrand from '../x402/internal/ChallengeBrand.js'
+import * as ChallengeOrigin from './ChallengeOrigin.js'
 import type { MaybePromise } from './types.js'
 
 type MethodLike = {
@@ -348,7 +348,8 @@ function specificity(preference: Pick<Entry, 'intent' | 'method'>): number {
 }
 
 function protocolRank(challenge: Challenge.Challenge): number {
-  return x402_ChallengeBrand.is(challenge) ? 1 : 0
+  // Native MPP offers rank ahead of those synthesized from another protocol, such as x402.
+  return ChallengeOrigin.of(challenge) ? 1 : 0
 }
 
 function parseEntry(part: string, index: number): Entry {

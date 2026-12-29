@@ -1,8 +1,13 @@
 import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import { Challenge, Credential, Mcp, Method, z } from 'mppx'
-import { evm as evm_client, Mppx as Mppx_client } from 'mppx/client'
+import { evm as evm_client, Mppx as Mppx_client, Transport as Transport_client } from 'mppx/client'
 import { evm as evm_server, Mppx, Transport } from 'mppx/server'
-import { paymentRequiredHeader, paymentSignatureHeader, type PaymentPayload } from 'mppx/x402'
+import {
+  paymentRequiredHeader,
+  paymentSignatureHeader,
+  protocol as x402Protocol,
+  type PaymentPayload,
+} from 'mppx/x402'
 import { describe, expect, test, vi } from 'vp/test'
 import { accounts } from '~test/tempo/viem.js'
 
@@ -169,6 +174,7 @@ describe('handle', () => {
     const signer = Mppx_client.create({
       methods: [evm_client.charge({ account: accounts[0] })],
       polyfill: false,
+      transport: Transport_client.http({ protocols: [x402Protocol()] }),
     })
     const signature = await signer.createCredential(
       new Response(null, { headers: { [paymentRequiredHeader]: paymentRequired }, status: 402 }),

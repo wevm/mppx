@@ -5,6 +5,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
+import * as Amount from '../../Amount.js'
 import * as Errors from '../../Errors.js'
 import { MppxError, PaymentSimulationError } from '../../Errors.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
@@ -248,9 +249,9 @@ describe('validateCalls', () => {
         {
           currency: swapTokenOut,
           expectedTransfers: [
-            { amount: '90', recipient: bogus },
+            { amount: Amount.fromAtomic('90'), recipient: bogus },
             {
-              amount: '10',
+              amount: Amount.fromAtomic('10'),
               memo: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
               recipient: '0x0000000000000000000000000000000000000002',
             },
@@ -290,7 +291,10 @@ describe('validateCalls', () => {
           },
         ],
         details,
-        { currency: swapTokenOut, expectedTransfers: [{ amount: '100', recipient: bogus }] },
+        {
+          currency: swapTokenOut,
+          expectedTransfers: [{ amount: Amount.fromAtomic('100'), recipient: bogus }],
+        },
       )
     if (amountOut > 0n && amountOut <= 100n) expect(validate).not.toThrow()
     else expect(validate).toThrow('swap output must be positive')
@@ -320,7 +324,7 @@ describe('validateCalls', () => {
         details,
         {
           currency: swapTokenOut,
-          expectedTransfers: [{ amount: '100', recipient: bogus }],
+          expectedTransfers: [{ amount: Amount.fromAtomic('100'), recipient: bogus }],
         },
       ),
     ).toThrow('disallowed call pattern')
@@ -342,7 +346,7 @@ describe('validateCalls', () => {
         details,
         {
           currency: swapTokenOut,
-          expectedTransfers: [{ amount: '100', recipient: bogus }],
+          expectedTransfers: [{ amount: Amount.fromAtomic('100'), recipient: bogus }],
         },
       ),
     ).toThrow('payment transfer does not match challenge')
@@ -376,7 +380,7 @@ describe('validateCalls', () => {
         details,
         {
           currency: bogus,
-          expectedTransfers: [{ amount: '100', recipient: bogus }],
+          expectedTransfers: [{ amount: Amount.fromAtomic('100'), recipient: bogus }],
         },
       ),
     ).toThrow('swap tokenOut does not match payment currency')

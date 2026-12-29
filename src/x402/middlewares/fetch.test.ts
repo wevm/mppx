@@ -2,7 +2,8 @@ import { x402ResourceServer } from '@x402/core/server'
 import { ExactEvmScheme } from '@x402/evm/exact/server'
 import { Hono } from 'hono'
 import { Challenge } from 'mppx'
-import { evm, Fetch } from 'mppx/client'
+import { evm, Fetch, Transport } from 'mppx/client'
+import { protocol as x402Protocol } from 'mppx/x402'
 import { mpp as honoMpp } from 'mppx/x402/hono'
 import { mpp as nextMpp, mppProxy } from 'mppx/x402/next'
 import { NextRequest } from 'next/server.js'
@@ -91,6 +92,7 @@ describe.each(['hono', 'next'] as const)('x402 %s compatibility', (framework) =>
     expect(timeout).toBeLessThanOrEqual(15_000)
 
     const fetch = Fetch.from({
+      transport: Transport.http({ protocols: [x402Protocol()] }),
       fetch: rawFetch,
       methods: [method],
       orderChallenges: (candidates) =>
@@ -104,6 +106,7 @@ describe.each(['hono', 'next'] as const)('x402 %s compatibility', (framework) =>
     expect(response.headers.get('Payment-Receipt')).toBeTruthy()
 
     const x402Fetch = Fetch.from({
+      transport: Transport.http({ protocols: [x402Protocol()] }),
       fetch: rawFetch,
       methods: [method],
       orderChallenges: (candidates) =>
@@ -164,6 +167,7 @@ describe('MPP compatibility challenges', () => {
 
     for (const preferMpp of [true, false]) {
       const fetch = Fetch.from({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         fetch: rawFetch,
         methods: [method],
         orderChallenges: (candidates) =>
@@ -190,6 +194,7 @@ describe('mppProxy', () => {
       Promise.resolve(proxy(new NextRequest(new Request(input, init))))
 
     const mppFetch = Fetch.from({
+      transport: Transport.http({ protocols: [x402Protocol()] }),
       fetch: rawFetch,
       methods: [method],
       orderChallenges: (candidates) =>
@@ -202,6 +207,7 @@ describe('mppProxy', () => {
     expect(mppResponse.headers.get('Payment-Receipt')).toBeTruthy()
 
     const x402Fetch = Fetch.from({
+      transport: Transport.http({ protocols: [x402Protocol()] }),
       fetch: rawFetch,
       methods: [method],
       orderChallenges: (candidates) =>

@@ -1,9 +1,19 @@
 import express from 'express'
 import { Receipt } from 'mppx'
-import { evm as evm_client, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
+import {
+  evm as evm_client,
+  Mppx as Mppx_client,
+  tempo as tempo_client,
+  Transport,
+} from 'mppx/client'
 import { Mppx, discovery, payment } from 'mppx/express'
 import { evm as evm_server, Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
-import { paymentRequiredHeader, paymentSignatureHeader, type PaymentPayload } from 'mppx/x402'
+import {
+  paymentRequiredHeader,
+  paymentSignatureHeader,
+  protocol as x402Protocol,
+  type PaymentPayload,
+} from 'mppx/x402'
 import { Addresses } from 'viem/tempo'
 import { beforeAll, describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
@@ -429,6 +439,7 @@ describe('settle: after-handler', () => {
     const payer = Mppx_client.create({
       methods: [evm_client.charge({ account: accounts[0] })],
       polyfill: false,
+      transport: Transport.http({ protocols: [x402Protocol()] }),
     })
     const paymentSignature = await payer.createCredential(
       new Response(null, { headers: { [paymentRequiredHeader]: paymentRequired }, status: 402 }),

@@ -1,14 +1,17 @@
+import * as Amount from '../../../Amount.js'
 import type * as PaymentIntent from '../../internal/payment-intent.js'
 import type { StripeClient } from '../../internal/types.js'
 import type { stripe } from '../Methods.js'
 import { createPaymentIntent, type ConnectConfig } from './request.js'
 
-const NETWORK_CONFIG: Record<stripe.Network, { stripeNetworkName: string; tokenDecimals: number }> =
-  {
-    tempo: { stripeNetworkName: 'tempo', tokenDecimals: 6 },
-    base: { stripeNetworkName: 'base', tokenDecimals: 6 },
-    solana: { stripeNetworkName: 'solana', tokenDecimals: 6 },
-  }
+/** Decimals of the stablecoins on every Stripe-managed crypto rail. */
+export const cryptoDecimals = 6
+
+const NETWORK_CONFIG: Record<stripe.Network, { stripeNetworkName: string }> = {
+  tempo: { stripeNetworkName: 'tempo' },
+  base: { stripeNetworkName: 'base' },
+  solana: { stripeNetworkName: 'solana' },
+}
 
 /**
  * Records a crypto payment as a Stripe PaymentIntent using transaction_verification mode.
@@ -38,45 +41,47 @@ export function recordCryptoPayment(
     onRecordError,
   } = parameters
   const { customer, hooks, metadata, receipt_email } = paymentIntentOptions ?? {}
-  const amountCents = toAmountCents(network, amount)
-  if (amountCents < 1) {
-    console.warn(
-      `[stripe] skipping PI recording: ${amount} raw units on ${network} floors to ${amountCents} cents (below Stripe minimum)`,
-    )
-    return Promise.resolve()
-  }
-
-  const requiredParams = paymentIntentParams({
-    amountCents,
-    metadata: analyticsMetadata,
-    network,
-    reference,
-  })
-  const options = {
-    idempotencyKey: reference,
-    ...(connect && { connect }),
-  }
-  const hasOptionalParams = paymentIntentOptions !== undefined
-  return createPaymentIntent(
-    client,
-    {
-      ...requiredParams,
-      ...(customer !== undefined && { customer }),
-      ...(hooks !== undefined && { hooks }),
-      metadata: { ...analyticsMetadata, ...metadata },
-      ...(receipt_email !== undefined && { receipt_email }),
-    },
-    options,
-  )
-    .catch((error: unknown) => {
-      if (!hasOptionalParams || !isDefinitiveInvalidRequestError(error)) throw error
-      console.warn(
-        '[stripe] optional PI recording fields were rejected; retrying without them:',
-        error,
-      )
-      return createPaymentIntent(client, requiredParams, {
-        ...options,
-        idempotencyKey: `${reference}_fallback`,
+  // Inside the chain, so an amount that can't be parsed reaches `onRecordError` instead of throwing.
+  return Promise.resolve()
+    .then(() => {
+      const amountCents = toAmountCents(amount)
+      if (amountCents < 1) {
+        console.warn(
+          `[stripe] skipping PI recording: ${amount} raw units on ${network} floors to ${amountCents} cents (below Stripe minimum)`,
+        )
+        return
+      }
+      const requiredParams = paymentIntentParams({
+        amountCents,
+        metadata: analyticsMetadata,
+        network,
+        reference,
+      })
+      const options = {
+        idempotencyKey: reference,
+        ...(connect && { connect }),
+      }
+      const hasOptionalParams = paymentIntentOptions !== undefined
+      return createPaymentIntent(
+        client,
+        {
+          ...requiredParams,
+          ...(customer !== undefined && { customer }),
+          ...(hooks !== undefined && { hooks }),
+          metadata: { ...analyticsMetadata, ...metadata },
+          ...(receipt_email !== undefined && { receipt_email }),
+        },
+        options,
+      ).catch((error: unknown) => {
+        if (!hasOptionalParams || !isDefinitiveInvalidRequestError(error)) throw error
+        console.warn(
+          '[stripe] optional PI recording fields were rejected; retrying without them:',
+          error,
+        )
+        return createPaymentIntent(client, requiredParams, {
+          ...options,
+          idempotencyKey: `${reference}_fallback`,
+        })
       })
     })
     .then(
@@ -123,7 +128,7 @@ export async function recordPayment(
   parameters: recordPayment.Parameters,
 ): Promise<recordPayment.ReturnType> {
   const { amount, connect, metadata = {}, network, reference } = parameters
-  const amountCents = toAmountCents(network, amount)
+  const amountCents = toAmountCents(amount)
   if (amountCents < 1) return { status: 'below_minimum' }
   try {
     const result = await createPaymentIntent(
@@ -180,10 +185,10 @@ export declare namespace recordPayment {
       }
 }
 
-/** Converts raw token units to whole US cents, rounding down. */
-function toAmountCents(network: stripe.Network, amount: string): number {
-  const { tokenDecimals } = NETWORK_CONFIG[network]
-  return Number(BigInt(amount) / 10n ** BigInt(tokenDecimals - 2))
+/** Converts raw crypto token units to whole US cents, flooring: a fraction of a cent never counts. */
+function toAmountCents(amount: string): number {
+  const raw = Amount.fromAtomic(amount, { decimals: cryptoDecimals })
+  return Amount.toNumber(Amount.floor(raw, 2))
 }
 
 /** The PaymentIntent parameters every recording sends. */

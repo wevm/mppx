@@ -5,8 +5,6 @@ import * as Errors from '../../../Errors.js'
 import * as Expires from '../../../Expires.js'
 import * as IdentityServer from '../../../identity/Server.js'
 import type * as Identity from '../../../identity/Types.js'
-import * as BodyDigest_internal from '../../../internal/bodyDigest.js'
-import { constantTimeEqual } from '../../../internal/constantTimeEqual.js'
 import * as CredentialExpiry from '../../../internal/CredentialExpiry.js'
 import * as Html from '../../../internal/html/config.js'
 import { serviceWorker } from '../../../internal/html/serviceWorker.gen.js'
@@ -19,13 +17,12 @@ import * as z from '../../../zod.js'
 import * as Request from '../../Request.js'
 import * as Transport from '../../Transport.js'
 import * as Scope from '../scope.js'
-import { getChallengeBindingMismatch } from './binding.js'
+import { verifyBinding } from './binding.js'
 import {
   captureRequest,
   computeBodyDigest,
   createFallbackChallenge,
   hydrateCredentialMeta,
-  matchesBodyDigest,
   normalizeExpires,
   resolveRouteChallenge,
   routeRequest,
@@ -734,22 +731,18 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         return { challenge: response, status: 402 }
       }
 
-      // ── Tier 1: HMAC provenance check (primary gate) ──────────────────
-      //
-      // Recompute the HMAC-SHA256 over the credential's echoed challenge
-      // parameters (realm|method|intent|request|expires|digest|opaque) and
-      // compare to the echoed `id`. This proves the challenge was issued by
-      // this server with these exact parameters — including opaque/meta,
-      // expires, and the full serialized request blob.
-      //
-      // This is the authoritative binding per §5.1.2.1.1 of the spec
-      // (https://paymentauth.org/draft-httpauth-payment-00.html#section-5.1.2.1.1).
-      // No database lookup is needed; the HMAC is stateless verification.
-      if (!Challenge.verify(credential.challenge, { secretKey: secretKeys })) {
-        const error = new Errors.InvalidChallengeError({
-          id: credential.challenge.id,
-          reason: 'challenge was not issued by this server',
-        })
+      // Binds the Credential to this route before any method-specific code sees it: this server
+      // issued the echoed Challenge, its terms are the route's, and the request body matches its
+      // digest. See `verifyBinding`.
+      const bindingFailure = await verifyBinding({
+        body: { digest: bodyDigest, input },
+        credentialChallenge: credential.challenge,
+        expected: challenge,
+        secretKeys,
+        stableBinding: stableBinding as never,
+      })
+      if (bindingFailure) {
+        const { error, kind } = bindingFailure
         await emitPaymentFailed({
           challenge,
           credential,
@@ -758,98 +751,14 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
           retryChallenge: challenge,
           submittedChallenge: credential.challenge,
         })
+        // A body mismatch gets no payment page: the credential may already have paid, so clients
+        // need the machine-readable problem to stop rather than pay the fresh Challenge.
         const response = await emitChallenge({
           challenge,
           credential,
           request: parsedRequest,
           error,
-          html: method.html,
-        })
-        return { challenge: response, status: 402 }
-      }
-
-      // ── Tier 2: Pinned field safety net ──────────────────────────────
-      //
-      // The HMAC check above (Tier 1) is the primary gate — it already
-      // covers ALL challenge fields including opaque, digest, and the full
-      // serialized request. So why this second check?
-      //
-      // The `request()` hook can produce credential-dependent output: for
-      // example, `feePayer` may differ between the 402 challenge call (no
-      // credential) and the credential-bearing call. This means the
-      // recomputed challenge here has a different `request` blob — and
-      // thus a different HMAC — than the original challenge the client
-      // echoes back. The HMAC check above verifies the *echoed* challenge
-      // was signed by us, but it cannot verify that the echoed challenge
-      // matches *this route's current configuration* when the request
-      // hook transforms fields between calls.
-      //
-      // This check compares the fields that MUST be stable across both
-      // calls. That includes the economically significant request fields
-      // plus `opaque`, which can carry route-scoping metadata (for example,
-      // sibling route identity) that must not be replayable across handlers.
-      // `expires` still is not pinned here because its default is generated
-      // per invocation, and `digest` is already bound by the echoed HMAC.
-      {
-        const mismatch = getChallengeBindingMismatch(
-          challenge,
-          credential.challenge,
-          stableBinding as never,
-        )
-        if (mismatch) {
-          const error = new Errors.InvalidChallengeError({
-            id: credential.challenge.id,
-            reason: `credential ${mismatch} does not match this route's requirements`,
-          })
-          await emitPaymentFailed({
-            challenge,
-            credential,
-            error,
-            request: parsedRequest,
-            retryChallenge: challenge,
-            submittedChallenge: credential.challenge,
-          })
-          const response = await emitChallenge({
-            challenge,
-            credential,
-            request: parsedRequest,
-            error,
-            html: method.html,
-          })
-          return { challenge: response, status: 402 }
-        }
-      }
-
-      // A body digest bound into the Challenge must match this request's body, and a route that
-      // binds the body accepts no Credential without one. A route that already hashed the body
-      // compares against that digest rather than hashing it again.
-      const submittedDigest = credential.challenge.digest
-      if (
-        submittedDigest === undefined
-          ? bodyDigest !== undefined
-          : bodyDigest !== undefined
-            ? !constantTimeEqual(bodyDigest, BodyDigest_internal.normalize(submittedDigest))
-            : !(await matchesBodyDigest(input, submittedDigest))
-      ) {
-        const error = new Errors.InvalidChallengeError({
-          id: credential.challenge.id,
-          reason: 'request body does not match the challenge digest',
-        })
-        await emitPaymentFailed({
-          challenge,
-          credential,
-          error,
-          request: parsedRequest,
-          retryChallenge: challenge,
-          submittedChallenge: credential.challenge,
-        })
-        // No payment page: the credential may already have paid, so clients need the
-        // machine-readable problem to stop rather than pay the fresh Challenge.
-        const response = await emitChallenge({
-          challenge,
-          credential,
-          request: parsedRequest,
-          error,
+          ...(kind !== 'body' && { html: method.html }),
         })
         return { challenge: response, status: 402 }
       }
@@ -1091,7 +1000,7 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
         nonce?: unknown
         validBefore?: unknown
       }
-      const { currency, methodDetails } = parsedCredential.challenge.request as {
+      const { currency, methodDetails } = parsedRequest as {
         currency?: unknown
         methodDetails?: { chainId?: unknown }
       }
