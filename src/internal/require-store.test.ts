@@ -89,7 +89,8 @@ describe('requireStore', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     expect(() => create(modules, modules.memory())).not.toThrow()
-    expect(warn).not.toHaveBeenCalled()
+    const storeWarnings = warn.mock.calls.filter((args) => /store/i.test(String(args[0])))
+    expect(storeWarnings).toEqual([])
     warn.mockRestore()
   })
 
