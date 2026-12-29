@@ -1,5 +1,6 @@
-import { evm as evmClient, Mppx as ClientMppx, tempo as tempoClient } from 'mppx/client'
+import { evm as evmClient, Mppx as ClientMppx, tempo as tempoClient, Transport } from 'mppx/client'
 import { evm, Mppx as ServerMppx, NodeListener, Request as ServerRequest, tempo } from 'mppx/server'
+import { protocol as x402Protocol } from 'mppx/x402'
 import { describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
@@ -93,6 +94,7 @@ describe('x402 exact e2e', () => {
       expect(tempoResponse.headers.has('Payment-Receipt')).toBe(true)
 
       const x402ClientPayment = ClientMppx.create({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         methods: [
           evmClient.charge({
             account: accounts[0],
@@ -451,6 +453,7 @@ describe('x402 exact e2e', () => {
       expect(tempoResponse.headers.has('Payment-Receipt')).toBe(true)
 
       const x402ClientPayment = ClientMppx.create({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         methods: [
           evmClient.charge({
             account: accounts[0],

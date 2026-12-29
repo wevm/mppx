@@ -1,7 +1,12 @@
 import { Challenge, Credential, Errors, Mcp, Method, Receipt } from 'mppx'
-import { Budget, evm, Fetch, Mppx, sessionManager, Spend } from 'mppx/client'
+import { Budget, evm, Fetch, Mppx, sessionManager, Spend, Transport } from 'mppx/client'
 import { Methods } from 'mppx/tempo'
-import { Header as x402_Header, Types as x402_Types, type PaymentRequired } from 'mppx/x402'
+import {
+  Header as x402_Header,
+  protocol as x402Protocol,
+  Types as x402_Types,
+  type PaymentRequired,
+} from 'mppx/x402'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { usdc } from 'viem/tokens'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
@@ -110,7 +115,13 @@ function x402Response(
 type OnChallengeHelpers = { createCredential: (context?: unknown) => Promise<string> }
 
 function create(fetch: typeof globalThis.fetch, methods: Mppx.Methods, config = {}) {
-  return Mppx.create({ fetch, methods, polyfill: false, ...config })
+  return Mppx.create({
+    fetch,
+    methods,
+    polyfill: false,
+    transport: Transport.http({ protocols: [x402Protocol()] }),
+    ...config,
+  })
 }
 
 describe('maxPayment', () => {
@@ -305,6 +316,9 @@ describe('maxPayment', () => {
       }).fetch(url),
     ).rejects.toMatchObject({ reason: 'asset' })
     expect(createCredential).toHaveBeenCalledTimes(1)
+    // The copy a method signs keeps the marker an `evm.charge` from another mppx version reads.
+    const { challenge: signed } = createCredential.mock.calls[0]![0]
+    expect(Reflect.get(signed, Symbol.for('mppx.x402.challenge'))).toBe(true)
   })
 
   test('error: checks a credential onChallenge made itself before sending it', async () => {
@@ -1004,30 +1018,51 @@ describe('receipts', () => {
   test('behavior: readReceipt decodes MPP and x402 receipts', () => {
     const x402 = (body: unknown) =>
       new Response(null, { headers: { 'PAYMENT-RESPONSE': btoa(JSON.stringify(body)) } })
+    const transport = Transport.http({ protocols: [x402Protocol()] })
     const settle = { network: 'eip155:8453', success: true, transaction }
 
     expect(
       Spend.readReceipt(new Response(null, { headers: { 'Payment-Receipt': receiptHeader() } })),
     ).toMatchObject({ protocol: 'mpp', transactionHash: transaction, raw: { method: 'tempo' } })
-    expect(Spend.readReceipt(x402(settle))).toEqual({
+    expect(Spend.readReceipt(x402(settle), transport)).toEqual({
       protocol: 'x402',
       raw: settle,
       reference: transaction,
       transactionHash: transaction,
     })
-    expect(Spend.readReceipt(x402({ ...settle, transaction: 'ref-1' }))).toEqual({
+    expect(Spend.readReceipt(x402({ ...settle, transaction: 'ref-1' }), transport)).toEqual({
       protocol: 'x402',
       raw: { ...settle, transaction: 'ref-1' },
       reference: 'ref-1',
     })
-    expect(Spend.readReceipt(x402({ ...settle, success: false }))).toBeUndefined()
+    expect(Spend.readReceipt(x402({ ...settle, success: false }), transport)).toBeUndefined()
     expect(
-      Spend.readReceipt(new Response(null, { headers: { 'PAYMENT-RESPONSE': 'not base64!' } })),
+      Spend.readReceipt(
+        new Response(null, { headers: { 'PAYMENT-RESPONSE': 'not base64!' } }),
+        transport,
+      ),
     ).toBeUndefined()
     expect(
       Spend.readReceipt(new Response(null, { headers: { 'Payment-Receipt': 'e30' } })),
     ).toBeUndefined()
+    // x402 receipts are read only through a transport that speaks x402.
+    expect(Spend.readReceipt(x402(settle))).toBeUndefined()
+    expect(Spend.readReceipt(x402(settle), Transport.http())).toBeUndefined()
     expect(Spend.readReceipt(new Response(null))).toBeUndefined()
+  })
+
+  test('behavior: readReceipt returns undefined when the transport reader throws', () => {
+    const throwing = Transport.from({
+      name: 'throwing',
+      getChallenges: () => [],
+      isPaymentRequired: () => false,
+      readReceipt() {
+        throw new Error('boom')
+      },
+      setCredential: (request) => request,
+    })
+
+    expect(Spend.readReceipt(new Response(null), throwing)).toBeUndefined()
   })
 })
 

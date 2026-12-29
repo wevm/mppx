@@ -8,11 +8,9 @@ import {
   ZoneSettlementPendingError,
 } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
+import * as ChallengeOrigin from '../../internal/ChallengeOrigin.js'
 import type * as Method from '../../Method.js'
 import * as PaymentRequest from '../../PaymentRequest.js'
-import * as x402_ChallengeBrand from '../../x402/internal/ChallengeBrand.js'
-import * as x402_Header from '../../x402/internal/Header.js'
-import * as x402_Types from '../../x402/internal/Types.js'
 import type * as Spend from '../Spend.js'
 import * as FundsMoved from './FundsMoved.js'
 import * as SpendHooks from './SpendHooks.js'
@@ -724,7 +722,7 @@ function resolveMethod(
 export function identity(challenge: Challenge.Challenge): string {
   const { digest, expires, id, intent, meta, method, opaque, realm, request } = challenge
   return JSON.stringify([
-    x402_ChallengeBrand.is(challenge),
+    ChallengeOrigin.of(challenge)?.name ?? null,
     id,
     realm,
     method,
@@ -746,14 +744,14 @@ function tryIdentity(challenge: Challenge.Challenge): string | undefined {
 
 /**
  * The one offered challenge a credential pays: the MPP challenge its echo repeats exactly, or the
- * x402 offer whose requirements its x402 payload accepts and signs. `undefined` when it cannot be
- * read, or matches no offer or several.
+ * offer of another protocol, such as x402, that the credential's payload accepts and signs.
+ * `undefined` when it cannot be read, or matches no offer or several.
  */
 export function replacedChallenge(
   credential: string,
   offered: readonly Challenge.Challenge[],
 ): Challenge.Challenge | undefined {
-  const matches = mppOffers(credential, offered) ?? x402Offers(credential, offered)
+  const matches = mppOffers(credential, offered) ?? originOffers(credential, offered)
   return matches?.length === 1 ? matches[0] : undefined
 }
 
@@ -770,50 +768,22 @@ function mppOffers(credential: string, offered: readonly Challenge.Challenge[]) 
   return offered.filter((challenge) => tryIdentity(challenge) === key)
 }
 
-/** x402 offers an x402 `PAYMENT-SIGNATURE` payload pays, or `undefined` when it is none. */
-function x402Offers(credential: string, offered: readonly Challenge.Challenge[]) {
-  let payload: x402_Types.PaymentPayload
-  try {
-    payload = x402_Header.decodePaymentSignature(credential)
-  } catch {
-    return undefined
-  }
-  return offered.filter(
-    (challenge) => x402_ChallengeBrand.is(challenge) && paysX402(payload, challenge),
-  )
-}
-
 /**
- * Whether an x402 payload pays an x402 offer: it accepts exactly the offer's requirements, and
- * its signed transfer moves the required amount of the required asset to the required payee.
+ * Offers of another protocol, such as x402, that a credential in its wire format pays; `undefined`
+ * when the credential is in no offered protocol's format. Each protocol is reached through the
+ * origin its offers carry.
  */
-function paysX402(payload: x402_Types.PaymentPayload, challenge: Challenge.Challenge): boolean {
-  const parsed = x402_Types.PaymentRequirementsSchema.safeParse(challenge.request)
-  if (!parsed.success) return false
-  const required = parsed.data
-  try {
-    if (PaymentRequest.serialize(required) !== PaymentRequest.serialize(payload.accepted))
-      return false
-    const amount = BigInt(required.amount)
-    const signed = payload.payload
-    if ('authorization' in signed)
-      return (
-        sameAddress(signed.authorization.to, required.payTo) &&
-        BigInt(signed.authorization.value) === amount
-      )
-    const { permitted, witness } = signed.permit2Authorization
-    return (
-      sameAddress(permitted.token, required.asset) &&
-      BigInt(permitted.amount) === amount &&
-      sameAddress(witness.to, required.payTo)
-    )
-  } catch {
-    return false
+function originOffers(credential: string, offered: readonly Challenge.Challenge[]) {
+  const origins = new Set<ChallengeOrigin.ChallengeOrigin>()
+  for (const challenge of offered) {
+    const origin = ChallengeOrigin.of(challenge)
+    if (origin) origins.add(origin)
   }
-}
-
-function sameAddress(a: string, b: string) {
-  return a.toLowerCase() === b.toLowerCase()
+  for (const origin of origins) {
+    const matches = origin.offersPaidBy(credential, offered)
+    if (matches) return matches
+  }
+  return undefined
 }
 
 /** Refuses a credential whose payment cannot be bound to an offered challenge. */
@@ -832,7 +802,8 @@ function snapshot(challenge: Challenge.Challenge): Challenge.Challenge {
   } catch {
     copy = JSON.parse(JSON.stringify(challenge)) as Challenge.Challenge
   }
-  if (x402_ChallengeBrand.is(challenge)) x402_ChallengeBrand.mark(copy)
+  const origin = ChallengeOrigin.of(challenge)
+  if (origin) ChallengeOrigin.mark(copy, origin)
   return deepFreeze(copy)
 }
 
@@ -920,7 +891,8 @@ function requirement(
   challenge: Challenge.Challenge,
   tokens: ReadonlyMap<string, TokenMetadata>,
 ): Spend.Requirement {
-  const fields = x402_ChallengeBrand.is(challenge) ? x402Fields(challenge) : mppFields(challenge)
+  const origin = ChallengeOrigin.of(challenge)
+  const fields = origin ? originFields(origin, challenge) : mppFields(challenge)
   const token = tokens.get(assetKey(fields.network, fields.asset))
   const value = {
     method: challenge.method,
@@ -950,16 +922,14 @@ function withAdditionalAmount(requirement: Spend.Requirement, extra: bigint): Sp
   return Object.freeze(value)
 }
 
-function x402Fields(challenge: Challenge.Challenge) {
-  const parsed = x402_Types.PaymentRequirementsSchema.safeParse(challenge.request)
-  if (!parsed.success) throw new Error('Cannot check spending limits: invalid x402 requirements.')
-  const { amount, asset, network, payTo } = parsed.data
+function originFields(origin: ChallengeOrigin.ChallengeOrigin, challenge: Challenge.Challenge) {
+  const { amount, asset, network, recipient } = origin.requirement(challenge)
   return {
-    protocol: 'x402' as const,
+    protocol: origin.name as Spend.Requirement['protocol'],
     network,
     asset,
     amount: atomicAmount(amount),
-    recipient: payTo,
+    recipient,
   }
 }
 

@@ -453,6 +453,7 @@ export function create<
       input,
       maxRedirects,
       identity: identityClient,
+      credentialHeaders: transport.credentialHeaders,
       requireHttps,
     })
     const requestInit = requestToInit(preparedHttp.replayRequest, preparedHttp.body)
@@ -605,7 +606,7 @@ export function create<
               response.status >= 500 ||
               paidRequest.method === 'HEAD' ||
               response.headers.has(Constants.Headers.paymentReceipt) ||
-              Spend.readReceipt(response) !== undefined ||
+              Spend.readReceipt(response, transport) !== undefined ||
               broadcast !== undefined
             const problem = response.headers
               .get('Content-Type')
@@ -825,6 +826,8 @@ async function prepareHttpRequest(parameters: {
   input: RequestInfo | URL
   maxRedirects: number
   identity: IdentityClient.Client | undefined
+  /** Credential headers of the protocols the transport speaks, never sent across origins. */
+  credentialHeaders?: readonly string[] | undefined
   /** Refuses each plain `http:` hop before sending it, not only once a Challenge arrives. */
   requireHttps: boolean
 }): Promise<{
@@ -844,6 +847,7 @@ async function prepareHttpRequest(parameters: {
     init,
     input,
     maxRedirects,
+    credentialHeaders = [],
     requireHttps,
   } = parameters
   if (!Number.isInteger(maxRedirects) || maxRedirects < 0)
@@ -853,6 +857,7 @@ async function prepareHttpRequest(parameters: {
     ...crossOriginHeaders,
     ...IdentityHeaders.request,
     ...(identity?.headers ?? []),
+    ...credentialHeaders.map((name) => name.toLowerCase()),
   ])
   let request = new Request(input, { ...init, redirect: 'manual' })
   const explicitAcceptPayment = request.headers.has(Constants.Headers.acceptPayment)

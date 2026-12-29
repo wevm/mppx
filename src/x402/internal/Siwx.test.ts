@@ -1,7 +1,12 @@
 import { Store } from 'mppx'
-import { Mppx as ClientMppx, evm as client_evm } from 'mppx/client'
+import { Mppx as ClientMppx, evm as client_evm, Transport } from 'mppx/client'
 import { evm, Mppx } from 'mppx/server'
-import { Header as x402_Header, Siwx, Types as x402_Types } from 'mppx/x402'
+import {
+  Header as x402_Header,
+  protocol as x402Protocol,
+  Siwx,
+  Types as x402_Types,
+} from 'mppx/x402'
 import { createClient, custom } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { base } from 'viem/chains'
@@ -500,6 +505,7 @@ describe('Siwx.wrapFetch', () => {
   test('falls through to payment through mppx when the wallet is not granted', async () => {
     const { handler, settled } = createRoute({ granted: [] })
     const mppx = ClientMppx.create({
+      transport: Transport.http({ protocols: [x402Protocol()] }),
       fetch: Siwx.wrapFetch(async (input, init) => handler(new Request(input, init)), { account }),
       methods: [client_evm({ account, currencies: [client_evm.assets.baseSepolia.USDC] })],
       polyfill: false,
