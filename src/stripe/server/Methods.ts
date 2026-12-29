@@ -681,12 +681,22 @@ function createPaymentSuccessHandler(
  * sub-cent charge is offered, paid and never recorded. Runs on each request's resolved amount,
  * so it never sees an offer `canOffer` already dropped. When a `request` hook quotes under
  * 0.01, a composed route drops only this offer (see `Errors.OfferUnavailableError`). A
- * zero-amount proof moves no funds and is allowed.
+ * zero-amount proof moves no funds and is allowed. It reads the amount as the success recorder
+ * does, so an amount the recorder can't parse (such as `"0x2710"` or `"1.5"`) is refused here,
+ * before payment, rather than failing to record after settlement.
  */
 function assertRecordableAmount(request: unknown) {
   const amount = (request as { amount?: unknown } | undefined)?.amount
-  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
-  const raw = Amount.fromAtomic(amount, { decimals: cryptoDecimals })
+  // The recorder skips a request without an amount.
+  if (!amount) return
+  let raw: Amount.Amount
+  try {
+    raw = Amount.fromAtomic(String(amount), { decimals: cryptoDecimals })
+  } catch {
+    throw new Errors.OfferUnavailableError(
+      `Stripe can't record a crypto charge whose amount isn't atomic digits (got ${JSON.stringify(String(amount))}). Quote the amount as a string of digits in raw units.`,
+    )
+  }
   if (raw.atomic > 0n && Amount.floor(raw, 2).atomic < 1n)
     throw new Errors.OfferUnavailableError(
       `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,

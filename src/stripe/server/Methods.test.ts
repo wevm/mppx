@@ -1338,6 +1338,44 @@ describe('stripe.create() minimum amount', () => {
     },
   )
 
+  test.each(['0x2710', '1.5', ' 10000'])(
+    'refuses a custom rail quote the recorder cannot parse (%j) before payment',
+    async (quote) => {
+      const mp = createStripe({
+        client: createMockStripeClient(),
+        networkId: 'test-profile',
+        livemode: false,
+        depositAddresses: { solana: 'SOLaddr' },
+      })
+      const methods = mp.defaultMethods().additional({
+        solana: () => {
+          const rail = createOtherRail()
+          // A request hook that quotes an amount canOffer never saw.
+          return { ...rail, request: ({ request }: any) => ({ ...request, amount: quote }) }
+        },
+      })
+      const solana = findMethod(methods, 'solana', 'charge')
+      const other = { ...createOtherRail(), name: 'other' }
+      const mppx = Mppx.create({
+        methods: [solana, other],
+        realm: 'api.example.com',
+        secretKey: 'test-secret-key-test-secret-key-32',
+      })
+
+      const alone = mppx.compose([solana, { amount: '10000' }])
+      await expect(alone(new Request('https://example.com/paid'))).rejects.toThrow(
+        Errors.OfferUnavailableError,
+      )
+
+      const handle = mppx.compose([solana, { amount: '10000' }], [other, { amount: '1' }])
+      const result = await handle(new Request('https://example.com/paid'))
+      expect(result.status).toBe(402)
+      if (result.status !== 402) throw new Error()
+      const challenges = Challenge.fromResponseList(result.challenge)
+      expect(challenges.map((challenge) => challenge.method)).toEqual(['other'])
+    },
+  )
+
   test('a composed route drops only a Stripe offer whose quote is under 1 cent', async () => {
     const base = createBase()
     // A request hook that quotes under 0.01 after canOffer approved the configured amount.
