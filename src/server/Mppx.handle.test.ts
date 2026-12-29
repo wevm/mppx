@@ -1,7 +1,10 @@
 import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import { Challenge, Credential, Mcp, Method, z } from 'mppx'
-import { Mppx, Transport } from 'mppx/server'
+import { evm as evm_client, Mppx as Mppx_client } from 'mppx/client'
+import { evm as evm_server, Mppx, Transport } from 'mppx/server'
+import { paymentRequiredHeader, paymentSignatureHeader, type PaymentPayload } from 'mppx/x402'
 import { describe, expect, test, vi } from 'vp/test'
+import { accounts } from '~test/tempo/viem.js'
 
 const realm = 'api.example.com'
 const secretKey = 'test-secret-key-test-secret-key-32'
@@ -126,6 +129,62 @@ describe('handle', () => {
         throw new Error('route failed')
       }),
     ).rejects.toThrow('route failed')
+  })
+
+  test('behavior: frees an after-handler Credential when the route throws', async () => {
+    const payerOf = (payload: PaymentPayload) =>
+      'authorization' in payload.payload
+        ? payload.payload.authorization.from
+        : payload.payload.permit2Authorization.from
+    const settled: string[] = []
+    const mppx = Mppx.create({
+      methods: [
+        evm_server.charge({
+          currency: evm_server.assets.baseSepolia.USDC,
+          recipient: accounts[0].address,
+          x402: {
+            facilitator: {
+              async verify(payload: PaymentPayload) {
+                return { isValid: true, payer: payerOf(payload) }
+              },
+              async settle(payload: PaymentPayload) {
+                settled.push(payload.accepted.network)
+                return {
+                  network: payload.accepted.network,
+                  payer: payerOf(payload),
+                  success: true,
+                  transaction: `0x${'3'.repeat(64)}`,
+                }
+              },
+            },
+          },
+        }),
+      ],
+      secretKey,
+    })
+    const handler = mppx.charge({ amount: '0.01', settle: 'after-handler' })
+    const url = 'https://example.com/resource'
+    const challenged = (await handler(new Request(url))) as { challenge: Response }
+    const paymentRequired = challenged.challenge.headers.get(paymentRequiredHeader)!
+    const signer = Mppx_client.create({
+      methods: [evm_client.charge({ account: accounts[0] })],
+      polyfill: false,
+    })
+    const signature = await signer.createCredential(
+      new Response(null, { headers: { [paymentRequiredHeader]: paymentRequired }, status: 402 }),
+    )
+    const paid = () => new Request(url, { headers: { [paymentSignatureHeader]: signature } })
+
+    await expect(
+      handler.handle(paid(), () => {
+        throw new Error('route failed')
+      }),
+    ).rejects.toThrow('route failed')
+    expect(settled).toHaveLength(0)
+
+    const retry = await handler.handle(paid(), () => Response.json({ ok: true }))
+    expect(retry.status).toBe(200)
+    expect(settled).toHaveLength(1)
   })
 
   test('behavior: available on every handler form', async () => {

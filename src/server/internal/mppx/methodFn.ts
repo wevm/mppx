@@ -65,7 +65,16 @@ export function withHandle<handler extends (input: any) => Promise<any>>(
       } catch (error) {
         if (!isMissingReceiptResponseError(error)) throw error
       }
-      return result.withReceipt(await run(result))
+      let response: unknown
+      try {
+        response = await run(result)
+      } catch (error) {
+        // settle: 'after-handler' settles nothing and frees the Credential for a retry.
+        if (settlesAfterHandler(result))
+          await result.withReceipt(new globalThis.Response(null, { status: 500 }))
+        throw error
+      }
+      return result.withReceipt(response)
     },
   })
 }
