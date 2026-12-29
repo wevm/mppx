@@ -3656,6 +3656,32 @@ describe('Fetch.from: 402 retry path', () => {
     },
   )
 
+  test.each([x402_Types.paymentSignatureHeader, x402_Types.legacyPaymentSignatureHeader])(
+    'does not pay a 402 answering a HEAD sent with a %s header, without the x402 protocol',
+    async (header) => {
+      const createCredential = vi.fn(async () => 'credential')
+      let requests = 0
+      const mockFetch: typeof globalThis.fetch = async () => {
+        requests++
+        const response = makeCombined402({ id: `head-${requests}` })
+        return new Response(null, { headers: response.headers, status: 402 })
+      }
+
+      const fetch = Fetch.from({
+        fetch: mockFetch,
+        methods: [{ ...noopMethod, createCredential }],
+      })
+      const response = await fetch('https://example.com/api', {
+        headers: { [header]: 'caller-signature' },
+        method: 'HEAD',
+      })
+
+      expect(response.status).toBe(402)
+      expect(requests).toBe(1)
+      expect(createCredential).not.toHaveBeenCalled()
+    },
+  )
+
   test.each([
     { name: 'a HEAD to a paid GET', initial: 'HEAD', paid: 'GET', payments: 2, requests: 3 },
     { name: 'a GET to a paid HEAD', initial: 'GET', paid: 'HEAD', payments: 1, requests: 2 },

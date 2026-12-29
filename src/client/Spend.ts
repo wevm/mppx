@@ -165,10 +165,14 @@ export function readReceipt(
     }
   }
   // Another protocol's receipt, such as x402's, when the transport speaks it.
-  const other = transport?.readReceipt?.(response)
-  return other
-    ? toReceipt(other.protocol as PaymentReceipt['protocol'], other.reference, other.raw)
-    : undefined
+  try {
+    const other = transport?.readReceipt?.(response)
+    return other
+      ? toReceipt(other.protocol as PaymentReceipt['protocol'], other.reference, other.raw)
+      : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function toReceipt(

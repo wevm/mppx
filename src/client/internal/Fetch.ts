@@ -50,6 +50,8 @@ const maxErrorBodyBytes = 64 * 1024
 const errorBodyTimeoutMs = 2_000
 /** Response header set when a paid-retry error body was cut off by {@link bufferErrorBody}. */
 const bodyTruncatedHeader = 'Mppx-Body-Truncated'
+/** Request headers that carry an x402 credential, which the client never mistakes for a fresh request. */
+const x402CredentialHeaders = ['PAYMENT-SIGNATURE', 'X-PAYMENT']
 
 type WrappedFetch = typeof globalThis.fetch & {
   [MPPX_FETCH_WRAPPER]?: typeof globalThis.fetch
@@ -524,13 +526,15 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // Whether the first request already carried a Payment credential the caller attached.
     const initialCredentialSent =
       hasPaymentCredential(initialHeaders) || Mcp_protocol.hasCredential(initialBody)
-    // A HEAD response has no body for a replay's invalid-challenge problem, so a credential in
-    // another protocol the transport speaks, such as x402, counts as sent too: a 402 answering it
-    // may be a replay.
+    // A HEAD response has no body for a replay's invalid-challenge problem, so an x402 credential
+    // the caller attached counts as sent too, whether or not the transport speaks x402, as does one
+    // in a header another protocol it speaks declares: a 402 answering it may be a replay.
     const headCredentialSent =
       sentHead &&
       (initialCredentialSent ||
-        (transport.credentialHeaders ?? []).some((name) => initialHeaders.has(name)))
+        [...x402CredentialHeaders, ...(transport.credentialHeaders ?? [])].some((name) =>
+          initialHeaders.has(name),
+        ))
     // A credential the caller attached that can't be read, or an MCP request body that can't be
     // read as text, may carry a payment already broadcast: a 402 to it is not paid again.
     const initialCredentialUnread =

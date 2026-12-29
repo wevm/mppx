@@ -6,6 +6,11 @@ export const paymentRequiredStatus = 402
 /** Credential headers purged before a fresh credential is attached. */
 const credentialHeaders = [Constants.Headers.authorization, Constants.Headers.paymentAuthorization]
 
+/** Lowercased names of the fields that carry both Payment credentials and application ones. */
+export const sharedCredentialHeaders: ReadonlySet<string> = new Set(
+  credentialHeaders.map((name) => name.toLowerCase()),
+)
+
 /** Returns `request` without `names`; `request` itself when it carries none of them. */
 export function withoutHeaders(request: RequestInit, names: readonly string[]): RequestInit {
   if (names.length === 0) return request

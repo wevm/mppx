@@ -4,7 +4,11 @@ import * as Mcp from '../Mcp.js'
 import { mcp as mcpProtocol, paymentRequiredData } from './internal/protocols/Mcp.js'
 import { mpp as mppProtocol } from './internal/protocols/Mpp.js'
 import type { Protocol } from './internal/protocols/Protocol.js'
-import { paymentRequiredStatus, withoutHeaders } from './internal/protocols/Shared.js'
+import {
+  paymentRequiredStatus,
+  sharedCredentialHeaders,
+  withoutHeaders,
+} from './internal/protocols/Shared.js'
 
 export type { Protocol } from './internal/protocols/Protocol.js'
 
@@ -104,9 +108,17 @@ export function http(options: http.Options = {}): Transport<RequestInit, Respons
     ...(options.protocols ?? []),
     mcpProtocol(),
   ]
-  const staleHeaders = protocols.flatMap((protocol) => protocol.staleHeaders ?? [])
+  // Authorization and Payment-Authorization are never purged whole: a credential writer drops only
+  // their Payment members, so an application's own credential in them survives an MPP retry.
+  const staleHeaders = protocols
+    .flatMap((protocol) => protocol.staleHeaders ?? [])
+    .filter((name) => !sharedCredentialHeaders.has(name.toLowerCase()))
   const credentialHeaders = protocols.flatMap((protocol) => protocol.credentialHeaders ?? [])
   const protocolForChallenge = new WeakMap<Challenge.Challenge, Protocol>()
+
+  // A response body can be read once, so each response is probed once, however many times the
+  // transport is asked about it.
+  const collected = new WeakMap<Response, Challenge.Challenge[] | Promise<Challenge.Challenge[]>>()
 
   const remember = (protocol: Protocol, challenges: Challenge.Challenge[]) => {
     for (const challenge of challenges) protocolForChallenge.set(challenge, protocol)
@@ -134,7 +146,11 @@ export function http(options: http.Options = {}): Transport<RequestInit, Respons
       }
       return collected
     }
-    return collectFrom(0, [])
+    const known = collected.get(response)
+    if (known) return known instanceof Promise ? known.then((list) => [...list]) : [...known]
+    const result = collectFrom(0, [])
+    collected.set(response, result)
+    return result
   }
 
   return from<RequestInit, Response>({

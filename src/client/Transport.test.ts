@@ -115,6 +115,49 @@ describe('http', () => {
       const bare = Transport.http().setCredential(request, fresh, { challenge })
       expect((bare.headers as Headers).get('PAYMENT-SIGNATURE')).toBe('stale')
     })
+
+    test('behavior: an added protocol never purges Authorization or Payment-Authorization whole', () => {
+      const transport = Transport.http({
+        protocols: [
+          {
+            getChallenges: () => [],
+            setCredential: (request) => request,
+            staleHeaders: ['Authorization', 'payment-authorization', 'X-Stale'],
+          },
+        ],
+      })
+      const selected = { ...challenge, header: Constants.Headers.paymentAuthorization }
+      const kept = transport.setCredential(
+        { headers: { Authorization: 'Bearer app', 'X-Stale': 'stale' } },
+        Credential.serialize({ ...credential, challenge: selected }),
+        { challenge: selected },
+      )
+      const headers = kept.headers as Headers
+      expect(headers.get('Authorization')).toBe('Bearer app')
+      expect(headers.get(Constants.Headers.paymentAuthorization)).toMatch(/^Payment /)
+      expect(headers.has('X-Stale')).toBe(false)
+    })
+
+    test('behavior: a response is probed once, so a protocol that reads the body finds its offer in both calls', async () => {
+      let reads = 0
+      const transport = Transport.http({
+        protocols: [
+          {
+            async getChallenges(response) {
+              reads++
+              await response.text()
+              return [challenge]
+            },
+            setCredential: (request) => request,
+          },
+        ],
+      })
+      const response = new Response('offer', { status: 200 })
+
+      expect(await transport.isPaymentRequired(response)).toBe(true)
+      expect(await transport.getChallenges(response)).toEqual([challenge])
+      expect(reads).toBe(1)
+    })
   })
 
   describe('isPaymentRequired', () => {

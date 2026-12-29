@@ -1047,6 +1047,20 @@ describe('receipts', () => {
     expect(Spend.readReceipt(x402(settle), Transport.http())).toBeUndefined()
     expect(Spend.readReceipt(new Response(null))).toBeUndefined()
   })
+
+  test('behavior: readReceipt returns undefined when the transport reader throws', () => {
+    const throwing = Transport.from({
+      name: 'throwing',
+      getChallenges: () => [],
+      isPaymentRequired: () => false,
+      readReceipt() {
+        throw new Error('boom')
+      },
+      setCredential: (request) => request,
+    })
+
+    expect(Spend.readReceipt(new Response(null), throwing)).toBeUndefined()
+  })
 })
 
 describe('intents', () => {

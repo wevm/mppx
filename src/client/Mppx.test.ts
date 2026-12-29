@@ -416,7 +416,11 @@ describe('preparePayment', () => {
 })
 
 describe('prepareRequest', () => {
-  function setup(fetch: typeof globalThis.fetch, identity?: readonly Identity.Prover[]) {
+  function setup(
+    fetch: typeof globalThis.fetch,
+    identity?: readonly Identity.Prover[],
+    transport?: Transport.Transport<RequestInit, Response>,
+  ) {
     const method = Method.toClient(
       Method.from({ name: 'test', intent: 'charge', schema: Methods.charge.schema }),
       {
@@ -428,7 +432,13 @@ describe('prepareRequest', () => {
         },
       },
     )
-    return Mppx.create({ fetch, methods: [method], polyfill: false, ...(identity && { identity }) })
+    return Mppx.create({
+      fetch,
+      methods: [method],
+      polyfill: false,
+      ...(identity && { identity }),
+      ...(transport && { transport }),
+    })
   }
 
   function paymentRequired(header?: string) {
@@ -671,6 +681,32 @@ describe('prepareRequest', () => {
     expect(headers.get('x-public')).toBe('value')
     // Without a prover declaring it, the header is not a credential.
     expect((await prepare()).get('x-agent-token')).toBe('secret')
+  })
+
+  test('security: strips credential headers declared by an added protocol on cross-origin redirects', async () => {
+    let requests = 0
+    const fetch = vi.fn(async () =>
+      ++requests === 1
+        ? new Response(null, { headers: { location: 'https://pay.example/resource' }, status: 307 })
+        : paymentRequired(),
+    )
+    const protocol = {
+      credentialHeaders: ['X-Agent-Credential'],
+      getChallenges: () => [],
+      setCredential: (request: RequestInit) => request,
+    }
+    const mppx = setup(
+      fetch as typeof globalThis.fetch,
+      undefined,
+      Transport.http({ protocols: [protocol] }),
+    )
+
+    const prepared = await mppx.prepareRequest('https://shop.example/start', {
+      headers: { 'X-Agent-Credential': 'secret', 'X-Public': 'value' },
+    })
+
+    expect(prepared.request.headers.get('x-agent-credential')).toBeNull()
+    expect(prepared.request.headers.get('x-public')).toBe('value')
   })
 
   test('behavior: applies Accept-Payment policy after redirects', async () => {
