@@ -2,6 +2,7 @@ import { Base64 } from 'ox'
 
 import { assertMethod } from './Challenge.js'
 import * as Constants from './Constants.js'
+import * as AuthParams from './internal/AuthParams.js'
 import { warnOnce } from './internal/warnOnce.js'
 import * as z from './zod.js'
 
@@ -84,7 +85,7 @@ export type Receipt = z.infer<typeof BaseSchema>
  * ```
  */
 export function deserialize(encoded: string): Receipt {
-  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('Invalid receipt encoding.')
+  if (!AuthParams.isBase64Url(encoded)) throw new Error('Invalid receipt encoding.')
   const receipt = from(JSON.parse(Base64.toString(encoded)))
   assertMethod(receipt.method)
   return receipt
@@ -157,7 +158,7 @@ export function fromResponse(response: Response): Receipt {
   const header = response.headers.get(Constants.Headers.paymentReceipt)
   if (!header) throw new Error(`Missing ${Constants.Headers.paymentReceipt} header.`)
   const receipt = from(JSON.parse(Base64.toString(header)))
-  if (!/^[A-Za-z0-9_-]+$/.test(header) || !/^[a-z]+$/.test(receipt.method))
+  if (!AuthParams.isBase64Url(header) || !/^[a-z]+$/.test(receipt.method))
     warnOnce(
       'legacy-payment-receipt',
       'Received a nonstandard Payment Receipt. Use unpadded base64url and a lowercase method name.',

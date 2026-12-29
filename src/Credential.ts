@@ -2,6 +2,7 @@ import { Base64 } from 'ox'
 
 import * as Challenge from './Challenge.js'
 import * as Constants from './Constants.js'
+import * as AuthParams from './internal/AuthParams.js'
 import { warnOnce } from './internal/warnOnce.js'
 import * as PaymentRequest from './PaymentRequest.js'
 
@@ -269,23 +270,10 @@ export function extractPaymentScheme(header: string): string | null {
  * server's credential count and the Credential it reads always agree. @internal
  */
 export function paymentSchemes(value: string): string[] {
-  const schemes: string[] = []
-  let start = 0
-  let quoted = false
-  for (let i = 0; i <= value.length; i++) {
-    const char = value[i]
-    if (quoted) {
-      if (char === '\\') i++
-      else if (char === '"') quoted = false
-      continue
-    }
-    if (char === '"') quoted = true
-    else if (char === ',' || i === value.length) {
-      const member = value.slice(start, i).trim()
+  return (
+    AuthParams.split(value)
       // `Payment = value` is another scheme's auth-param, not a Payment credential.
-      if (/^Payment\s+[^\s=]/i.test(member)) schemes.push(member)
-      start = i + 1
-    }
-  }
-  return schemes
+      .filter(({ text, open }) => !open && /^Payment\s+[^\s=]/i.test(text))
+      .map(({ text }) => text)
+  )
 }

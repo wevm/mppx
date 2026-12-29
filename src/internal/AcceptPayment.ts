@@ -1,5 +1,6 @@
 import * as Challenge from '../Challenge.js'
 import * as x402_ChallengeBrand from '../x402/internal/ChallengeBrand.js'
+import * as AuthParams from './AuthParams.js'
 import type { MaybePromise } from './types.js'
 
 type MethodLike = {
@@ -126,9 +127,8 @@ export function resolve<const methods extends readonly MethodLike[]>(
 
 /** Parses an `Accept-Payment` header into normalized preference entries. */
 export function parse(header: string): Entry[] {
-  const parts = header
-    .split(/\s*,\s*/)
-    .map((part) => part.trim())
+  const parts = AuthParams.split(header, { quoted: false })
+    .map(({ text }) => text)
     .filter(Boolean)
 
   if (parts.length === 0) throw new Error('Accept-Payment header is empty.')
