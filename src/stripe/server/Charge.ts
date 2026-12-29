@@ -1,5 +1,6 @@
 import { Hash, Hex } from 'ox'
 
+import * as Amount from '../../Amount.js'
 import type * as Challenge from '../../Challenge.js'
 import type * as Credential from '../../Credential.js'
 import {
@@ -387,7 +388,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
 
     async canOffer(context) {
       const minimum = minimumChargeAmountByCurrency[context.request.currency.toLowerCase()]
-      if (minimum !== undefined && BigInt(context.request.amount) < minimum) return false
+      if (minimum !== undefined && Amount.fromAtomic(context.request.amount).atomic < minimum)
+        return false
       return (await canOffer?.(context)) ?? true
     },
 
@@ -773,7 +775,7 @@ async function createWithClient(parameters: {
   const { customer, hooks, metadata, receipt_email } = paymentIntentOptions
   try {
     const paymentIntentParams = {
-      amount: Number(request.amount),
+      amount: Amount.toNumber(Amount.fromAtomic(request.amount as string)),
       automatic_payment_methods: { allow_redirects: 'never', enabled: true },
       confirm: true,
       currency: request.currency as string,
@@ -1184,9 +1186,13 @@ function validateConnectSettlement(parameters: {
   const { amount, settlement } = parameters
   if (settlement === undefined) return undefined
 
-  const paymentAmount = Number(amount)
-  if (!Number.isSafeInteger(paymentAmount) || paymentAmount < 0)
-    throw new VerificationFailedError({ reason: 'Stripe amount must be a non-negative integer.' })
+  const paymentAmount = (() => {
+    try {
+      return Amount.toNumber(Amount.fromAtomic(amount as string))
+    } catch {
+      throw new VerificationFailedError({ reason: 'Stripe amount must be a non-negative integer.' })
+    }
+  })()
 
   validateAccountId(settlement.stripeAccount, 'stripeAccount')
   validateAccountId(settlement.onBehalfOf, 'onBehalfOf')

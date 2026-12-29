@@ -1,15 +1,19 @@
-import type { Address } from 'viem'
+import type * as Address from '../../Address.js'
+import * as Amount from '../../Amount.js'
+import * as TempoAddress from './address.js'
 
+/** A split as it appears in a Challenge request. */
 export type Split = {
   amount: string
   memo?: string | null | undefined
-  recipient: Address
+  recipient: string
 }
 
+/** A transfer a charge expects: the amount parsed to atomic units, the recipient normalized. */
 export type Transfer = {
-  amount: string
+  amount: Amount.Amount
   memo?: string | undefined
-  recipient: Address
+  recipient: Address.Address
 }
 
 /** Every TIP-20 token address starts with `0x20c0` followed by ten zero bytes. */
@@ -37,34 +41,34 @@ export function getServerMemo(methodDetails: unknown): unknown {
   return memo === null ? undefined : memo
 }
 
+/**
+ * Parses a charge request into the transfers it expects: the primary transfer (the amount less the
+ * splits) followed by each split. Amounts are parsed once from the request's digits, so a split
+ * such as `"0300"` matches a 300 transfer.
+ */
 export function getTransfers(request: {
   amount: string
   methodDetails?: { memo?: string | null | undefined; splits?: readonly Split[] | undefined }
-  recipient: Address
+  recipient: string
 }): Transfer[] {
-  const totalAmount = BigInt(request.amount)
-  const splits = request.methodDetails?.splits ?? []
+  const totalAmount = Amount.fromAtomic(request.amount)
+  const splits = (request.methodDetails?.splits ?? []).map((split) => ({
+    amount: Amount.fromAtomic(split.amount),
+    // A received `null` split memo is absent, as for the primary memo (`req-tempo-charge-062`).
+    memo: split.memo ?? undefined,
+    recipient: TempoAddress.from(split.recipient),
+  }))
 
-  const splitTotal = splits.reduce((sum, split) => sum + BigInt(split.amount), 0n)
-  if (splitTotal >= totalAmount)
+  const splitTotal = splits.reduce((sum, split) => sum + split.amount.atomic, 0n)
+  if (splitTotal >= totalAmount.atomic)
     throw new Error('Invalid charge request: split total must be less than total amount.')
-
-  const primaryAmount = totalAmount - splitTotal
-  if (primaryAmount <= 0n)
-    throw new Error('Invalid charge request: primary transfer amount must be positive.')
 
   return [
     {
-      amount: primaryAmount.toString(),
+      amount: Amount.fromAtomic(totalAmount.atomic - splitTotal),
       memo: getServerMemo(request.methodDetails) as string | undefined,
-      recipient: request.recipient,
+      recipient: TempoAddress.from(request.recipient),
     },
-    // Canonical integer form, so a split such as "0300" matches a 300 transfer.
-    ...splits.map((split) => ({
-      amount: BigInt(split.amount).toString(),
-      // A received `null` split memo is absent, as for the primary memo (`req-tempo-charge-062`).
-      memo: split.memo ?? undefined,
-      recipient: split.recipient,
-    })),
+    ...splits,
   ]
 }

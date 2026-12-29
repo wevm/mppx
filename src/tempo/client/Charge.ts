@@ -1,12 +1,6 @@
 import type * as Hex from 'ox/Hex'
 import { TxEnvelopeTempo } from 'ox/tempo'
-import {
-  type Address,
-  type Client as viem_Client,
-  keccak256,
-  parseEventLogs,
-  parseUnits,
-} from 'viem'
+import { type Address, type Client as viem_Client, keccak256, parseEventLogs } from 'viem'
 import {
   prepareTransactionRequest,
   readContract,
@@ -21,6 +15,7 @@ import {
 import { Abis, Actions, Addresses } from 'viem/tempo'
 import { tempo as tempo_chain } from 'viem/tempo/chains'
 
+import * as Amount from '../../Amount.js'
 import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as SpendHooks from '../../client/internal/SpendHooks.js'
@@ -37,6 +32,7 @@ import * as Client from '../../viem/Client.js'
 import * as z from '../../zod.js'
 import * as Attribution from '../Attribution.js'
 import * as TempoAccount from '../internal/account.js'
+import * as TempoAddress from '../internal/address.js'
 import * as AutoSwap from '../internal/auto-swap.js'
 import * as Charge_internal from '../internal/charge.js'
 import * as defaults from '../internal/defaults.js'
@@ -111,7 +107,9 @@ export function charge(parameters: charge.Parameters = {}) {
   const caps = {
     maxAmount: parameters.maxAmount,
     maxAtomicAmount:
-      parameters.maxAtomicAmount === undefined ? undefined : BigInt(parameters.maxAtomicAmount),
+      parameters.maxAtomicAmount === undefined
+        ? undefined
+        : Amount.fromAtomic(parameters.maxAtomicAmount).atomic,
   }
   const getClient = Client.getResolver({
     chain: tempo_chain,
@@ -145,7 +143,7 @@ export function charge(parameters: charge.Parameters = {}) {
       ]
     ).filter((mode) => !(requiredMemo && mode === 'push'))
     return (
-      BigInt(amount) > 0n &&
+      Amount.fromAtomic(amount).atomic > 0n &&
       parameters.zone !== undefined &&
       zoneId !== undefined &&
       zoneParentChainId === chainId &&
@@ -187,7 +185,7 @@ export function charge(parameters: charge.Parameters = {}) {
           (methodDetails?.feePayer === true && !paysFromZone)) &&
         modes &&
         !modes.includes('pull') &&
-        BigInt(amount) > 0n
+        Amount.fromAtomic(amount).atomic > 0n
       )
         return 'a challenge with a memo or fee payer must support pull mode'
       return undefined
@@ -231,7 +229,8 @@ export function charge(parameters: charge.Parameters = {}) {
         assertChallengePolicy(parameters, caps, challenge.request, chainId)
 
       const { request } = challenge
-      const { amount, methodDetails } = request
+      const { methodDetails } = request
+      const amount = Amount.fromAtomic(request.amount)
       // A memo the server sets is shared by every payer of the route, so it can't bind a transfer
       // the client broadcasts to this challenge: never push (hash or Zone) for such a challenge.
       const requiredMemo = Charge_internal.getServerMemo(methodDetails)
@@ -327,7 +326,7 @@ export function charge(parameters: charge.Parameters = {}) {
         })) ?? defaultAccount
 
       // Zero-amount: sign EIP-712 typed data instead of creating a transaction.
-      if (BigInt(amount) === 0n) {
+      if (amount.atomic === 0n) {
         const account = await resolveAccount({ kind: 'signPaymentProof' })
         const signature = await signTypedData(client, {
           account,
@@ -359,7 +358,7 @@ export function charge(parameters: charge.Parameters = {}) {
           serverId: challenge.realm,
         })
       const transfers = Charge_internal.getTransfers({
-        amount,
+        amount: request.amount,
         methodDetails: {
           ...methodDetails,
           memo,
@@ -368,9 +367,9 @@ export function charge(parameters: charge.Parameters = {}) {
       })
       const transferCalls = transfers.map((transfer): AccountResolution.ResolveAccountCall =>
         Actions.token.transfer.call(client, {
-          amount: BigInt(transfer.amount),
+          amount: transfer.amount.atomic,
           ...(transfer.memo && { memo: transfer.memo as Hex.Hex }),
-          to: transfer.recipient as Address,
+          to: transfer.recipient,
           token: currency,
         }),
       )
@@ -424,7 +423,7 @@ export function charge(parameters: charge.Parameters = {}) {
         swapCalls = autoSwap
           ? await AutoSwap.findCalls(client, {
               account: account.address,
-              amountOut: BigInt(amount),
+              amountOut: amount.atomic,
               tokenOut: currency,
               tokenIn: autoSwap.tokenIn,
               slippage: autoSwap.slippage,
@@ -443,7 +442,7 @@ export function charge(parameters: charge.Parameters = {}) {
         if (machineTokenUnpayable && !autoSwap) {
           const error = await getMachineTokenFundingError(client, {
             account: account.address,
-            amount: BigInt(amount),
+            amount: amount.atomic,
             chainId,
             currency,
           })
@@ -521,7 +520,7 @@ export function charge(parameters: charge.Parameters = {}) {
         // Without one the chain picks the payer's preference, then the payment currency.
         return payerFeeToken({
           account: account.address,
-          amount: BigInt(amount),
+          amount: amount.atomic,
           chainId,
           client,
           currency,
@@ -1301,7 +1300,7 @@ function zoneMeta(challenge: ZoneCredentialOptions['challenge']) {
 /** Whether a challenge amount is a positive integer. */
 function isPositiveAmount(amount: unknown) {
   try {
-    return typeof amount === 'string' && BigInt(amount) > 0n
+    return typeof amount === 'string' && Amount.fromAtomic(amount).atomic > 0n
   } catch {
     return false
   }
@@ -1585,7 +1584,7 @@ async function requestZoneWithdrawal(
   const request = challenge.request as ChargeRequest
   const account = zone.client.account
   if (!account) throw new Error('`zone.client` requires an account.')
-  const amount = BigInt(request.amount)
+  const amount = Amount.fromAtomic(request.amount).atomic
   const currency = request.currency as Address
   const recipient = request.recipient as Address
   const memo = Attribution.encode({
@@ -1696,13 +1695,16 @@ function zoneWithdrawalFromReceipt(
 function parseMaxAmount(maxAmount: string | undefined, decimals: number | undefined) {
   if (maxAmount === undefined) return undefined
   if (decimals === undefined) throw new Error('Tempo charge maxAmount requires currency decimals.')
-  // `parseUnits` rounds excess fractional digits, which could loosen the cap.
-  const fraction = maxAmount.split('.')[1]?.replace(/0+$/, '') ?? ''
-  if (fraction.length > decimals)
+  try {
+    // Rounding excess fractional digits could loosen the cap.
+    return Amount.fromDecimal(maxAmount, decimals, { exact: true }).atomic
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
     throw new Error(
       `Tempo charge maxAmount ${maxAmount} has more fractional digits than ${decimals} decimals allow.`,
+      { cause: error },
     )
-  return parseUnits(maxAmount, decimals)
+  }
 }
 
 type ChargeRequest = z.output<typeof Methods.charge.schema.request>
@@ -1803,13 +1805,15 @@ function assertChallengePolicy(
   }
 
   if (parameters.expectedRecipients) {
-    const allowed = new Set(parameters.expectedRecipients.map((a) => a.toLowerCase()))
-    if (!recipient || !allowed.has(recipient.toLowerCase()))
+    const { expectedRecipients } = parameters
+    const isAllowed = (value: string) =>
+      expectedRecipients.some((a) => TempoAddress.isEqual(a, value as Address))
+    if (!recipient || !isAllowed(recipient))
       throw new Error(`Unexpected primary recipient: ${recipient}`)
     const splits = methodDetails?.splits as readonly { recipient: string }[] | undefined
     if (splits) {
       for (const split of splits) {
-        if (!allowed.has(split.recipient.toLowerCase()))
+        if (!isAllowed(split.recipient))
           throw new Error(`Unexpected split recipient: ${split.recipient}`)
       }
     }
@@ -1817,7 +1821,7 @@ function assertChallengePolicy(
 
   if (caps.maxAtomicAmount === undefined && caps.maxAmount === undefined) return
   // Parsed only after the checks above pass, and only when a cap needs it.
-  const amount = BigInt(request.amount) + (fee ?? 0n)
+  const amount = Amount.fromAtomic(request.amount).atomic + (fee ?? 0n)
   const exceeds = fee === undefined ? 'amount exceeds' : 'amount plus Zone withdrawal fee exceeds'
   if (caps.maxAtomicAmount !== undefined && amount > caps.maxAtomicAmount)
     throw new Error(`Tempo charge ${exceeds} maxAtomicAmount.`)

@@ -13,6 +13,7 @@ import {
 import { call, readContract } from 'viem/actions'
 import { Abis, Actions } from 'viem/tempo'
 
+import type * as Amount from '../../Amount.js'
 import * as Errors from '../../Errors.js'
 import * as defaults from './defaults.js'
 
@@ -39,7 +40,7 @@ type Route = {
 }
 
 type Transfer = {
-  amount: bigint | string
+  amount: Amount.Amount
   memo?: string | undefined
   recipient: Address
 }
@@ -76,7 +77,7 @@ export function getRoute(parameters: {
   const deployment = getDeployment(parameters.chainId)
   const transfer = parameters.transfers.length === 1 ? parameters.transfers[0] : undefined
   if (!deployment || !transfer?.memo) return undefined
-  const amount = BigInt(transfer.amount)
+  const amount = transfer.amount.atomic
   const memo = transfer.memo as Hex.Hex
 
   return {

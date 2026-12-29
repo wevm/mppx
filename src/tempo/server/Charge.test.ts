@@ -35,6 +35,7 @@ import { beforeAll, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, chain, client, fundAccount, http } from '~test/tempo/viem.js'
 
+import * as Amount from '../../Amount.js'
 import * as Store from '../../Store.js'
 import * as Attribution from '../Attribution.js'
 import * as defaults from '../internal/defaults.js'
@@ -2471,7 +2472,7 @@ describe('tempo', () => {
                   currency: asset,
                   transfers: [
                     {
-                      amount: String(challenge.request.amount),
+                      amount: Amount.fromAtomic(String(challenge.request.amount)),
                       recipient: accounts[0].address,
                       memo: Attribution.encode({
                         challengeId: challenge.id,
@@ -2641,7 +2642,7 @@ describe('tempo', () => {
         currency: asset,
         transfers: [
           {
-            amount: BigInt(String(challenge.request.amount)),
+            amount: Amount.fromAtomic(String(challenge.request.amount)),
             memo,
             recipient: accounts[0].address,
           },

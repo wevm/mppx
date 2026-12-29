@@ -195,6 +195,30 @@ describe('recordPayment', () => {
     )
   })
 
+  test.each([
+    ['14999', 1],
+    ['19999', 1],
+    ['20000', 2],
+  ])('floors %s raw units to %i cents and never rounds up', async (amount, amountCents) => {
+    const create = vi.fn().mockResolvedValue({ id: 'pi_123', status: 'succeeded' })
+
+    await expect(recordPayment(createClient(create), { ...parameters, amount })).resolves.toEqual(
+      expect.objectContaining({ status: 'created' }),
+    )
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ amount: amountCents }),
+      expect.anything(),
+    )
+  })
+
+  test.each(['', '0x2710', '1.5', '-1'])('rejects the malformed amount %j', async (amount) => {
+    const create = vi.fn()
+    await expect(recordPayment(createClient(create), { ...parameters, amount })).rejects.toThrow(
+      TypeError,
+    )
+    expect(create).not.toHaveBeenCalled()
+  })
+
   test('reports a replayed PaymentIntent', async () => {
     const create = vi.fn().mockResolvedValue({
       id: 'pi_123',

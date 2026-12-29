@@ -1,3 +1,4 @@
+import * as Amount from '../../Amount.js'
 import * as Errors from '../../Errors.js'
 import * as EvmAssets from '../../evm/Assets.js'
 import { charge as evmCharge } from '../../evm/server/Charge.js'
@@ -16,7 +17,11 @@ import { charge as charge_ } from './Charge.js'
 import { buildAnalytics } from './internal/analytics.js'
 import { findOrCreateDepositAddress as _findOrCreateDepositAddress } from './internal/deposit-address.js'
 import * as HostedFeePayer from './internal/hosted-fee-payer.js'
-import { recordCryptoPayment, recordPayment as _recordPayment } from './internal/record-payment.js'
+import {
+  recordCryptoPayment,
+  recordPayment as _recordPayment,
+  toAmountCents,
+} from './internal/record-payment.js'
 import { type ConnectConfig } from './internal/request.js'
 
 // --- Public types ---
@@ -312,7 +317,7 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   // All stripe-managed crypto rails use 6-decimal stablecoins. Reject amounts
   // below 1 cent since Stripe cannot record them.
   const cryptoCanOffer = ({ request }: { request: { amount: string } }) =>
-    Number(request.amount) >= 10_000
+    toAmountCents(request.amount) >= 1
 
   function makeSptCharge(params?: { paymentMethodTypes?: string[] }): Method.AnyServer {
     return charge_({
@@ -675,8 +680,7 @@ function createPaymentSuccessHandler(
 function assertRecordableAmount(request: unknown) {
   const amount = (request as { amount?: unknown } | undefined)?.amount
   if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
-  const raw = BigInt(amount)
-  if (raw > 0n && raw < 10_000n)
+  if (Amount.fromAtomic(amount).atomic > 0n && toAmountCents(amount) < 1)
     throw new Errors.OfferUnavailableError(
       `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
     )

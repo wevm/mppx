@@ -1,6 +1,7 @@
 import type { Address } from 'viem'
 import { describe, expect, test } from 'vp/test'
 
+import * as Amount from '../../Amount.js'
 import { getServerMemo, getTransfers } from './charge.js'
 
 const recipient = '0x1234567890abcdef1234567890abcdef12345678' as Address
@@ -21,7 +22,7 @@ describe('getServerMemo', () => {
 describe('getTransfers', () => {
   test('gives the primary transfer no memo when the request sets a null memo', () => {
     const transfers = getTransfers({ amount: '100', methodDetails: { memo: null }, recipient })
-    expect(transfers).toEqual([{ amount: '100', memo: undefined, recipient }])
+    expect(transfers).toEqual([{ amount: Amount.fromAtomic('100'), memo: undefined, recipient }])
   })
 
   test('gives a split transfer no memo when its memo is null', () => {
@@ -31,12 +32,16 @@ describe('getTransfers', () => {
       methodDetails: { splits: [{ amount: '30', memo: null, recipient: splitRecipient }] },
       recipient,
     })
-    expect(transfers[1]).toEqual({ amount: '30', memo: undefined, recipient: splitRecipient })
+    expect(transfers[1]).toEqual({
+      amount: Amount.fromAtomic('30'),
+      memo: undefined,
+      recipient: splitRecipient,
+    })
   })
 
   test('returns single transfer when no splits', () => {
     const transfers = getTransfers({ amount: '100', recipient })
-    expect(transfers).toEqual([{ amount: '100', memo: undefined, recipient }])
+    expect(transfers).toEqual([{ amount: Amount.fromAtomic('100'), memo: undefined, recipient }])
   })
 
   test('splits amount between primary and split recipients', () => {
@@ -47,9 +52,9 @@ describe('getTransfers', () => {
       recipient,
     })
     expect(transfers).toHaveLength(2)
-    expect(transfers[0]!.amount).toBe('70')
+    expect(transfers[0]!.amount.atomic).toBe(70n)
     expect(transfers[0]!.recipient).toBe(recipient)
-    expect(transfers[1]!.amount).toBe('30')
+    expect(transfers[1]!.amount.atomic).toBe(30n)
     expect(transfers[1]!.recipient).toBe(splitRecipient)
   })
 
@@ -60,7 +65,7 @@ describe('getTransfers', () => {
       methodDetails: { splits: [{ amount: '030', recipient: splitRecipient }] },
       recipient,
     })
-    expect(transfers.map((transfer) => transfer.amount)).toEqual(['70', '30'])
+    expect(transfers.map((transfer) => transfer.amount.atomic)).toEqual([70n, 30n])
   })
 
   test('throws when amount is zero with no splits', () => {
@@ -101,4 +106,24 @@ describe('getTransfers', () => {
       }),
     ).toThrow('split total must be less than total amount')
   })
+
+  test('normalizes recipients once, whatever case the request uses', () => {
+    const mixed = '0xAbCdEfAbCdEfAbCdEfAbCdEfAbCdEfAbCdEfAbCd' as Address
+    const transfers = getTransfers({
+      amount: '100',
+      methodDetails: { splits: [{ amount: '30', recipient: mixed }] },
+      recipient: '0x1234567890ABCDEF1234567890ABCDEF12345678' as Address,
+    })
+    expect(transfers.map((transfer) => transfer.recipient)).toEqual([
+      '0x1234567890abcdef1234567890abcdef12345678',
+      mixed.toLowerCase(),
+    ])
+  })
+
+  test.each(['', '0x10', '1e2', '-1', ' 100', '1.5'])(
+    'rejects the malformed amount %j',
+    (amount) => {
+      expect(() => getTransfers({ amount, recipient })).toThrow(TypeError)
+    },
+  )
 })
