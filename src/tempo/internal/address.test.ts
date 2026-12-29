@@ -1,7 +1,7 @@
 import { TempoAddress } from 'ox/tempo'
 import { describe, expect, test } from 'vp/test'
 
-import { isEqual } from './address.js'
+import { from, isEqual } from './address.js'
 
 const address = '0x742d35Cc6634C0532925a3b844Bc9e7595F2bD28'
 const otherAddress = '0x52908400098527886E0F7030069857D2E4169EE7'
@@ -38,5 +38,16 @@ describe('isEqual', () => {
     ),
   ])('$name', ({ a, b, expected }) => {
     expect(isEqual(a, b)).toBe(expected)
+  })
+})
+
+describe('from', () => {
+  test('normalizes hex and Tempo-formatted addresses to the same lowercase address', () => {
+    expect(from(address)).toBe(address.toLowerCase())
+    expect(from(TempoAddress.format(address))).toBe(address.toLowerCase())
+  })
+
+  test('rejects values that are not addresses', () => {
+    expect(() => from('0x1234')).toThrow(TypeError)
   })
 })
