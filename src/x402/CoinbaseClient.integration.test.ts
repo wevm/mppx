@@ -12,9 +12,10 @@ import { ExactEvmScheme as ExactEvmFacilitator } from '@x402/evm/exact/facilitat
 import { ExactEvmScheme as ExactEvmServer } from '@x402/evm/exact/server'
 import { paymentMiddleware } from '@x402/express'
 import express from 'express'
-import { evm as evmClient, Mppx as ClientMppx } from 'mppx/client'
+import { evm as evmClient, Mppx as ClientMppx, Transport } from 'mppx/client'
 import { Proxy } from 'mppx/proxy'
 import { evm as evmServer, Mppx as ServerMppx } from 'mppx/server'
+import { protocol as x402Protocol } from 'mppx/x402'
 import type { Abi, Address, Hex } from 'viem'
 import {
   createClient,
@@ -474,6 +475,7 @@ function createMppxClient(token: Address) {
   })
 
   return ClientMppx.create({
+    transport: Transport.http({ protocols: [x402Protocol()] }),
     methods: [
       evmClient.charge({
         account: payer,

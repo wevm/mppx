@@ -605,7 +605,7 @@ export function create<
               response.status >= 500 ||
               paidRequest.method === 'HEAD' ||
               response.headers.has(Constants.Headers.paymentReceipt) ||
-              Spend.readReceipt(response) !== undefined ||
+              Spend.readReceipt(response, transport) !== undefined ||
               broadcast !== undefined
             const problem = response.headers
               .get('Content-Type')
