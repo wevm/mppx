@@ -316,6 +316,9 @@ describe('maxPayment', () => {
       }).fetch(url),
     ).rejects.toMatchObject({ reason: 'asset' })
     expect(createCredential).toHaveBeenCalledTimes(1)
+    // The copy a method signs keeps the marker an `evm.charge` from another mppx version reads.
+    const { challenge: signed } = createCredential.mock.calls[0]![0]
+    expect(Reflect.get(signed, Symbol.for('mppx.x402.challenge'))).toBe(true)
   })
 
   test('error: checks a credential onChallenge made itself before sending it', async () => {

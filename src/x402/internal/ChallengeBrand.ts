@@ -70,5 +70,5 @@ export function mark<const challenge extends object>(challenge: challenge): chal
 
 /** Returns whether a challenge originated from an x402 `PAYMENT-REQUIRED` response. */
 export function is(challenge: unknown): boolean {
-  return ChallengeOrigin.of(challenge)?.name === origin.name
+  return ChallengeOrigin.is(challenge, origin.name)
 }

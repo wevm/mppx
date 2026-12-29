@@ -30,13 +30,27 @@ export type ChallengeOrigin = {
 
 const origin = Symbol.for('mppx.challenge.origin')
 
-/** Marks a synthesized challenge as originating from `challengeOrigin`. */
+/** Symbol of the marker each protocol's challenges carry, such as `mppx.x402.challenge`. */
+function marker(name: string) {
+  return Symbol.for(`mppx.${name}.challenge`)
+}
+
+/**
+ * Marks a synthesized challenge as originating from `challengeOrigin`. It also sets the boolean
+ * marker that methods from another installed mppx version read, such as `mppx.x402.challenge`.
+ */
 export function mark<const challenge extends object>(
   challenge: challenge,
   challengeOrigin: ChallengeOrigin,
 ): challenge {
   Object.defineProperty(challenge, origin, { value: challengeOrigin })
+  Object.defineProperty(challenge, marker(challengeOrigin.name), { value: true })
   return challenge
+}
+
+/** Returns whether a challenge carries the marker of the protocol called `name`. */
+export function is(challenge: unknown, name: string): boolean {
+  return Boolean((challenge as { [marker: symbol]: unknown } | undefined)?.[marker(name)])
 }
 
 /** Returns the protocol a challenge was synthesized from; `undefined` for a native MPP challenge. */

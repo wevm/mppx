@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm'
+
 import { Challenge, Constants, Credential, Mcp } from 'mppx'
 import { Transport } from 'mppx/client'
 import { Methods } from 'mppx/tempo'
@@ -157,6 +159,19 @@ describe('http', () => {
       expect(await transport.isPaymentRequired(response)).toBe(true)
       expect(await transport.getChallenges(response)).toEqual([challenge])
       expect(reads).toBe(1)
+    })
+
+    test('behavior: an added protocol may return a promise from another realm', async () => {
+      const resolve = runInNewContext('(value) => Promise.resolve(value)')
+      const transport = Transport.http({
+        protocols: [
+          { getChallenges: () => resolve([challenge]), setCredential: (request) => request },
+        ],
+      })
+      const response = new Response(null, { status: 200 })
+
+      expect(await transport.isPaymentRequired(response)).toBe(true)
+      expect(await transport.getChallenges(response)).toEqual([challenge])
     })
   })
 
@@ -549,6 +564,8 @@ describe('http', () => {
         }),
       )
       expect(x402_ChallengeBrand.is(x402Challenge)).toBe(true)
+      // The marker an `evm.charge` from another installed mppx version reads.
+      expect(Reflect.get(x402Challenge!, Symbol.for('mppx.x402.challenge'))).toBe(true)
     })
 
     test('removes stale credential headers before setting the retry credential', async () => {

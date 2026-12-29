@@ -138,8 +138,10 @@ export function http(options: http.Options = {}): Transport<RequestInit, Respons
       for (let i = index; i < protocols.length; i++) {
         const protocol = protocols[i]!
         const challenges = protocol.getChallenges(response, request)
-        if (challenges instanceof Promise)
-          return challenges.then((list) =>
+        // An application's protocol may return a promise from another realm, which
+        // `instanceof Promise` misses.
+        if (!Array.isArray(challenges))
+          return Promise.resolve(challenges).then((list) =>
             collectFrom(i + 1, [...collected, ...remember(protocol, list)]),
           )
         collected.push(...remember(protocol, challenges))
