@@ -3,7 +3,12 @@ import { Mppx, Transport, tempo } from 'mppx/client'
 import * as Identity from 'mppx/identity'
 import { Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
 import { Methods } from 'mppx/tempo'
-import { Header as x402_Header, Types as x402_Types, type PaymentRequired } from 'mppx/x402'
+import {
+  Header as x402_Header,
+  protocol as x402Protocol,
+  Types as x402_Types,
+  type PaymentRequired,
+} from 'mppx/x402'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
@@ -352,7 +357,11 @@ describe('preparePayment', () => {
 
   test('behavior: attaches x402 credentials using PAYMENT-SIGNATURE', async () => {
     const { createCredential, method } = paymentMethod(x402_Types.paymentMethod)
-    const mppx = Mppx.create({ methods: [method], polyfill: false })
+    const mppx = Mppx.create({
+      methods: [method],
+      polyfill: false,
+      transport: Transport.http({ protocols: [x402Protocol()] }),
+    })
     const paymentRequired = {
       accepts: [
         {

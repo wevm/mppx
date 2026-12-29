@@ -453,6 +453,7 @@ describe('x402 exact e2e', () => {
       expect(tempoResponse.headers.has('Payment-Receipt')).toBe(true)
 
       const x402ClientPayment = ClientMppx.create({
+        transport: Transport.http({ protocols: [x402Protocol()] }),
         methods: [
           evmClient.charge({
             account: accounts[0],

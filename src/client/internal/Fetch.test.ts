@@ -5,7 +5,12 @@ import {
   tempo as tempo_server,
   Transport as Transport_server,
 } from 'mppx/server'
-import { Header as x402_Header, Types as x402_Types, type PaymentRequired } from 'mppx/x402'
+import {
+  Header as x402_Header,
+  protocol as x402Protocol,
+  Types as x402_Types,
+  type PaymentRequired,
+} from 'mppx/x402'
 import { Base64 } from 'ox'
 import type { Account } from 'viem'
 import { createClient, defineChain } from 'viem'
@@ -21,6 +26,7 @@ import * as MethodResponse from './MethodResponse.js'
 import * as PaymentLifecycle from './PaymentLifecycle.js'
 
 const realm = 'api.example.com'
+const x402Transport = Transport.http({ protocols: [x402Protocol()] })
 const secretKey = 'test-secret-key-test-secret-key-32'
 
 const server = Mppx_server.create({
@@ -897,6 +903,7 @@ describe('Fetch.from: 402 retry path', () => {
     }
 
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [noopMethod],
     })
@@ -921,6 +928,7 @@ describe('Fetch.from: 402 retry path', () => {
     }
 
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         {
@@ -957,6 +965,7 @@ describe('Fetch.from: 402 retry path', () => {
     }
 
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         {
@@ -1004,6 +1013,7 @@ describe('Fetch.from: 402 retry path', () => {
     }
 
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         evm.charge({
@@ -1060,6 +1070,7 @@ describe('Fetch.from: 402 retry path', () => {
       return new Response('OK', { status: 200 })
     }
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         evm.charge({
@@ -1108,6 +1119,7 @@ describe('Fetch.from: 402 retry path', () => {
         }),
     )
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         evm.charge({
@@ -1135,6 +1147,7 @@ describe('Fetch.from: 402 retry path', () => {
     }
 
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         {
@@ -2422,6 +2435,7 @@ describe('Fetch.from: 402 retry path', () => {
     }
 
     const fetch = Fetch.from({
+      transport: x402Transport,
       fetch: mockFetch,
       methods: [
         {
@@ -3627,6 +3641,7 @@ describe('Fetch.from: 402 retry path', () => {
       }
 
       const fetch = Fetch.from({
+        transport: x402Transport,
         fetch: mockFetch,
         methods: [{ ...noopMethod, createCredential }],
       })
