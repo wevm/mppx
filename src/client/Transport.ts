@@ -4,8 +4,13 @@ import * as Mcp from '../Mcp.js'
 import { mcp as mcpProtocol, paymentRequiredData } from './internal/protocols/Mcp.js'
 import { mpp as mppProtocol } from './internal/protocols/Mpp.js'
 import type { Protocol } from './internal/protocols/Protocol.js'
-import { paymentRequiredStatus } from './internal/protocols/Shared.js'
-import { x402 as x402Protocol } from './internal/protocols/X402.js'
+import {
+  paymentRequiredStatus,
+  sharedCredentialHeaders,
+  withoutHeaders,
+} from './internal/protocols/Shared.js'
+
+export type { Protocol } from './internal/protocols/Protocol.js'
 
 /**
  * Client-side transport adapter.
@@ -32,6 +37,16 @@ export type Transport<in out request = unknown, in out response = unknown> = {
     credential: string,
     options?: setCredential.Options | undefined,
   ) => request
+  /**
+   * Request headers that carry a credential in a protocol this transport speaks, beyond the
+   * Payment credential. A request already carrying one counts as a paid attempt.
+   */
+  credentialHeaders?: readonly string[] | undefined
+  /**
+   * Reads a receipt in a protocol this transport speaks, beyond the MPP `Payment-Receipt`, from a
+   * paid response; `undefined` when it carries none.
+   */
+  readReceipt?: Protocol['readReceipt']
 }
 export type AnyTransport = Transport<any, any>
 
@@ -71,10 +86,39 @@ export function from<request, response>(
   return transport
 }
 
-/** HTTP transport that composes payment protocols while keeping `fetch` as the single boundary. */
-export function http(): Transport<RequestInit, Response> {
-  const protocols: readonly Protocol[] = [mppProtocol(), x402Protocol(), mcpProtocol()]
+/**
+ * HTTP transport that composes payment protocols while keeping `fetch` as the single boundary.
+ *
+ * It speaks MPP and MCP. Pass `protocols` to add others, such as x402 from `mppx/x402`.
+ *
+ * @example
+ * ```ts
+ * import { Mppx, Transport } from 'mppx/client'
+ * import { x402 } from 'mppx/x402'
+ *
+ * const mppx = Mppx.create({
+ *   methods: [...],
+ *   transport: Transport.http({ protocols: [x402.protocol()] }),
+ * })
+ * ```
+ */
+export function http(options: http.Options = {}): Transport<RequestInit, Response> {
+  const protocols: readonly Protocol[] = [
+    mppProtocol(),
+    ...(options.protocols ?? []),
+    mcpProtocol(),
+  ]
+  // Authorization and Payment-Authorization are never purged whole: a credential writer drops only
+  // their Payment members, so an application's own credential in them survives an MPP retry.
+  const staleHeaders = protocols
+    .flatMap((protocol) => protocol.staleHeaders ?? [])
+    .filter((name) => !sharedCredentialHeaders.has(name.toLowerCase()))
+  const credentialHeaders = protocols.flatMap((protocol) => protocol.credentialHeaders ?? [])
   const protocolForChallenge = new WeakMap<Challenge.Challenge, Protocol>()
+
+  // A response body can be read once, so each response is probed once, however many times the
+  // transport is asked about it.
+  const collected = new WeakMap<Response, Challenge.Challenge[] | Promise<Challenge.Challenge[]>>()
 
   const remember = (protocol: Protocol, challenges: Challenge.Challenge[]) => {
     for (const challenge of challenges) protocolForChallenge.set(challenge, protocol)
@@ -94,19 +138,35 @@ export function http(): Transport<RequestInit, Response> {
       for (let i = index; i < protocols.length; i++) {
         const protocol = protocols[i]!
         const challenges = protocol.getChallenges(response, request)
-        if (challenges instanceof Promise)
-          return challenges.then((list) =>
+        // An application's protocol may return a promise from another realm, which
+        // `instanceof Promise` misses.
+        if (!Array.isArray(challenges))
+          return Promise.resolve(challenges).then((list) =>
             collectFrom(i + 1, [...collected, ...remember(protocol, list)]),
           )
         collected.push(...remember(protocol, challenges))
       }
       return collected
     }
-    return collectFrom(0, [])
+    const known = collected.get(response)
+    if (known) return known instanceof Promise ? known.then((list) => [...list]) : [...known]
+    const result = collectFrom(0, [])
+    collected.set(response, result)
+    return result
   }
 
   return from<RequestInit, Response>({
     name: 'http',
+
+    credentialHeaders,
+
+    readReceipt(response) {
+      for (const protocol of protocols) {
+        const receipt = protocol.readReceipt?.(response)
+        if (receipt) return receipt
+      }
+      return undefined
+    },
 
     isPaymentRequired(response, request) {
       if (response.status === paymentRequiredStatus) return true // HTTP 402 — sync fast path
@@ -124,9 +184,21 @@ export function http(): Transport<RequestInit, Response> {
       const protocol = options?.challenge ? protocolForChallenge.get(options.challenge) : undefined
       const fallback = protocols[0]
       if (!protocol && !fallback) throw new Error('No protocol to attach the credential.')
-      return (protocol ?? fallback)!.setCredential(request, credential, options)
+      // Another protocol's stale credential never rides along with this one.
+      return (protocol ?? fallback)!.setCredential(
+        withoutHeaders(request, staleHeaders),
+        credential,
+        options,
+      )
     },
   })
+}
+
+export declare namespace http {
+  type Options = {
+    /** Payment protocols to speak beside MPP and MCP, such as `x402.protocol()` from `mppx/x402`. */
+    protocols?: readonly Protocol[] | undefined
+  }
 }
 
 function mcpPaymentRequiredChallenges(response: Mcp.Response) {

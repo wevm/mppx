@@ -1,6 +1,6 @@
+import * as Amount from '../Amount.js'
 import * as Method from '../Method.js'
 import * as z from '../zod.js'
-import { parseUnits } from './internal/parse-units.js'
 import * as PaymentIntent from './internal/payment-intent.js'
 
 /**
@@ -46,7 +46,7 @@ export const charge = Method.from({
           void paymentIntentOptions
           return {
             ...rest,
-            amount: parseUnits(amount, decimals).toString(),
+            amount: Amount.toString(Amount.fromDecimal(amount, decimals)),
             methodDetails: {
               networkId,
               paymentMethodTypes,

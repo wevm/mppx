@@ -1,7 +1,7 @@
 import { Credential } from 'mppx'
-import { evm as clientEvm, Mppx as ClientMppx } from 'mppx/client'
+import { evm as clientEvm, Mppx as ClientMppx, Transport } from 'mppx/client'
 import { evm, Mppx } from 'mppx/server'
-import { Header, Types } from 'mppx/x402'
+import { Header, protocol as x402Protocol, Types } from 'mppx/x402'
 import type { Account } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, test } from 'vp/test'
@@ -47,6 +47,7 @@ async function fixture(protocol: 'mpp' | 'x402', configuredAccount?: Account) {
           },
         })
   const client = ClientMppx.create({
+    transport: Transport.http({ protocols: [x402Protocol()] }),
     methods: [
       clientEvm.charge({
         account: configuredAccount,

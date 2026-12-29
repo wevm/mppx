@@ -4,7 +4,7 @@ import type { Token as viem_Token } from 'viem/tokens'
 import type * as Challenge from '../Challenge.js'
 import * as Constants from '../Constants.js'
 import * as Receipt_ from '../Receipt.js'
-import * as x402_Types from '../x402/internal/Types.js'
+import type * as Transport from './Transport.js'
 
 /** An amount in a reference currency, such as `{ value: '0.50', currency: 'USD' }`. */
 export type Money = Readonly<{
@@ -137,9 +137,10 @@ export type PaymentReceipt = Readonly<{
 const maxReceiptHeaderLength = 8_192
 
 /**
- * Reads the receipt of a paid response: an MPP `Payment-Receipt` header, else an x402
- * `PAYMENT-RESPONSE` header whose `success` is true. Returns `undefined` when the response
- * carries neither, or the header is malformed or oversized.
+ * Reads the receipt of a paid response: an MPP `Payment-Receipt` header, else, when `transport`
+ * speaks another protocol, that protocol's receipt, such as an x402 `PAYMENT-RESPONSE` header
+ * whose `success` is true. Returns `undefined` when the response carries neither, or the header
+ * is malformed or oversized.
  *
  * @example
  * ```ts
@@ -149,7 +150,10 @@ const maxReceiptHeaderLength = 8_192
  * receipt?.transactionHash
  * ```
  */
-export function readReceipt(response: Response): PaymentReceipt | undefined {
+export function readReceipt(
+  response: Response,
+  transport?: Pick<Transport.AnyTransport, 'readReceipt'> | undefined,
+): PaymentReceipt | undefined {
   const mpp = response.headers.get(Constants.Headers.paymentReceipt)
   if (mpp !== null) {
     if (mpp.length > maxReceiptHeaderLength) return undefined
@@ -160,15 +164,12 @@ export function readReceipt(response: Response): PaymentReceipt | undefined {
       return undefined
     }
   }
-  const x402 = response.headers.get(x402_Types.paymentResponseHeader)
-  if (x402 === null || x402.length > maxReceiptHeaderLength) return undefined
+  // Another protocol's receipt, such as x402's, when the transport speaks it.
   try {
-    const binary = atob(x402.trim().replace(/-/g, '+').replace(/_/g, '/'))
-    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
-    const json: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    const parsed = x402_Types.SettleResponseSchema.safeParse(json)
-    if (!parsed.success || !parsed.data.success) return undefined
-    return toReceipt('x402', parsed.data.transaction, json as Record<string, unknown>)
+    const other = transport?.readReceipt?.(response)
+    return other
+      ? toReceipt(other.protocol as PaymentReceipt['protocol'], other.reference, other.raw)
+      : undefined
   } catch {
     return undefined
   }

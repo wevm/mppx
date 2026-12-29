@@ -1,3 +1,4 @@
+export { protocol } from './client/Protocol.js'
 export * as Header from './internal/Header.js'
 export * as Siwx from './internal/Siwx.js'
 export * as Types from './internal/Types.js'

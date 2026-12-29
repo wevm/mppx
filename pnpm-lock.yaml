@@ -175,7 +175,7 @@ overrides:
   ox: 0.14.65
   viem: 2.57.19
   path-to-regexp@<8.4.0: 8.4.0
-  tar@<8.0.4: 8.0.4
+  tar@<8.1.6: 8.1.6
   postcss@<=8.5.22: 8.5.23
   nanoid@<3.3.18: 3.3.18
   '@modelcontextprotocol/sdk@>=1.10.0 <1.32.0': 1.32.0
@@ -5416,8 +5416,8 @@ packages:
   tar-stream@3.3.0:
     resolution: {integrity: sha512-rQZZfW2Q4YDCFJyP8KFDG+gfMzcOHaMYq0gb9jzH2gsK0P5qXVpu+UoKE1qaZcs3/R6QVkJr2228nlZoM1V5PA==}
 
-  tar@8.0.4:
-    resolution: {integrity: sha512-efl2GHJOnqAV5jVrxbM8T3KrLyCAdcwtqF7tJOEJAe1S8rUJSkGrPu6nSZLJP6/KE7U2hDpMcktnKLx3iPwcZQ==}
+  tar@8.1.6:
+    resolution: {integrity: sha512-OVLuLW96E2xmF6Ch6ej2wp8l0weK3i/fqilEyzsk59B3lCIOEXo4UvM4nTJ/Im2n9f+7MnJTzDY3BItdNkt/+Q==}
     engines: {node: '>=22'}
 
   teex@1.0.1:
@@ -9627,7 +9627,7 @@ snapshots:
       execa: 9.6.1
       get-port: 7.2.0
       http-proxy: 1.18.1(debug@4.4.3(supports-color@10.2.2))
-      tar: 8.0.4
+      tar: 8.1.6
     optionalDependencies:
       testcontainers: 12.2.4(supports-color@10.2.2)
     transitivePeerDependencies:
@@ -10108,7 +10108,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tar@8.0.4: {}
+  tar@8.1.6: {}
 
   teex@1.0.1:
     dependencies:

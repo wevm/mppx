@@ -11,5 +11,6 @@ export * as Method from './Method.js'
 export * as PaymentRequest from './PaymentRequest.js'
 export * as Receipt from './Receipt.js'
 export * as Store from './Store.js'
+/** @deprecated Import from `mppx/x402` instead; this re-export is removed in the next release. */
 export * as x402 from './x402/index.js'
 export * as z from './zod.js'

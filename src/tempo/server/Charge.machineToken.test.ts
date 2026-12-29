@@ -15,6 +15,7 @@ import { Abis, Transaction } from 'viem/tempo'
 import { tempo as tempoChain } from 'viem/tempo/chains'
 import { expect, test } from 'vp/test'
 
+import * as Amount from '../../Amount.js'
 import * as Attribution from '../Attribution.js'
 import * as defaults from '../internal/defaults.js'
 import * as MachineTokenCharge from '../internal/machine-token-charge.js'
@@ -110,7 +111,7 @@ test.each([
       currency: defaults.tokens.usdc,
       transfers: [
         {
-          amount: 1_500_000n,
+          amount: Amount.fromAtomic(1_500_000n),
           memo: Attribution.encode({ challengeId: challenge.id, serverId: challenge.realm }),
           recipient: merchant.address,
         },

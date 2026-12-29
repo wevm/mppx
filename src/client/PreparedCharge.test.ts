@@ -1,5 +1,6 @@
 import { Challenge, Credential, Errors, Mcp, Receipt } from 'mppx'
-import { Mppx, Spend } from 'mppx/client'
+import { Mppx, Spend, Transport } from 'mppx/client'
+import { protocol as x402Protocol } from 'mppx/x402'
 import { expect, test, vi } from 'vp/test'
 
 import * as MethodResponse from './internal/MethodResponse.js'
@@ -44,6 +45,7 @@ async function setup(
     : hashed
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(required())
   const client = Mppx.create({
+    transport: x402Transport,
     methods: [method],
     fetch: send,
     polyfill: false,
@@ -136,6 +138,8 @@ test.each([200, 402, 403, 503])(
     expect(failed).toHaveBeenCalledTimes(status === 503 ? 1 : 0)
   },
 )
+
+const x402Transport = Transport.http({ protocols: [x402Protocol()] })
 
 test('a signing refusal is not a lost response', async () => {
   const { failed, payment, send } = await setup({ rejectSigning: true })
@@ -234,7 +238,7 @@ test('prepared charge: a 402 with a settled x402 PAYMENT-RESPONSE is reported', 
   expect(failed).toHaveBeenCalledOnce()
   const event = failed.mock.calls[0]![0]
   expect(event.error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
-  expect(Spend.readReceipt(event.response)?.reference).toBe(hash)
+  expect(Spend.readReceipt(event.response, x402Transport)?.reference).toBe(hash)
 })
 
 test('prepared charge: a 402 after a broadcast payment is reported', async () => {
