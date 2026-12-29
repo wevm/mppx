@@ -33,7 +33,6 @@ import {
   withWithheldX402,
   withheldX402,
 } from './headers.js'
-import { withHandle } from './methodFn.js'
 import type {
   ComposedHandler,
   ConfiguredHandler,
@@ -42,7 +41,6 @@ import type {
   MethodFn,
   SelectOffers,
   ServerOffer,
-  WithHandle,
 } from './types.js'
 
 /**
@@ -74,7 +72,7 @@ import type {
  */
 type ComposeHtmlOptions = Html.Config
 
-export function compose(...args: readonly unknown[]): ComposedHandler & WithHandle {
+export function compose(...args: readonly unknown[]): ComposedHandler {
   // Extract optional html options from last argument
   const last = args[args.length - 1]
   const composeOptions: Html.Options | undefined =
@@ -104,7 +102,7 @@ export function composeHandlers(
   handlers: readonly ((input: Request) => Promise<MethodFn.Response<Transport.Http>>)[],
   composeOptions?: Html.Options,
   selectOffers?: SelectOffers<readonly Method.AnyServer[]>,
-): ComposedHandler & WithHandle {
+): (input: Request) => Promise<MethodFn.Response<Transport.Http>> {
   // Flatten only shared policies; a static wrapper must retain a nested server's selector.
   handlers = handlers.flatMap<(typeof handlers)[number]>((handler) => {
     const internal = (handler as ComposedHandler)._internal
@@ -228,6 +226,14 @@ export function composeHandlers(
             return undefined
           }
         }
+        const termsMatch = (internal: ReturnType<typeof getConfiguredOffers>[number]) => {
+          try {
+            if (internal.name !== credMethod || internal.intent !== credIntent) return undefined
+            return getDispatchBindingMatch(internal, credReq)
+          } catch {
+            return undefined
+          }
+        }
         const matches = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
           bindingMatch(internal) !== undefined
         const exact = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
@@ -248,13 +254,29 @@ export function composeHandlers(
           prefer((internal) => exact(internal) && internal._paymentCheck !== undefined) ??
           prefer(exact) ??
           prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
-          candidates[0] ??
-          handlers.find((handler) =>
-            getConfiguredOffers(handler).some(
-              (internal) => internal.name === credMethod && internal.intent === credIntent,
-            ),
-          )
+          candidates[0]
         if (match) return call(match)
+
+        // No offer accepts the Credential (for example, its Challenge was scoped to another HTTP
+        // method). The offer with the Credential's terms rejects it, an exact match first, so its
+        // retry Challenge is for the offer the client is paying. An offer that can't be made for
+        // this request is skipped, and the 402 below answers when none is left.
+        const withOffer = (
+          predicate: (internal: ReturnType<typeof getConfiguredOffers>[number]) => boolean,
+        ) => handlers.filter((handler) => getConfiguredOffers(handler).some(predicate))
+        const fallbacks = new Set([
+          ...withOffer((internal) => termsMatch(internal) === 'exact'),
+          ...withOffer((internal) => termsMatch(internal) !== undefined),
+          ...withOffer(
+            (internal) => internal.name === credMethod && internal.intent === credIntent,
+          ),
+        ])
+        for (const handler of fallbacks)
+          try {
+            return await call(handler)
+          } catch (error) {
+            if (!(error instanceof Errors.OfferUnavailableError)) throw error
+          }
       }
 
       // Unrecognized or malformed credentials still use the currently eligible
@@ -559,7 +581,7 @@ export function composeHandlers(
   const offers = handlers.flatMap(getConfiguredOffers)
   if (offers.length > 0)
     composed._internal = { offers, handlers: handlers as ConfiguredHandler[], selectOffers }
-  return withHandle(composed)
+  return composed
 }
 
 /**
@@ -604,8 +626,7 @@ function getConfiguredOffers(
 export function composeMcpHandlers(
   handlers: readonly ConfiguredHandler<Transport.Mcp | Transport.McpSdk>[],
   transport: Transport.Mcp | Transport.McpSdk,
-): ComposedHandler<Transport.Mcp | Transport.McpSdk> &
-  WithHandle<Transport.Mcp | Transport.McpSdk> {
+): ComposedHandler<Transport.Mcp | Transport.McpSdk> {
   const composed: ComposedHandler<Transport.Mcp | Transport.McpSdk> = async (input) => {
     let credential: Credential.Credential | null
     try {
@@ -688,7 +709,7 @@ export function composeMcpHandlers(
   composed._internal = {
     offers: handlers.flatMap((handler) => getConfiguredOffers(handler as never)),
   }
-  return withHandle(composed)
+  return composed
 }
 
 function isComposedHandlerMetadata(

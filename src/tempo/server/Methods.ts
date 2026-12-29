@@ -60,7 +60,7 @@ function createChargeMethod<const parameters extends SharedParameters>(
 export function tempo<const parameters extends tempo.Parameters>(
   parameters?: NoExtraKeys<parameters, tempo.Parameters>,
 ) {
-  Method.assertNoRemovedOptions('tempo', parameters, { currency: 'Use currencies: [currency].' })
+  Method.assertNoRemovedOptions('tempo', parameters, { currency: Currencies.removedCurrencyHint })
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = Currencies.resolve(parameters ?? {})
   const store = sharedStore(parameters)
@@ -167,7 +167,7 @@ function sharedSponsorBudget(
 function chargeOffers<const parameters extends CurrencyParameters<charge_.Parameters>>(
   parameters?: NoExtraKeys<parameters, CurrencyParameters<charge_.Parameters>>,
 ) {
-  Method.assertNoRemovedOptions('tempo', parameters, { currency: 'Use currencies: [currency].' })
+  Method.assertNoRemovedOptions('tempo', parameters, { currency: Currencies.removedCurrencyHint })
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = Currencies.resolve(parameters ?? {})
   const store = sharedStore(parameters)
@@ -187,7 +187,7 @@ function chargeOffers<const parameters extends CurrencyParameters<charge_.Parame
 function sessionOffers<const parameters extends CurrencyParameters<session_.Parameters>>(
   parameters?: NoExtraKeys<parameters, CurrencyParameters<session_.Parameters>>,
 ) {
-  Method.assertNoRemovedOptions('tempo', parameters, { currency: 'Use currencies: [currency].' })
+  Method.assertNoRemovedOptions('tempo', parameters, { currency: Currencies.removedCurrencyHint })
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = Currencies.resolve(parameters ?? {})
   const store = parameters?.store ?? fallbackStore('tempo.session')
@@ -238,7 +238,7 @@ function sessionOffers<const parameters extends CurrencyParameters<session_.Para
 function subscriptionOffers<const parameters extends CurrencyParameters<subscription_.Parameters>>(
   parameters: NoExtraKeys<parameters, CurrencyParameters<subscription_.Parameters>>,
 ) {
-  Method.assertNoRemovedOptions('tempo', parameters, { currency: 'Use currencies: [currency].' })
+  Method.assertNoRemovedOptions('tempo', parameters, { currency: Currencies.removedCurrencyHint })
   const { currencies: _currencies, ...shared } = parameters
   const [first, ...rest] = Currencies.resolve(parameters)
   const store = parameters.store ?? fallbackStore('tempo.subscription')

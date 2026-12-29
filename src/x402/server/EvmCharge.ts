@@ -403,7 +403,8 @@ export function createPath(
       if (!options.input.headers.has(x402_Types.paymentSignatureHeader)) return response
 
       const payload = Types.AuthorizationPayloadSchema.parse(options.credential.payload)
-      const request = options.credential.challenge.request as Types.ChargeRequest
+      const request = (options.envelope?.request ??
+        options.credential.challenge.request) as Types.ChargeRequest
       const headers = new Headers(response.headers)
       headers.set(
         x402_Types.paymentResponseHeader,

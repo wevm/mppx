@@ -1,12 +1,21 @@
 import { isAddress } from 'viem'
 
 import * as Currency_ from '../../Currency.js'
+import { warnOnce } from '../../internal/warnOnce.js'
 import * as defaults from './defaults.js'
 
 /** An accepted Tempo currency: an address or a `viem/tokens` token, chain-indexed or resolved. */
 export type Currency = Currency_.Currency
 
-/** Resolves ordered USD offers without expanding acceptance from a live registry. */
+/** Setup error hint for the removed `currency` option. */
+export const removedCurrencyHint =
+  'Use currencies: [ousd, currency], with ousd from viem/tokens, to accept OUSD too, or currencies: [currency] to accept only that token.'
+
+/**
+ * Resolves ordered USD offers without expanding acceptance from a live registry.
+ *
+ * Warns once per process when an explicit mainnet list leaves out OUSD, which the defaults accept.
+ */
 export function resolve(parameters: {
   chainId?: number | undefined
   testnet?: boolean | undefined
@@ -52,5 +61,14 @@ export function resolve(parameters: {
     resolved.push({ currency: currency.address, decimals, chainId })
   }
   if (resolved.length === 0) throw new Error(`No accepted USD currencies for chain ${chainId}.`)
+  if (
+    parameters.currencies &&
+    chainId === defaults.chainId.mainnet &&
+    !seen.has(defaults.tokens.ousd.toLowerCase())
+  )
+    warnOnce(
+      'tempo-currencies-without-ousd',
+      'Tempo `currencies` leaves out OUSD, so clients cannot pay this server in OUSD. Add `ousd` from `viem/tokens`, such as `currencies: [ousd, usdce]`, or omit `currencies` to accept OUSD and USDC.e. Ignore this if you left OUSD out on purpose.',
+    )
   return resolved as [(typeof resolved)[number], ...typeof resolved]
 }

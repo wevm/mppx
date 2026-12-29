@@ -2,6 +2,7 @@ import { createClient, custom, encodeFunctionData } from 'viem'
 import { Abis } from 'viem/tempo'
 import { describe, expect, test, vi } from 'vp/test'
 
+import * as Amount from '../../Amount.js'
 import * as defaults from './defaults.js'
 
 const chainId = defaults.chainId.testnet
@@ -13,7 +14,8 @@ const memo = `0x${'ab'.repeat(32)}` as const
 const client = createClient({
   transport: custom({ request: async () => undefined as never }),
 })
-const transfers = [{ amount: 1_000_000n, memo, recipient }] as const
+const amount = 1_000_000n
+const transfers = [{ amount: Amount.fromAtomic(amount), memo, recipient }] as const
 
 describe('Tempo machine-token charges', () => {
   test('builds and validates the exact first-party approve + swapTo calls', async () => {
@@ -40,7 +42,7 @@ describe('Tempo machine-token charges', () => {
           currency: targetToken,
           transfers,
         })?.transfers,
-      ).toEqual(transfers)
+      ).toEqual([{ amount, memo, recipient }])
       expect(
         MachineTokenCharge.matchRoute({
           calls: route!.calls,
@@ -48,7 +50,7 @@ describe('Tempo machine-token charges', () => {
           currency: targetToken,
           transfers: [{ amount: transfers[0]!.amount, recipient }],
         })?.transfers,
-      ).toEqual(transfers)
+      ).toEqual([{ amount, memo, recipient }])
       expect(route?.settlementSender).toBe(deployment.swap)
     } finally {
       vi.doUnmock('viem/actions')
@@ -137,7 +139,7 @@ describe('Tempo machine-token charges', () => {
               data: encodeFunctionData({
                 abi: Abis.tip20,
                 functionName: 'transfer',
-                args: [recipient, transfers[0]!.amount],
+                args: [recipient, amount],
               }),
             },
           ],

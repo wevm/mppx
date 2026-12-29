@@ -3,7 +3,12 @@ import { Mppx, Transport, tempo } from 'mppx/client'
 import * as Identity from 'mppx/identity'
 import { Mppx as Mppx_server, tempo as tempo_server } from 'mppx/server'
 import { Methods } from 'mppx/tempo'
-import { Header as x402_Header, Types as x402_Types, type PaymentRequired } from 'mppx/x402'
+import {
+  Header as x402_Header,
+  protocol as x402Protocol,
+  Types as x402_Types,
+  type PaymentRequired,
+} from 'mppx/x402'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
@@ -352,7 +357,11 @@ describe('preparePayment', () => {
 
   test('behavior: attaches x402 credentials using PAYMENT-SIGNATURE', async () => {
     const { createCredential, method } = paymentMethod(x402_Types.paymentMethod)
-    const mppx = Mppx.create({ methods: [method], polyfill: false })
+    const mppx = Mppx.create({
+      methods: [method],
+      polyfill: false,
+      transport: Transport.http({ protocols: [x402Protocol()] }),
+    })
     const paymentRequired = {
       accepts: [
         {
@@ -407,7 +416,11 @@ describe('preparePayment', () => {
 })
 
 describe('prepareRequest', () => {
-  function setup(fetch: typeof globalThis.fetch, identity?: readonly Identity.Prover[]) {
+  function setup(
+    fetch: typeof globalThis.fetch,
+    identity?: readonly Identity.Prover[],
+    transport?: Transport.Transport<RequestInit, Response>,
+  ) {
     const method = Method.toClient(
       Method.from({ name: 'test', intent: 'charge', schema: Methods.charge.schema }),
       {
@@ -419,7 +432,13 @@ describe('prepareRequest', () => {
         },
       },
     )
-    return Mppx.create({ fetch, methods: [method], polyfill: false, ...(identity && { identity }) })
+    return Mppx.create({
+      fetch,
+      methods: [method],
+      polyfill: false,
+      ...(identity && { identity }),
+      ...(transport && { transport }),
+    })
   }
 
   function paymentRequired(header?: string) {
@@ -662,6 +681,32 @@ describe('prepareRequest', () => {
     expect(headers.get('x-public')).toBe('value')
     // Without a prover declaring it, the header is not a credential.
     expect((await prepare()).get('x-agent-token')).toBe('secret')
+  })
+
+  test('security: strips credential headers declared by an added protocol on cross-origin redirects', async () => {
+    let requests = 0
+    const fetch = vi.fn(async () =>
+      ++requests === 1
+        ? new Response(null, { headers: { location: 'https://pay.example/resource' }, status: 307 })
+        : paymentRequired(),
+    )
+    const protocol = {
+      credentialHeaders: ['X-Agent-Credential'],
+      getChallenges: () => [],
+      setCredential: (request: RequestInit) => request,
+    }
+    const mppx = setup(
+      fetch as typeof globalThis.fetch,
+      undefined,
+      Transport.http({ protocols: [protocol] }),
+    )
+
+    const prepared = await mppx.prepareRequest('https://shop.example/start', {
+      headers: { 'X-Agent-Credential': 'secret', 'X-Public': 'value' },
+    })
+
+    expect(prepared.request.headers.get('x-agent-credential')).toBeNull()
+    expect(prepared.request.headers.get('x-public')).toBe('value')
   })
 
   test('behavior: applies Accept-Payment policy after redirects', async () => {

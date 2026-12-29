@@ -5,6 +5,7 @@ import type { Account, LocalAccount } from 'viem'
 import { decodeFunctionData, encodeFunctionData, maxUint256, toFunctionSelector, toHex } from 'viem'
 import { Abis, Addresses, Transaction } from 'viem/tempo'
 
+import type * as Amount from '../../Amount.js'
 import { MppxError, PaymentSimulationError } from '../../Errors.js'
 import * as PaymentStage from '../../internal/PaymentStage.js'
 import { escrowAbi as legacyEscrowAbi } from '../legacy/session/escrow.abi.js'
@@ -57,7 +58,7 @@ type HostedFeePayerFillResult = {
 }
 
 type ExpectedTransfer = {
-  amount: string
+  amount: Amount.Amount
   allowAnyMemo?: boolean | undefined
   memo?: Hex | undefined
   recipient: TempoAddress.Address
@@ -925,7 +926,7 @@ export function validateCalls(
   if (buyArgs) {
     const [, tokenOut, amountOut] = buyArgs
     const expectedAmountOut = expectedTransfers.reduce(
-      (sum, transfer) => sum + BigInt(transfer.amount),
+      (sum, transfer) => sum + transfer.amount.atomic,
       0n,
     )
     if (!TempoAddress_internal.isEqual(tokenOut, currency))
@@ -956,14 +957,14 @@ export function validateCalls(
         if (selector === Selectors.transfer) {
           const [recipient, amount] = args as [`0x${string}`, bigint]
           if (!TempoAddress_internal.isEqual(recipient, expected.recipient)) return false
-          if (amount.toString() !== expected.amount) return false
+          if (amount !== expected.amount.atomic) return false
           return expected.memo === undefined
         }
 
         if (selector === Selectors.transferWithMemo) {
           const [recipient, amount, memo] = args as [`0x${string}`, bigint, Hex]
           if (!TempoAddress_internal.isEqual(recipient, expected.recipient)) return false
-          if (amount.toString() !== expected.amount) return false
+          if (amount !== expected.amount.atomic) return false
           if (expected.memo) return memo.toLowerCase() === expected.memo.toLowerCase()
           return expected.allowAnyMemo === true
         }
