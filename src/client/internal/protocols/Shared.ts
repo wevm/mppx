@@ -1,26 +1,38 @@
 import * as Constants from '../../../Constants.js'
-import * as x402_Types from '../../../x402/internal/Types.js'
 
 /** HTTP status that signals a native payment challenge. */
 export const paymentRequiredStatus = 402
 
 /** Credential headers purged before a fresh credential is attached. */
-const credentialHeaders = [
-  Constants.Headers.authorization,
-  Constants.Headers.paymentAuthorization,
-  x402_Types.paymentRequiredHeader,
-  x402_Types.paymentResponseHeader,
-  x402_Types.paymentSignatureHeader,
-]
+const credentialHeaders = [Constants.Headers.authorization, Constants.Headers.paymentAuthorization]
 
-/** Attaches `credential` under `header`, clearing any stale credential headers first. */
+/** Lowercased names of the fields that carry both Payment credentials and application ones. */
+export const sharedCredentialHeaders: ReadonlySet<string> = new Set(
+  credentialHeaders.map((name) => name.toLowerCase()),
+)
+
+/** Returns `request` without `names`; `request` itself when it carries none of them. */
+export function withoutHeaders(request: RequestInit, names: readonly string[]): RequestInit {
+  if (names.length === 0) return request
+  const headers = new Headers(request.headers)
+  const present = names.filter((name) => headers.has(name))
+  if (present.length === 0) return request
+  for (const name of present) headers.delete(name)
+  return { ...request, headers }
+}
+
+/**
+ * Attaches `credential` under `header`, clearing any stale credential headers first: the Payment
+ * credential fields and `staleHeaders`, such as another protocol's.
+ */
 export function setCredentialHeader(
   request: RequestInit,
   header: string,
   credential: string,
+  staleHeaders: readonly string[] = [],
 ): RequestInit {
   const headers = new Headers(request.headers)
-  for (const stale of credentialHeaders) {
+  for (const stale of [...credentialHeaders, ...staleHeaders]) {
     const value = headers.get(stale)
     if (value === null) continue
     if (!isPaymentField(stale)) {

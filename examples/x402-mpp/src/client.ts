@@ -1,4 +1,5 @@
-import { Mppx, evm, tempo } from 'mppx/client'
+import { Mppx, Transport, evm, tempo } from 'mppx/client'
+import * as x402Plugin from 'mppx/x402'
 import { createClient, http } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions, Chain } from 'viem/tempo'
@@ -44,6 +45,8 @@ const mpp = Mppx.create({
 })
 
 const x402 = Mppx.create({
+  // x402 offers are paid only when the transport speaks the x402 protocol.
+  transport: Transport.http({ protocols: [x402Plugin.protocol()] }),
   methods: [
     evm.charge({
       account: x402Account,

@@ -1,13 +1,19 @@
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { Challenge, Credential, Method, PaymentRequest, Receipt, z } from 'mppx'
-import { evm as evm_client, Mppx as Mppx_client, tempo as tempo_client } from 'mppx/client'
+import {
+  evm as evm_client,
+  Mppx as Mppx_client,
+  tempo as tempo_client,
+  Transport,
+} from 'mppx/client'
 import { Mppx, discovery, payment } from 'mppx/hono'
 import { evm as evm_server, Mppx as ServerMppx, tempo as tempo_server } from 'mppx/server'
 import {
   paymentRequiredHeader,
   paymentResponseHeader,
   paymentSignatureHeader,
+  protocol as x402Protocol,
   type PaymentPayload,
 } from 'mppx/x402'
 import { Addresses } from 'viem/tempo'
@@ -300,6 +306,7 @@ describe('charge', () => {
         }),
       ],
       polyfill: false,
+      transport: Transport.http({ protocols: [x402Protocol()] }),
     })
     const paymentSignature = await x402Payment.createCredential(pureX402Challenge(challenge))
     const x402Response = await x402Payment.rawFetch(`${server.url}/paid`, {
@@ -524,6 +531,7 @@ describe('settle: after-handler', () => {
     const x402Payment = Mppx_client.create({
       methods: [evm_client.charge({ account: accounts[0] })],
       polyfill: false,
+      transport: Transport.http({ protocols: [x402Protocol()] }),
     })
     const paymentSignature = await x402Payment.createCredential(pureX402Challenge(challenge))
     return x402Payment.rawFetch(`${server.url}${path}`, {

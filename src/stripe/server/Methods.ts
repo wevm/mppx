@@ -1,3 +1,4 @@
+import * as Amount from '../../Amount.js'
 import * as Errors from '../../Errors.js'
 import * as EvmAssets from '../../evm/Assets.js'
 import { charge as evmCharge } from '../../evm/server/Charge.js'
@@ -15,7 +16,11 @@ import { charge as charge_ } from './Charge.js'
 import { buildAnalytics } from './internal/analytics.js'
 import { findOrCreateDepositAddress as _findOrCreateDepositAddress } from './internal/deposit-address.js'
 import * as HostedFeePayer from './internal/hosted-fee-payer.js'
-import { recordCryptoPayment, recordPayment as _recordPayment } from './internal/record-payment.js'
+import {
+  cryptoDecimals,
+  recordCryptoPayment,
+  recordPayment as _recordPayment,
+} from './internal/record-payment.js'
 import { type ConnectConfig } from './internal/request.js'
 
 // --- Public types ---
@@ -301,9 +306,15 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
   )
 
   // All stripe-managed crypto rails use 6-decimal stablecoins. Reject amounts
-  // below 1 cent since Stripe cannot record them.
-  const cryptoCanOffer = ({ request }: { request: { amount: string } }) =>
-    Number(request.amount) >= 10_000
+  // below 1 cent since Stripe cannot record them, and amounts that aren't atomic digits.
+  const cryptoCanOffer = ({ request }: { request: { amount: string } }) => {
+    try {
+      const raw = Amount.fromAtomic(request.amount, { decimals: cryptoDecimals })
+      return Amount.floor(raw, 2).atomic >= 1n
+    } catch {
+      return false
+    }
+  }
 
   function makeSptCharge(params?: { paymentMethodTypes?: string[] }): Method.AnyServer {
     return charge_({
@@ -661,13 +672,23 @@ function createPaymentSuccessHandler(
  * sub-cent charge is offered, paid and never recorded. Runs on each request's resolved amount,
  * so it never sees an offer `canOffer` already dropped. When a `request` hook quotes under
  * 0.01, a composed route drops only this offer (see `Errors.OfferUnavailableError`). A
- * zero-amount proof moves no funds and is allowed.
+ * zero-amount proof moves no funds and is allowed. It reads the amount as the success recorder
+ * does, so an amount the recorder can't parse (such as `"0x2710"` or `"1.5"`) is refused here,
+ * before payment, rather than failing to record after settlement.
  */
 function assertRecordableAmount(request: unknown) {
   const amount = (request as { amount?: unknown } | undefined)?.amount
-  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return
-  const raw = BigInt(amount)
-  if (raw > 0n && raw < 10_000n)
+  // The recorder skips a request without an amount.
+  if (!amount) return
+  let raw: Amount.Amount
+  try {
+    raw = Amount.fromAtomic(String(amount), { decimals: cryptoDecimals })
+  } catch {
+    throw new Errors.OfferUnavailableError(
+      `Stripe can't record a crypto charge whose amount isn't atomic digits (got ${JSON.stringify(String(amount))}). Quote the amount as a string of digits in raw units.`,
+    )
+  }
+  if (raw.atomic > 0n && Amount.floor(raw, 2).atomic < 1n)
     throw new Errors.OfferUnavailableError(
       `Stripe can't record a crypto charge under 0.01 (got ${amount} raw units). Charge at least 0.01.`,
     )

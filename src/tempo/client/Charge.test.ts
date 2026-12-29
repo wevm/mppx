@@ -1,6 +1,6 @@
 import { Challenge, Credential } from 'mppx'
 import { Mppx } from 'mppx/client'
-import { TxEnvelopeTempo } from 'ox/tempo'
+import { TempoAddress, TxEnvelopeTempo } from 'ox/tempo'
 import {
   type Address,
   createClient,
@@ -2359,6 +2359,12 @@ describe('recipient allowlist', () => {
       error: undefined,
     },
     {
+      name: 'Tempo-formatted recipients of allowed addresses',
+      allowed: [recipient, TempoAddress.format(currency)],
+      splits: [{ recipient: TempoAddress.format(currency), amount: '0.1' }],
+      error: undefined,
+    },
+    {
       name: 'unlisted split',
       allowed: [recipient],
       splits: [{ recipient: currency, amount: '0.1' }],
@@ -2556,6 +2562,15 @@ describe('amount cap', () => {
     const create = () => charge({ account, currencies: [currency], ...options })
     if (error) expect(create).toThrow(error)
     else expect(create).not.toThrow()
+  })
+
+  test('display cap finer than decimals keeps the parse error as its cause', () => {
+    try {
+      charge({ account, currencies: [currency], decimals: 6, maxAmount: '1.0000005' })
+      expect.unreachable()
+    } catch (error) {
+      expect((error as { cause?: unknown }).cause).toBeInstanceOf(RangeError)
+    }
   })
 
   test('accepts zero-amount proofs under a zero cap', async () => {

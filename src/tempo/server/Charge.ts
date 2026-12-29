@@ -5,7 +5,6 @@ import {
   type Address,
   type Client as viem_Client,
   decodeFunctionData,
-  formatUnits,
   keccak256,
   parseEventLogs,
   type TransactionReceipt,
@@ -26,6 +25,7 @@ import {
 import { Abis, Actions, Transaction } from 'viem/tempo'
 import { tempo as tempo_chain } from 'viem/tempo/chains'
 
+import * as Amount from '../../Amount.js'
 import {
   BroadcastOutcomeUnknownError,
   CredentialReplayedError,
@@ -234,7 +234,8 @@ export function charge<const parameters extends charge.Parameters>(
     const settlementSender = machineTokenEnabled
       ? MachineTokenCharge.getSettlementSender(chainId)
       : undefined
-    const isZeroAmount = BigInt(amount) === 0n
+    const atomicAmount = Amount.fromAtomic(amount)
+    const isZeroAmount = atomicAmount.atomic === 0n
 
     CredentialExpiry.assert(credential, graceMsFor(credential))
 
@@ -258,6 +259,7 @@ export function charge<const parameters extends charge.Parameters>(
     return {
       allowedFeeTokens,
       amount,
+      atomicAmount,
       machineTokenEnabled,
       chainId,
       challenge,
@@ -456,7 +458,7 @@ export function charge<const parameters extends charge.Parameters>(
    * the `processWithdrawals` calldata binds it to this challenge.
    */
   async function validateZoneCredential(payload: ZonePayload, context: CredentialContext) {
-    const { amount, challenge, client, currency, methodDetails, recipient, supportedModes } =
+    const { atomicAmount, challenge, client, currency, methodDetails, recipient, supportedModes } =
       context
     if (supportedModes && !supportedModes.includes('push'))
       throw new MismatchError('Zone credentials are not supported for this challenge.', {})
@@ -498,7 +500,7 @@ export function charge<const parameters extends charge.Parameters>(
       withdrawal.gasLimit !== 0n ||
       !TempoAddress.isEqual(withdrawal.to, recipient) ||
       !TempoAddress.isEqual(withdrawal.token, currency) ||
-      withdrawal.amount.toString() !== amount
+      withdrawal.amount !== atomicAmount.atomic
     )
       throw new MismatchError('Payment verification failed: Zone withdrawal not found.', {
         senderTag,
@@ -581,6 +583,7 @@ export function charge<const parameters extends charge.Parameters>(
   ) {
     const {
       amount,
+      atomicAmount,
       chainId,
       challenge,
       client,
@@ -672,7 +675,7 @@ export function charge<const parameters extends charge.Parameters>(
         if (await getTransactionReceipt(client, { hash: canonicalHash }).catch(() => undefined))
           throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
         throw await explainMachineTokenFailure(error, {
-          amount,
+          amount: atomicAmount,
           chainId: chainId ?? client.chain?.id,
           client,
           fundingCurrency,
@@ -841,7 +844,7 @@ export function charge<const parameters extends charge.Parameters>(
                 })
                   .formatToParts(0)
                   .find((p) => p.type === 'currency')?.value ?? metadata.currency
-              return `${symbol}${formatUnits(BigInt(request.amount), metadata.decimals)}`
+              return `${symbol}${Amount.toDecimal(Amount.fromAtomic(request.amount, { decimals: metadata.decimals }))}`
             } catch {
               return `$${request.amount}`
             }
@@ -939,6 +942,7 @@ export function charge<const parameters extends charge.Parameters>(
       const context = await resolveCredentialContext({ credential, request })
       const {
         amount,
+        atomicAmount,
         chainId,
         challenge,
         client,
@@ -1558,7 +1562,7 @@ export function charge<const parameters extends charge.Parameters>(
               )
             if (broadcastAttempted || revertedBeforeBroadcast || settlingIncluded) throw error
             throw await explainMachineTokenFailure(error, {
-              amount,
+              amount: atomicAmount,
               chainId: chainId ?? client.chain?.id,
               client,
               fundingCurrency,
@@ -1802,7 +1806,7 @@ type ChargeRequest = z.output<typeof Methods.charge.schema.request>
 async function explainMachineTokenFailure(
   error: unknown,
   parameters: {
-    amount: string
+    amount: Amount.Amount
     chainId: number | undefined
     client: viem_Client
     fundingCurrency: string | undefined
@@ -1815,7 +1819,7 @@ async function explainMachineTokenFailure(
     return error
   const shortfall = await MachineTokenCharge.getShortfall(client, {
     account: payer,
-    amount: BigInt(amount),
+    amount: amount.atomic,
     chainId,
   })
   if (!shortfall) return error
@@ -1858,7 +1862,7 @@ function chargeBinding(request: ChargeRequest) {
 }
 
 type ExpectedTransfer = {
-  amount: string
+  amount: Amount.Amount
   allowAnyMemo?: boolean | undefined
   /**
    * Push payments: whether a memo is this challenge's attribution memo. Matching prefers such a
@@ -1932,7 +1936,7 @@ function assertTransferCalls(
   })
 
   const used = new Set<number>()
-  const matched: Charge_internal.Transfer[] = []
+  const matched: NonNullable<ReturnType<typeof decodeTransferCall>>[] = []
   for (const expected of sorted) {
     const matchIndex = transferCalls.findIndex((call, index) => {
       if (used.has(index)) return false
@@ -1940,7 +1944,7 @@ function assertTransferCalls(
       if (!decoded) return false
 
       if (!TempoAddress.isEqual(decoded.recipient, expected.recipient)) return false
-      if (decoded.amount !== expected.amount) return false
+      if (decoded.amount !== expected.amount.atomic) return false
       if (expected.requireBound)
         return !!decoded.memo && !!expected.isBound?.(decoded.memo as `0x${string}`)
       if (expected.memo) {
@@ -1952,7 +1956,7 @@ function assertTransferCalls(
 
     if (matchIndex === -1) {
       throw new MismatchError('Invalid transaction: no matching payment call found', {
-        amount: expected.amount,
+        amount: Amount.toString(expected.amount),
         currency: parameters.currency,
         recipient: expected.recipient,
       })
@@ -1998,13 +2002,13 @@ function decodeTransferCall(
     if (selector === Selectors.transfer) {
       const { args } = decodeFunctionData({ abi: Abis.tip20, data: call.data })
       const [recipient, amount] = args as [`0x${string}`, bigint]
-      return { amount: amount.toString(), recipient }
+      return { amount, recipient }
     }
 
     if (selector === Selectors.transferWithMemo) {
       const { args } = decodeFunctionData({ abi: Abis.tip20, data: call.data })
       const [recipient, amount, memo] = args as [`0x${string}`, bigint, `0x${string}`]
-      return { amount: amount.toString(), memo, recipient }
+      return { amount, memo, recipient }
     }
   } catch {
     return null
@@ -2063,7 +2067,7 @@ async function assertTransferLogs(
       if (used.has(index)) continue
       if (!TempoAddress.isEqual(log.address, parameters.currency)) continue
       if (!TempoAddress.isEqual(log.args.to, transfer.recipient)) continue
-      if (log.args.amount.toString() !== transfer.amount) continue
+      if (log.args.amount !== transfer.amount.atomic) continue
       const memo = log.kind === 'memo' ? log.args.memo : undefined
       const bound = !!memo && !!transfer.isBound?.(memo)
       const memoMatches = (() => {
@@ -2112,7 +2116,7 @@ async function assertTransferLogs(
           {},
         )
       throw new MismatchError('Payment verification failed: no matching transfer found.', {
-        amount: transfer.amount,
+        amount: Amount.toString(transfer.amount),
         currency: parameters.currency,
         recipient: transfer.recipient,
       })

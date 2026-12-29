@@ -20,6 +20,7 @@ import type { MaybePromise } from '../../../internal/types.js'
 import type { LooseOmit, NoExtraKeys } from '../../../internal/types.js'
 import * as Method from '../../../Method.js'
 import * as MethodEvents from '../../../server/internal/methodEvents.js'
+import { verifyBinding } from '../../../server/internal/mppx/binding.js'
 import * as Store from '../../../Store.js'
 import * as Client from '../../../viem/Client.js'
 import * as Account from '../../internal/account.js'
@@ -205,38 +206,6 @@ function respondBootstrapChallenge(challenge: Challenge.Challenge, error?: Error
   )
 }
 
-function assertBootstrapChallengeMatches(
-  expected: Challenge.Challenge,
-  actual: Challenge.Challenge,
-) {
-  if (actual.method !== Constants.Methods.tempo || actual.intent !== Constants.Intents.charge)
-    throw new Errors.InvalidChallengeError({ id: actual.id, reason: 'not a bootstrap challenge' })
-  if (!sameRequestValue(expected.request.amount, actual.request.amount))
-    throw new Errors.InvalidChallengeError({ id: actual.id, reason: 'bootstrap amount mismatch' })
-  if (!sameRequestValue(expected.request.currency, actual.request.currency))
-    throw new Errors.InvalidChallengeError({ id: actual.id, reason: 'bootstrap currency mismatch' })
-  if (!sameRequestValue(expected.request.recipient, actual.request.recipient))
-    throw new Errors.InvalidChallengeError({
-      id: actual.id,
-      reason: 'bootstrap recipient mismatch',
-    })
-  const expectedChainId = readMethodDetail(expected.request, 'chainId')
-  const actualChainId = readMethodDetail(actual.request, 'chainId')
-  if (!sameRequestValue(expectedChainId, actualChainId))
-    throw new Errors.InvalidChallengeError({ id: actual.id, reason: 'bootstrap chain mismatch' })
-}
-
-function readMethodDetail(request: unknown, key: string) {
-  if (!request || typeof request !== 'object') return undefined
-  const methodDetails = (request as { methodDetails?: unknown }).methodDetails
-  if (!methodDetails || typeof methodDetails !== 'object') return undefined
-  return (methodDetails as Record<string, unknown>)[key]
-}
-
-function sameRequestValue(a: unknown, b: unknown) {
-  return a === b || (a === undefined && b === undefined)
-}
-
 function readBootstrapAddress(value: unknown, label: string): Address {
   if (typeof value === 'string' && isAddress(value, { strict: false })) return value
   throw new Errors.VerificationFailedError({ reason: `missing bootstrap ${label}` })
@@ -264,13 +233,13 @@ async function verifyBootstrapCredential(parameters: {
   secretKeys: readonly string[]
 }) {
   const { challenge, charge, credential, rawRequest, secretKeys } = parameters
-  if (!Challenge.verify(credential.challenge, { secretKey: secretKeys }))
-    throw new Errors.InvalidChallengeError({
-      id: credential.challenge.id,
-      reason: 'challenge was not issued by this server',
-    })
+  const failure = await verifyBinding({
+    credentialChallenge: credential.challenge,
+    expected: challenge,
+    secretKeys,
+  })
+  if (failure) throw failure.error
   Expires.assert(credential.challenge.expires, credential.challenge.id)
-  assertBootstrapChallengeMatches(challenge, credential.challenge)
   const payload = Methods.charge.schema.credential.payload.safeParse(credential.payload)
   if (!payload.success) throw new Errors.InvalidPayloadError()
   const context = { credential: { ...credential, payload: payload.data }, request: rawRequest }
