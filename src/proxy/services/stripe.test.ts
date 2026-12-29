@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
 
+import * as Store from '../../Store.js'
 import * as ApiProxy from '../Proxy.js'
 import { stripe } from './stripe.js'
 
@@ -14,6 +15,7 @@ const secretKey = 'test-secret-key-test-secret-key-32'
 const mppx_server = Mppx_server.create({
   methods: [
     tempo_server({
+      store: Store.memory(),
       account: accounts[0],
       chainId: client.chain.id,
       currencies: [asset],

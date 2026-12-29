@@ -10,6 +10,7 @@ import * as Http from '~test/Http.js'
 import { accounts, asset, client, fundAccount } from '~test/tempo/viem.js'
 
 import * as Scope from '../server/internal/scope.js'
+import * as Store from '../Store.js'
 
 function createServer(app: express.Express) {
   return new Promise<Http.TestServer>((resolve) => {
@@ -26,6 +27,7 @@ function createChargeHarness(feePayer: boolean) {
   const mppx = Mppx.create({
     methods: [
       tempo_server({
+        store: Store.memory(),
         chainId: client.chain.id,
         getClient: () => client,
         currencies: [asset],
@@ -53,6 +55,7 @@ function createCoreChargeHarness(feePayer: boolean) {
   const mppx = Mppx_server.create({
     methods: [
       tempo_server({
+        store: Store.memory(),
         chainId: client.chain.id,
         getClient: () => client,
         currencies: [asset],
@@ -215,6 +218,7 @@ describe('session', () => {
     const mppx = Mppx.create({
       methods: [
         tempo_server.session({
+          store: Store.memory(),
           chainId: client.chain.id,
           getClient: () => client,
           account: accounts[0],

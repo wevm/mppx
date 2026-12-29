@@ -6,7 +6,6 @@ import * as MethodEvents from '../../server/internal/methodEvents.js'
 import type * as Store from '../../Store.js'
 import * as tempoDefaults from '../../tempo/internal/defaults.js'
 import { charge as tempoCharge } from '../../tempo/server/Charge.js'
-import { fallbackStore } from '../../tempo/server/internal/fallback-store.js'
 import { session as tempoSession } from '../../tempo/session/server/Session.js'
 import type { SessionSettlementContext } from '../../tempo/session/server/Settlement.js'
 import * as z from '../../zod.js'
@@ -44,10 +43,8 @@ export declare namespace stripe {
      * sessions use it for replay protection, and SPT charges to recover a charge whose outcome
      * was unknown on any instance; Base charges don't use it.
      *
-     * If omitted, the first Tempo method throws in live mode. In test mode it throws in production
-     * (`NODE_ENV=production`) and on multi-instance platforms, and otherwise warns and keeps
-     * replay protection in memory, as `tempo.charge()` does. Pass `Store.memory()` to accept
-     * instance-local state anywhere.
+     * If omitted, the first Tempo method throws. Pass `Store.memory()` to accept instance-local
+     * state, such as in tests and local development.
      */
     store?: Store.AtomicStore | undefined
     connect?: ConnectConfig
@@ -272,23 +269,17 @@ export function stripe<const P extends stripe.Parameters>(parameters: P): Stripe
     throw new Error('Stripe hosted fee payer does not support Connect account routing.')
   if (store !== undefined && typeof store?.update !== 'function')
     throw new Error('stripe.create() requires a shared atomic `store` for replay protection.')
-  let fallbackTempoStore: Store.AtomicStore | undefined
   /**
-   * The Tempo replay store, resolved on first use so rails that don't need one never ask. Only a
-   * test-mode method on Tempo testnet falls back to memory. Anything that can take real money
-   * (live mode, or a test-mode method pointed at another chain) needs a shared store: a replica
-   * the environment checks can't recognize would otherwise accept a Credential another replica
-   * already accepted. The chain is checked on every call, so a fallback created for a testnet
-   * method is never reused for another chain.
+   * The Tempo replay store, resolved on first use so rails that don't need one never ask. There
+   * is no default: a replica the environment checks can't recognize would otherwise accept a
+   * Credential another replica already accepted. Pass `Store.memory()` to accept replay
+   * protection scoped to one instance.
    */
   const replayStore = (chainId: number | undefined) => {
     if (store) return store
-    if (livemode || chainId !== tempoDefaults.chainId.testnet)
-      throw new Error(
-        `stripe.create() needs a shared atomic \`store\` for Tempo charges and sessions ${livemode ? 'in live mode' : `on chain ${chainId ?? 'from the client'}`}, such as \`Store.redis()\` or \`Store.postgres()\`. Pass \`store: Store.memory()\` to accept replay protection scoped to this instance.`,
-      )
-    fallbackTempoStore ??= fallbackStore('stripe.create')
-    return fallbackTempoStore
+    throw new Error(
+      `stripe.create() needs a shared atomic \`store\` for Tempo charges and sessions ${livemode ? 'in live mode' : `on chain ${chainId ?? 'from the client'}`}, such as \`Store.redis()\` or \`Store.postgres()\`. Pass \`store: Store.memory()\` to accept replay protection scoped to this instance.`,
+    )
   }
   const tempoCurrency = (
     livemode ? tempoDefaults.tokens.usdc : tempoDefaults.tokens.pathUsd

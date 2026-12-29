@@ -6,6 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { Actions } from 'viem/tempo'
 import { tempoModerato } from 'viem/tempo/chains'
 
+import * as Store from '../../src/Store.js'
 import { stripePreviewVersion } from '../../src/stripe/internal/constants.js'
 
 export async function startServer(port: number): Promise<HtmlTestServer> {
@@ -38,6 +39,7 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
   const tempoMppx = Mppx.create({
     methods: [
       tempo.charge({
+        store: Store.memory(),
         account,
         currencies: ['0x20c0000000000000000000000000000000000000'],
         feePayerPolicy,
@@ -52,6 +54,7 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
   const tempoCustomTextMppx = Mppx.create({
     methods: [
       tempo.charge({
+        store: Store.memory(),
         account,
         currencies: ['0x20c0000000000000000000000000000000000000'],
         feePayerPolicy,
@@ -67,6 +70,7 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
     ? Mppx.create({
         methods: [
           tempo.charge({
+            store: Store.memory(),
             account,
             currencies: ['0x20c0000000000000000000000000000000000000'],
             feePayerPolicy,
@@ -76,6 +80,7 @@ export async function startServer(port: number): Promise<HtmlTestServer> {
             testnet: true,
           }),
           stripe.spt({
+            store: Store.memory(),
             html: {
               createTokenUrl,
               publishableKey: stripePublishableKey!,

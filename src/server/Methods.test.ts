@@ -3,12 +3,17 @@ import { Methods as StripeMethods } from 'mppx/stripe'
 import { describe, expect, test, vi } from 'vp/test'
 import { accounts } from '~test/tempo/viem.js'
 
+import * as Store from '../Store.js'
+
 const recipient = '0x0000000000000000000000000000000000000001'
 
 describe('Tempo machine token', () => {
   test('applies the global option only to charge', () => {
-    const [direct] = tempo.charge({ machineTokenEnabled: true })
-    const [globalCharge, globalSession] = tempo({ machineTokenEnabled: true })
+    const [direct] = tempo.charge({ store: Store.memory(), machineTokenEnabled: true })
+    const [globalCharge, globalSession] = tempo({
+      store: Store.memory(),
+      machineTokenEnabled: true,
+    })
 
     expect((direct.defaults as { machineTokenEnabled?: boolean }).machineTokenEnabled).toBe(true)
     expect((globalCharge.defaults as { machineTokenEnabled?: boolean }).machineTokenEnabled).toBe(
@@ -19,6 +24,7 @@ describe('Tempo machine token', () => {
 
   test('rejects MACH as a direct charge currency', async () => {
     const [method] = tempo.charge({
+      store: Store.memory(),
       getClient: () => ({ chain: { id: 42431 } }) as never,
     })
 
@@ -41,9 +47,10 @@ describe('composable method hooks', () => {
   test('all server method constructors forward canOffer', () => {
     const canOffer = vi.fn(() => true)
     const methods = [
-      tempo.charge({ canOffer }),
-      tempo.session({ account: accounts[0], canOffer }),
+      tempo.charge({ store: Store.memory(), canOffer }),
+      tempo.session({ store: Store.memory(), account: accounts[0], canOffer }),
       tempo.subscription({
+        store: Store.memory(),
         account: accounts[0],
         canOffer,
         resolve: async () => null,
@@ -61,7 +68,7 @@ describe('composable method hooks', () => {
 
   test('Tempo common constructor forwards canOffer to every intent', () => {
     const canOffer = vi.fn(() => true)
-    const methods = tempo({ account: accounts[0], canOffer })
+    const methods = tempo({ store: Store.memory(), account: accounts[0], canOffer })
 
     expect(tempo.common).toBe(tempo)
     expect(methods).toHaveLength(4)
@@ -80,6 +87,7 @@ describe('composable method hooks', () => {
 
     const stripeCanOffer = vi.fn(() => true)
     const stripeCharge = stripe.spt({
+      store: Store.memory(),
       canOffer: stripeCanOffer,
       client: {} as never,
       networkId: 'internal',

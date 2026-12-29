@@ -20,6 +20,18 @@ These deprecated APIs were removed. Passing a removed server option now throws a
 | `code` on a `missing` or `invalid` identity outcome                                                                                    | `status: 'forbidden'` or `'unavailable'`                                                                                                   |
 | `stage` and `challenge` on identity verifiers, the `Identity.Stage` type                                                               | Omit them; use `identity: { payment }` for checks on the paid retry                                                                        |
 
+# A replay store is required
+
+`tempo.charge()`, `tempo.session()`, `tempo.subscription()`, `stripe.spt()` and the Tempo methods of `stripe.create()` no longer fall back to an in-memory store when `store` is omitted: they throw at setup. Pass a shared atomic store in production, or `Store.memory()` to accept replay protection scoped to one instance, such as in tests and local development. A relay-backed `tempo.charge()` still needs none. Stored keys and records are unchanged.
+
+```ts
+// Before
+const mppx = Mppx.create({ methods: [tempo.charge({ recipient })] })
+
+// After
+const mppx = Mppx.create({ methods: [tempo.charge({ recipient, store: Store.memory() })] })
+```
+
 # Session settlement callbacks were removed
 
 `tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure` were removed. Listen with `mppx.on('settlement.success')` and `mppx.on('settlement.failed')` on the server `Mppx` instead. The payloads are the same, plus `method`.

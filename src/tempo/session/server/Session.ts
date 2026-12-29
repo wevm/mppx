@@ -15,6 +15,7 @@ import * as Credential from '../../../Credential.js'
 import * as Errors from '../../../Errors.js'
 import * as Expires from '../../../Expires.js'
 import * as ChallengeMeta from '../../../internal/challengeMeta.js'
+import { requireStore } from '../../../internal/require-store.js'
 import type { MaybePromise } from '../../../internal/types.js'
 import type { LooseOmit, NoExtraKeys } from '../../../internal/types.js'
 import * as Method from '../../../Method.js'
@@ -27,7 +28,6 @@ import * as FeePayer from '../../internal/fee-payer.js'
 import type * as types from '../../internal/types.js'
 import * as Methods from '../../Methods.js'
 import * as ChargeServer from '../../server/Charge.js'
-import { fallbackStore } from '../../server/internal/fallback-store.js'
 import * as Transport from '../../server/internal/transport.js'
 import * as Chain from '../precompile/Chain.js'
 import { tip20ChannelEscrow } from '../precompile/Protocol.js'
@@ -375,7 +375,7 @@ export function session<const parameters extends session.Parameters>(
     currency = defaults.resolveCurrency(parameters),
     decimals = defaults.decimals,
     operator,
-    store: rawStore = fallbackStore('tempo.session'),
+    store: rawStore = requireStore('tempo.session'),
     suggestedDeposit,
     unitType,
   } = parameters

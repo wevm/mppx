@@ -15,6 +15,8 @@ import { beforeAll, describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client, fundAccount } from '~test/tempo/viem.js'
 
+import * as Store from '../Store.js'
+
 function createServer(app: Hono) {
   return new Promise<Http.TestServer>((resolve) => {
     const server = serve({ fetch: app.fetch, port: 0 }, (info) => {
@@ -121,6 +123,7 @@ function createChargeHarness(feePayer: boolean) {
   const mppx = Mppx.create({
     methods: [
       tempo_server.charge({
+        store: Store.memory(),
         chainId: client.chain.id,
         getClient: () => client,
         currencies: [asset],
@@ -225,6 +228,7 @@ describe('charge', () => {
     const payments = ServerMppx.create({
       methods: [
         tempo_server.charge({
+          store: Store.memory(),
           account: accounts[0],
           currencies: [asset],
           chainId: client.chain.id,
@@ -394,6 +398,7 @@ describe('session', () => {
     const mppx = Mppx.create({
       methods: [
         tempo_server.session({
+          store: Store.memory(),
           chainId: client.chain.id,
           getClient: () => client,
           account: accounts[0],

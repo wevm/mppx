@@ -255,6 +255,7 @@ type ProofAccessKeyContext = {
 const server = Mppx_server.create({
   methods: [
     tempo_server.charge({
+      store: Store.memory(),
       getClient() {
         return client
       },
@@ -268,10 +269,10 @@ const server = Mppx_server.create({
 
 describe('tempo', () => {
   test('error: rejects an empty sponsored fee-token allowlist', () => {
-    expect(() => tempo_server.charge({ allowedFeeTokens: [] })).toThrow(
+    expect(() => tempo_server.charge({ store: Store.memory(), allowedFeeTokens: [] })).toThrow(
       '`allowedFeeTokens` must contain at least one token.',
     )
-    expect(() => tempoOffers.common({ allowedFeeTokens: [] })).toThrow(
+    expect(() => tempoOffers.common({ store: Store.memory(), allowedFeeTokens: [] })).toThrow(
       '`allowedFeeTokens` must contain at least one token.',
     )
   })
@@ -665,21 +666,30 @@ describe('tempo', () => {
 
   describe('sponsor budget configuration', () => {
     test('validates structured limits', () => {
-      expect(() => tempo_server.charge({ sponsorBudget: { maxInFlightReservations: 0 } })).toThrow(
-        '`sponsorBudget.maxInFlightReservations` must be a positive safe integer.',
-      )
-      expect(() => tempo_server.charge({ sponsorBudget: { maxInFlightTotalFee: 0n } })).toThrow(
-        '`sponsorBudget.maxInFlightTotalFee` must be greater than zero.',
-      )
+      expect(() =>
+        tempo_server.charge({
+          store: Store.memory(),
+          sponsorBudget: { maxInFlightReservations: 0 },
+        }),
+      ).toThrow('`sponsorBudget.maxInFlightReservations` must be a positive safe integer.')
+      expect(() =>
+        tempo_server.charge({ store: Store.memory(), sponsorBudget: { maxInFlightTotalFee: 0n } }),
+      ).toThrow('`sponsorBudget.maxInFlightTotalFee` must be greater than zero.')
     })
 
     test('allows aggregate exposure to be enforced externally', () => {
-      expect(() => tempo_server.charge({ sponsorBudget: false })).not.toThrow()
+      expect(() =>
+        tempo_server.charge({ store: Store.memory(), sponsorBudget: false }),
+      ).not.toThrow()
     })
 
     test('accepts a fee payer policy that allows no sponsored fee', () => {
-      expect(() => tempo_server.charge({ feePayerPolicy: { maxGas: 0n } })).not.toThrow()
-      expect(() => tempo_server.charge({ feePayerPolicy: { maxFeePerGas: 0n } })).not.toThrow()
+      expect(() =>
+        tempo_server.charge({ store: Store.memory(), feePayerPolicy: { maxGas: 0n } }),
+      ).not.toThrow()
+      expect(() =>
+        tempo_server.charge({ store: Store.memory(), feePayerPolicy: { maxFeePerGas: 0n } }),
+      ).not.toThrow()
     })
   })
 
@@ -712,6 +722,7 @@ describe('tempo', () => {
         secretKey,
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             account: accounts[0],
             currency: asset,
             getClient: () => delayedClient,
@@ -752,6 +763,7 @@ describe('tempo', () => {
         const lossyServer = Mppx_server.create({
           methods: [
             tempo_server.charge({
+              store: Store.memory(),
               account: accounts[0],
               currency: asset,
               getClient: () => client,
@@ -824,6 +836,7 @@ describe('tempo', () => {
       const payerServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             account: accounts[0],
             currency: asset,
             getClient: () => client,
@@ -877,6 +890,7 @@ describe('tempo', () => {
         const payerServer = Mppx_server.create({
           methods: [
             tempo_server.charge({
+              store: Store.memory(),
               account: accounts[0],
               currency: asset,
               getClient: () => receiptClient,
@@ -2203,6 +2217,7 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient({ chainId }: { chainId?: number | undefined }) {
               if (chainId === chain.id) return client
               throw new Error('not found')
@@ -2297,6 +2312,7 @@ describe('tempo', () => {
         const canonicalServer = Mppx_server.create({
           methods: [
             tempo_server.charge({
+              store: Store.memory(),
               account: accounts[0],
               currency: asset,
               getClient: () => interceptingClient,
@@ -2497,6 +2513,7 @@ describe('tempo', () => {
         }),
       })
       const [method] = tempoOffers({
+        store: Store.memory(),
         machineTokenEnabled: true,
         account: accounts[0],
         currencies: [asset],
@@ -2506,7 +2523,9 @@ describe('tempo', () => {
       })
       const machineTokenServer = Mppx_server.create({ methods: [method], realm, secretKey })
       const relayServer = Mppx_server.create({
-        methods: [tempo_server.charge({ getClient: () => machineTokenClient })],
+        methods: [
+          tempo_server.charge({ store: Store.memory(), getClient: () => machineTokenClient }),
+        ],
         realm,
         secretKey,
       })
@@ -2601,6 +2620,7 @@ describe('tempo', () => {
         }),
       })
       const method = tempo_server.charge({
+        store: Store.memory(),
         machineTokenEnabled: true,
         account: accounts[0],
         currency: asset,
@@ -2613,6 +2633,7 @@ describe('tempo', () => {
       const relayServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             feePayer: feePayerServer.url,
             getClient: () => machineTokenClient,
           }),
@@ -3044,7 +3065,14 @@ describe('tempo', () => {
         await Actions.fee.setUserTokenSync(client, { account: payer, token: preference })
       }
       const currencyServer = Mppx_server.create({
-        methods: [tempo_server.charge({ account: accounts[0], currency, getClient: () => client })],
+        methods: [
+          tempo_server.charge({
+            store: Store.memory(),
+            account: accounts[0],
+            currency,
+            getClient: () => client,
+          }),
+        ],
         realm,
         secretKey,
       })
@@ -3273,6 +3301,7 @@ describe('tempo', () => {
       const serverWithRpcTrace = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -3350,6 +3379,7 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -3425,6 +3455,7 @@ describe('tempo', () => {
         const server = Mppx_server.create({
           methods: [
             tempo_server.charge({
+              store: Store.memory(),
               getClient() {
                 return interceptingClient
               },
@@ -3512,6 +3543,7 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -3573,6 +3605,7 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -3680,6 +3713,7 @@ describe('tempo', () => {
       const serverWithTrace = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             allowedFeeTokens,
             feeToken,
             feePayer: remoteConfigured
@@ -3776,6 +3810,7 @@ describe('tempo', () => {
       const serverWithRevert = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -3848,6 +3883,7 @@ describe('tempo', () => {
       const serverWithRevert = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -3918,6 +3954,7 @@ describe('tempo', () => {
       const serverNoWait = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -4307,6 +4344,7 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             account: accounts[0],
             getClient() {
               return client
@@ -4436,6 +4474,7 @@ describe('tempo', () => {
       const serverWithFeePayer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             allowedFeeTokens,
             feePayer: { url: feePayerServer.url, headers: feePayerHeaders },
             getClient: () => interceptingClient,
@@ -4537,6 +4576,7 @@ describe('tempo', () => {
     test('error: rejects a fee token configured for a remote fee payer', () => {
       expect(() =>
         tempo_server.charge({
+          store: Store.memory(),
           feePayer: 'https://fee-payer.example',
           feeToken: defaults.tokens.pathUsd,
         }),
@@ -4627,6 +4667,7 @@ describe('tempo', () => {
       const server = Mppx_server.create({
         methods: [
           tempoOffers({
+            store: Store.memory(),
             chainId: client.chain.id,
             getClient() {
               return client
@@ -4868,6 +4909,7 @@ describe('tempo', () => {
       const serverProxy = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return interceptingClient
             },
@@ -4996,6 +5038,7 @@ describe('tempo', () => {
       const serverNoWait = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return client
             },
@@ -5124,6 +5167,7 @@ describe('tempo', () => {
       const proofServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             account: accounts[0],
             currency: asset,
             getClient: () => client,
@@ -5454,6 +5498,7 @@ describe('tempo', () => {
         const proofServer = Mppx_server.create({
           methods: [
             tempo_server.charge({
+              store: Store.memory(),
               account: accounts[0],
               currency: asset,
               getClient: () => client,
@@ -6458,6 +6503,7 @@ describe('tempo', () => {
   describe('recipient/feePayer resolution', () => {
     test('recipient: string resolves to string', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
       })
@@ -6466,6 +6512,7 @@ describe('tempo', () => {
 
     test('recipient: Account resolves to account.address', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0],
       })
@@ -6486,6 +6533,7 @@ describe('tempo', () => {
       const server_ = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             account: accounts[0],
             getClient: () => client,
             currency: asset,
@@ -6522,6 +6570,7 @@ describe('tempo', () => {
       const server_ = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             currency: asset,
             account: accounts[0].address,
@@ -6546,6 +6595,7 @@ describe('tempo', () => {
 
     test('no feePayer resolves to undefined', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
       })
@@ -6554,6 +6604,7 @@ describe('tempo', () => {
 
     test('request keeps explicit feePayer false disabled during verification', async () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0],
         currency: asset,
@@ -6577,6 +6628,7 @@ describe('tempo', () => {
   describe('default currency resolution', () => {
     test('mainnet (default) resolves to USDC', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
       })
@@ -6587,6 +6639,7 @@ describe('tempo', () => {
 
     test('testnet: true defaults to pathUSD', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
         testnet: true,
@@ -6598,6 +6651,7 @@ describe('tempo', () => {
 
     test('unknown chain defaults to pathUSD', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
         chainId: 69420,
@@ -6609,6 +6663,7 @@ describe('tempo', () => {
 
     test('explicit currency overrides default', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
         testnet: false,
@@ -6619,6 +6674,7 @@ describe('tempo', () => {
 
     test('decimals defaults to 6', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
       })
@@ -6629,6 +6685,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             account: accounts[0].address,
           }),
@@ -6653,6 +6710,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             account: accounts[0].address,
             testnet: true,
@@ -6682,6 +6740,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => unknownChainClient,
             account: accounts[0].address,
             chainId: 69420,
@@ -6708,6 +6767,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             account: accounts[0].address,
             testnet: false,
@@ -6732,6 +6792,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             account: accounts[0].address,
             currency: asset,
@@ -6757,6 +6818,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             account: accounts[0].address,
             currency: asset,
@@ -6779,6 +6841,7 @@ describe('tempo', () => {
 
     test('stable binding contains supportedModes', () => {
       const method = tempo_server.charge({
+        store: Store.memory(),
         getClient: () => client,
         account: accounts[0].address,
         currency: asset,
@@ -6800,6 +6863,7 @@ describe('tempo', () => {
       const handler = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient: () => client,
             account: accounts[0].address,
             currency: asset,
@@ -7059,6 +7123,7 @@ describe('tempo', () => {
       const smartAccountServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return smartAccountClient
             },
@@ -7159,6 +7224,7 @@ describe('tempo', () => {
       const validatingServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return client
             },
@@ -7224,6 +7290,7 @@ describe('tempo', () => {
       const validatingServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return client
             },
@@ -7290,6 +7357,7 @@ describe('tempo', () => {
       const validatingServer = Mppx_server.create({
         methods: [
           tempo_server.charge({
+            store: Store.memory(),
             getClient() {
               return client
             },

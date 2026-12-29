@@ -15,6 +15,7 @@ import { rpcUrl } from '~test/tempo/rpc.js'
 import { accounts, asset, chain, client, http } from '~test/tempo/viem.js'
 
 import * as IdentityClient from '../../identity/Client.js'
+import * as Store from '../../Store.js'
 import * as Fetch from './Fetch.js'
 import * as MethodChallenge from './MethodChallenge.js'
 import * as MethodResponse from './MethodResponse.js'
@@ -26,6 +27,7 @@ const secretKey = 'test-secret-key-test-secret-key-32'
 const server = Mppx_server.create({
   methods: [
     tempo_server({
+      store: Store.memory(),
       chainId: client.chain.id,
       getClient: () => client,
       account: accounts[0],
@@ -199,6 +201,7 @@ describe('Fetch.from', () => {
     const serverWithFeePayer = Mppx_server.create({
       methods: [
         tempo_server.charge({
+          store: Store.memory(),
           chainId: chain.id,
           feePayer: accounts[0],
           getClient: () => client,
@@ -267,6 +270,7 @@ describe('Fetch.from', () => {
     const serverWithFeePayer = Mppx_server.create({
       methods: [
         tempo_server.charge({
+          store: Store.memory(),
           chainId: chain.id,
           feePayer: accounts[0],
           getClient: () => client,
