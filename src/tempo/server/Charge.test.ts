@@ -35,6 +35,7 @@ import { beforeAll, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, chain, client, fundAccount, http } from '~test/tempo/viem.js'
 
+import * as ReplayLedger from '../../internal/ReplayLedger.js'
 import * as Store from '../../Store.js'
 import * as Attribution from '../Attribution.js'
 import * as defaults from '../internal/defaults.js'
@@ -2283,6 +2284,69 @@ describe('tempo', () => {
   })
 
   describe('intent: charge; type: transaction; via Mppx', () => {
+    test.each([
+      { name: 'confirmed', waitForConfirmation: true },
+      { name: 'optimistic', waitForConfirmation: false },
+    ] as const)(
+      "behavior: commits the attempt's replay claims after a $name broadcast settles",
+      async ({ waitForConfirmation }) => {
+        const commits: unknown[] = []
+        const from = ReplayLedger.from
+        const spy = vi.spyOn(ReplayLedger, 'from').mockImplementation((store) => {
+          const ledger = from(store)
+          const commit = ledger.commit.bind(ledger)
+          ledger.commit = async (target) => {
+            commits.push(target)
+            return commit(target)
+          }
+          return ledger
+        })
+        try {
+          const settleServer = Mppx_server.create({
+            methods: [
+              tempo_server.charge({
+                store: Store.memory(),
+                account: accounts[0],
+                currency: asset,
+                getClient: () => client,
+                waitForConfirmation,
+              }),
+            ],
+            realm,
+            secretKey,
+          })
+          const mppx = Mppx_client.create({
+            polyfill: false,
+            methods: [tempo_client({ account: accounts[1], getClient: () => client })],
+          })
+          const httpServer = await Http.createServer(async (req, res) => {
+            const result = await Mppx_server.toNodeListener(
+              settleServer.charge({
+                amount: '1',
+                currency: asset,
+                recipient: accounts[0].address,
+              }),
+            )(req, res)
+            if (result.status === 402) return
+            res.end('OK')
+          })
+          try {
+            const challengeResponse = await fetch(httpServer.url)
+            const credential = await mppx.createCredential(challengeResponse)
+            const response = await fetch(httpServer.url, {
+              headers: { Authorization: credential },
+            })
+            expect(response.status).toBe(200)
+            expect(commits).toEqual([expect.any(String)])
+          } finally {
+            httpServer.close()
+          }
+        } finally {
+          spy.mockRestore()
+        }
+      },
+    )
+
     test.each([
       {
         name: 'confirmed',

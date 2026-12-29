@@ -204,6 +204,7 @@ import { openai, stripe, Proxy } from 'mppx/proxy'
 import { Mppx, Store, tempo } from 'mppx/server'
 
 const mppx = Mppx.create({
+  // Store.memory() protects against replays in one instance only; use a shared store in production
   methods: [tempo({ store: Store.memory() })],
   secretKey: process.env.MPP_SECRET_KEY!,
 })
@@ -272,7 +273,7 @@ const mppx = Mppx.create({
     tempo.charge({
       currencies: [ousd, usdce],
       recipient: '0x742d35Cc6634c0532925a3b844bC9e7595F8fE00',
-      store: Store.memory(),
+      store: Store.memory(), // Replay protection for one instance; use a shared store in production
     }),
   ],
 })

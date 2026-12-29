@@ -1471,11 +1471,13 @@ export function charge<const parameters extends charge.Parameters>(
               // The transfer has settled: a marker left behind expires on its own and
               // must not fail the payment.
               await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
-              return settled(
+              const settledReceipt = await settled(
                 credential,
                 envelope,
                 toReceipt(receipt.transactionHash, fundingCurrency),
               )
+              await ledger.commit(owner)
+              return settledReceipt
             }
 
             // Optimistic path: broadcast without waiting for confirmation
