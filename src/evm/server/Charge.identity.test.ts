@@ -1,8 +1,8 @@
 import { Challenge } from 'mppx'
-import { evm as clientEvm, Mppx as ClientMppx } from 'mppx/client'
+import { evm as clientEvm, Mppx as ClientMppx, Transport } from 'mppx/client'
 import type * as Identity from 'mppx/identity'
 import { evm, Mppx } from 'mppx/server'
-import { Types } from 'mppx/x402'
+import { protocol as x402Protocol, Types } from 'mppx/x402'
 import { privateKeyToAccount } from 'viem/accounts'
 import { expect, test } from 'vp/test'
 
@@ -60,6 +60,7 @@ async function pay(protocol: 'mpp' | 'x402') {
           },
         })
   const client = ClientMppx.create({
+    transport: Transport.http({ protocols: [x402Protocol()] }),
     methods: [
       clientEvm.charge({ account, currencies: [clientEvm.assets.base.USDC], networks: [8453] }),
     ],
@@ -132,6 +133,7 @@ function setup() {
   const server = create()
   const request = new Request('https://example.test/paid')
   const client = ClientMppx.create({
+    transport: Transport.http({ protocols: [x402Protocol()] }),
     methods: [
       clientEvm.charge({ account, currencies: [clientEvm.assets.base.USDC], networks: [8453] }),
     ],

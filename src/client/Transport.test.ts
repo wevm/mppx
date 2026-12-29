@@ -1,7 +1,12 @@
 import { Challenge, Constants, Credential, Mcp } from 'mppx'
 import { Transport } from 'mppx/client'
 import { Methods } from 'mppx/tempo'
-import { Header as x402_Header, Types as x402_Types, type PaymentRequired } from 'mppx/x402'
+import {
+  Header as x402_Header,
+  protocol as x402Protocol,
+  Types as x402_Types,
+  type PaymentRequired,
+} from 'mppx/x402'
 import { Base64 } from 'ox'
 import { describe, expect, test } from 'vp/test'
 
@@ -63,7 +68,55 @@ function encodeRawPaymentRequiredHeader(value: unknown): string {
   return Base64.fromString(JSON.stringify(value))
 }
 
+/** The HTTP transport with the x402 protocol added, as `mppx/x402` configures it. */
+const http = () => Transport.http({ protocols: [x402Protocol()] })
+
 describe('http', () => {
+  describe('protocols', () => {
+    const x402Response = () =>
+      new Response(null, {
+        headers: { 'PAYMENT-REQUIRED': x402_Header.encodePaymentRequired(x402PaymentRequired) },
+        status: 402,
+      })
+
+    test('behavior: the default transport does not speak x402', async () => {
+      const transport = Transport.http()
+
+      expect(await transport.getChallenges(x402Response())).toEqual([])
+      expect(transport.credentialHeaders).toEqual([])
+      expect(transport.readReceipt?.(x402Response())).toBeUndefined()
+    })
+
+    test('behavior: the x402 protocol adds its offers, credential headers and receipts', async () => {
+      const transport = http()
+
+      expect(await transport.getChallenges(x402Response())).toHaveLength(1)
+      expect(transport.credentialHeaders).toEqual(['PAYMENT-SIGNATURE', 'X-PAYMENT'])
+      const settled = { network: 'eip155:8453', success: true, transaction: 'ref-1' }
+      expect(
+        transport.readReceipt?.(
+          new Response(null, { headers: { 'PAYMENT-RESPONSE': btoa(JSON.stringify(settled)) } }),
+        ),
+      ).toEqual({ protocol: 'x402', raw: settled, reference: 'ref-1' })
+    })
+
+    test('behavior: an MPP credential purges the stale headers of every added protocol', () => {
+      const request = {
+        headers: { 'PAYMENT-SIGNATURE': 'stale', 'PAYMENT-REQUIRED': 'stale', 'X-Other': 'kept' },
+      }
+      const fresh = Credential.serialize(credential)
+
+      const added = http().setCredential(request, fresh, { challenge })
+      expect((added.headers as Headers).has('PAYMENT-SIGNATURE')).toBe(false)
+      expect((added.headers as Headers).has('PAYMENT-REQUIRED')).toBe(false)
+      expect((added.headers as Headers).get('X-Other')).toBe('kept')
+
+      // Without the protocol, its headers are not this transport's to touch.
+      const bare = Transport.http().setCredential(request, fresh, { challenge })
+      expect((bare.headers as Headers).get('PAYMENT-SIGNATURE')).toBe('stale')
+    })
+  })
+
   describe('isPaymentRequired', () => {
     test.each([
       { expected: true, status: 402 },
@@ -72,7 +125,7 @@ describe('http', () => {
     ])('returns $expected for $status response', ({ expected, status }) => {
       const response = new Response(null, { status })
 
-      const transport = Transport.http()
+      const transport = http()
       expect(transport.isPaymentRequired(response)).toBe(expected)
     })
   })
@@ -160,7 +213,7 @@ describe('http', () => {
         name: 'x402 challenges filtered from mixed exact and non-exact accepts',
       },
     ])('returns $name', async ({ expectedIds, expectedMethods, headers }) => {
-      const transport = Transport.http()
+      const transport = http()
       const response = new Response(null, {
         status: 402,
         headers: headers(),
@@ -220,7 +273,7 @@ describe('http', () => {
         })
         Object.defineProperty(response, 'url', { value: responseUrl })
 
-        const challenges = await Transport.http().getChallenges(response)
+        const challenges = await http().getChallenges(response)
 
         expect(challenges).toHaveLength(1)
         expect(challenges[0]).toMatchObject({ realm, request: { resource } })
@@ -229,7 +282,7 @@ describe('http', () => {
     )
 
     test('returns Payment auth challenges when x402 accepts are unsupported', async () => {
-      const transport = Transport.http()
+      const transport = http()
       const response = new Response(null, {
         status: 402,
         headers: {
@@ -248,7 +301,7 @@ describe('http', () => {
     })
 
     test('returns no challenges when only unsupported x402 accepts are present', async () => {
-      const transport = Transport.http()
+      const transport = http()
       const response = new Response(null, {
         status: 402,
         headers: {
@@ -315,7 +368,7 @@ describe('http', () => {
         name: 'credential without selected challenge',
       },
     ])('writes $name', ({ challenge, credential, expectedHeader, expectedValue }) => {
-      const transport = Transport.http()
+      const transport = http()
 
       const result = transport.setCredential({}, credential, { challenge })
       const headers = result.headers as Headers
@@ -324,7 +377,7 @@ describe('http', () => {
     })
 
     test('clears a stale Payment credential from the field the new challenge does not select', () => {
-      const transport = Transport.http()
+      const transport = http()
       const stale = Credential.serialize({
         ...credential,
         challenge: { ...challenge, header: Constants.Headers.paymentAuthorization },
@@ -342,7 +395,7 @@ describe('http', () => {
     })
 
     test('drops only the Payment members of a credential field, in any case', () => {
-      const transport = Transport.http()
+      const transport = http()
       const fresh = Credential.serialize(credential)
 
       const result = transport.setCredential(
@@ -361,7 +414,7 @@ describe('http', () => {
     })
 
     test('does not parse values that are not serialized credentials', () => {
-      const transport = Transport.http()
+      const transport = http()
       const value = `Payment${' '.repeat(60_000)}\n`
 
       const start = performance.now()
@@ -370,7 +423,7 @@ describe('http', () => {
     })
 
     test('keeps a non-Payment value in Payment-Authorization', () => {
-      const transport = Transport.http()
+      const transport = http()
 
       const result = transport.setCredential(
         { headers: { [Constants.Headers.paymentAuthorization]: 'Bearer app' } },
@@ -382,7 +435,7 @@ describe('http', () => {
     })
 
     test('writes x402 credentials for x402 challenges from the same transport', () => {
-      const transport = Transport.http()
+      const transport = http()
       const [x402Challenge] = transport.getChallenges(
         new Response(null, {
           status: 402,
@@ -400,7 +453,7 @@ describe('http', () => {
     })
 
     test('does not treat unbranded Payment-auth challenges as x402', () => {
-      const transport = Transport.http()
+      const transport = http()
       const untrustedChallenge = Challenge.from({
         id: `${x402_Types.syntheticChallengeIdPrefix}0`,
         intent: x402_Types.exactIntent,
@@ -419,7 +472,7 @@ describe('http', () => {
     })
 
     test('routes JSON-RPC requests with native 402 challenges through Authorization', () => {
-      const transport = Transport.http()
+      const transport = http()
       const jsonRpcRequest = {
         method: 'POST',
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} }),
@@ -444,7 +497,7 @@ describe('http', () => {
     test('marks x402 challenges with the brand the evm charge client reads', async () => {
       // Provenance guard: `evm/client/Charge.ts` recognizes x402 challenges via the same
       // brand the x402 adapter stamps. If the marking site drifts, EVM x402 charges misroute.
-      const [x402Challenge] = await Transport.http().getChallenges(
+      const [x402Challenge] = await http().getChallenges(
         new Response(null, {
           status: 402,
           headers: {
@@ -456,7 +509,7 @@ describe('http', () => {
     })
 
     test('removes stale credential headers before setting the retry credential', async () => {
-      const transport = Transport.http()
+      const transport = http()
       const [x402Challenge] = await transport.getChallenges(
         new Response(null, {
           status: 402,
@@ -483,7 +536,7 @@ describe('http', () => {
     })
 
     test('preserves existing headers', () => {
-      const transport = Transport.http()
+      const transport = http()
       const serialized = Credential.serialize(credential)
 
       const result = transport.setCredential(
@@ -560,7 +613,7 @@ describe('http (MCP-over-HTTP)', () => {
         ),
         { headers: { 'content-type': contentType, 'content-length': '1' } },
       )
-      const transport = Transport.http()
+      const transport = http()
       expect(await transport.isPaymentRequired(response, jsonRpcRequest)).toBe(false)
       expect(produced).toBeLessThanOrEqual(1024 * 1024 + 3 * chunk.byteLength)
       const inspected = produced
@@ -580,7 +633,7 @@ describe('http (MCP-over-HTTP)', () => {
       const response = new Response(new ReadableStream({ pull }, { highWaterMark: 0 }), {
         headers: { 'content-type': contentType, 'content-length': String(1024 * 1024 + 1) },
       })
-      expect(await Transport.http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
+      expect(await http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
       expect(pull).not.toHaveBeenCalled()
       await response.body!.cancel()
     },
@@ -591,25 +644,25 @@ describe('http (MCP-over-HTTP)', () => {
     const body =
       ' '.repeat(1024 * 1024 - new TextEncoder().encode(message).length + extra) + message
     const response = new Response(body, { headers: { 'content-type': 'application/json' } })
-    expect(await Transport.http().isPaymentRequired(response, jsonRpcRequest)).toBe(extra <= 0)
+    expect(await http().isPaymentRequired(response, jsonRpcRequest)).toBe(extra <= 0)
     expect(await response.text()).toBe(body)
   })
 
   test('detects -32042 in a JSON body (JSON-RPC request)', async () => {
-    expect(await Transport.http().isPaymentRequired(jsonBody(), jsonRpcRequest)).toBe(true)
+    expect(await http().isPaymentRequired(jsonBody(), jsonRpcRequest)).toBe(true)
   })
   test('detects payment-required metadata in a JSON-RPC result', async () => {
-    expect(await Transport.http().isPaymentRequired(jsonResultBody(), jsonRpcRequest)).toBe(true)
+    expect(await http().isPaymentRequired(jsonResultBody(), jsonRpcRequest)).toBe(true)
   })
   test('ignores a JSON-RPC response for a different request id', async () => {
     const response = new Response(JSON.stringify({ ...errorMessage, id: 2 }), {
       headers: { 'content-type': 'application/json' },
     })
 
-    expect(await Transport.http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
+    expect(await http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
   })
   test('detects -32042 in an SSE body', async () => {
-    expect(await Transport.http().isPaymentRequired(sseBody(), jsonRpcRequest)).toBe(true)
+    expect(await http().isPaymentRequired(sseBody(), jsonRpcRequest)).toBe(true)
   })
   test('does not scan past the first SSE data event', async () => {
     const notification = { jsonrpc: '2.0', method: 'notifications/progress', params: {} }
@@ -619,7 +672,7 @@ describe('http (MCP-over-HTTP)', () => {
       { headers: { 'content-type': 'text/event-stream' } },
     )
 
-    expect(await Transport.http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
+    expect(await http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
   })
   test('detects -32042 in an open SSE stream without waiting for stream close', async () => {
     const encoder = new TextEncoder()
@@ -637,7 +690,7 @@ describe('http (MCP-over-HTTP)', () => {
 
     try {
       const result = await Promise.race([
-        Transport.http().isPaymentRequired(openSse, jsonRpcRequest),
+        http().isPaymentRequired(openSse, jsonRpcRequest),
         new Promise<'timeout'>((resolve) => {
           timeout = setTimeout(() => resolve('timeout'), 100)
         }),
@@ -649,9 +702,7 @@ describe('http (MCP-over-HTTP)', () => {
     }
   })
   test('does not read the body for a non-JSON-RPC request', async () => {
-    expect(
-      await Transport.http().isPaymentRequired(sseBody(), { method: 'POST', body: 'plain' }),
-    ).toBe(false)
+    expect(await http().isPaymentRequired(sseBody(), { method: 'POST', body: 'plain' })).toBe(false)
   })
   test('does not treat generic JSON-RPC as MCP-over-HTTP', async () => {
     const request = {
@@ -660,24 +711,24 @@ describe('http (MCP-over-HTTP)', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [] }),
     } satisfies RequestInit
 
-    expect(await Transport.http().isPaymentRequired(sseBody(), request)).toBe(false)
+    expect(await http().isPaymentRequired(sseBody(), request)).toBe(false)
   })
   test('ignores a 200 success', async () => {
     const ok = new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
       headers: { 'content-type': 'application/json' },
     })
-    expect(await Transport.http().isPaymentRequired(ok, jsonRpcRequest)).toBe(false)
+    expect(await http().isPaymentRequired(ok, jsonRpcRequest)).toBe(false)
   })
   test('getChallenges extracts the MCP challenge (via the mcp protocol)', async () => {
-    const challenges = await Transport.http().getChallenges(sseBody(), jsonRpcRequest)
+    const challenges = await http().getChallenges(sseBody(), jsonRpcRequest)
     expect(challenges.map((entry) => entry.id)).toEqual([challenge.id])
   })
   test('getChallenges extracts an MCP result metadata challenge', async () => {
-    const challenges = await Transport.http().getChallenges(jsonResultBody(), jsonRpcRequest)
+    const challenges = await http().getChallenges(jsonResultBody(), jsonRpcRequest)
     expect(challenges.map((entry) => entry.id)).toEqual([challenge.id])
   })
   test('setCredential routes the MCP challenge into the JSON-RPC _meta', async () => {
-    const transport = Transport.http()
+    const transport = http()
     const [mcpChallenge] = await transport.getChallenges(sseBody(), jsonRpcRequest)
     const result = transport.setCredential(jsonRpcRequest, Credential.serialize(credential), {
       challenge: mcpChallenge,
@@ -698,7 +749,7 @@ describe('http (MCP-over-HTTP)', () => {
       },
     })
     const response = new Response(body, { headers: { 'content-type': 'application/json' } })
-    expect(await Transport.http().isPaymentRequired(response, jsonRpcRequest)).toBe(true)
+    expect(await http().isPaymentRequired(response, jsonRpcRequest)).toBe(true)
   })
   test('ignores malformed payment challenge data', async () => {
     const response = new Response(
@@ -714,7 +765,7 @@ describe('http (MCP-over-HTTP)', () => {
       { headers: { 'content-type': 'application/json' } },
     )
 
-    expect(await Transport.http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
+    expect(await http().isPaymentRequired(response, jsonRpcRequest)).toBe(false)
   })
   test('detects -32042 for any JSON-RPC method (no method allowlist)', async () => {
     const request = {
@@ -722,7 +773,7 @@ describe('http (MCP-over-HTTP)', () => {
       headers: { accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'custom/paidMethod', params: {} }),
     } satisfies RequestInit
-    expect(await Transport.http().isPaymentRequired(sseBody(), request)).toBe(true)
+    expect(await http().isPaymentRequired(sseBody(), request)).toBe(true)
   })
 })
 
@@ -792,5 +843,5 @@ describe('mcp', () => {
 
 test('http getChallenges still rejects a bare Payment challenge', () => {
   const response = new Response(null, { headers: { 'WWW-Authenticate': 'Payment' }, status: 402 })
-  expect(() => Transport.http().getChallenges(response)).toThrow()
+  expect(() => http().getChallenges(response)).toThrow()
 })

@@ -20,6 +20,26 @@ These deprecated APIs were removed. Passing a removed server option now throws a
 | `code` on a `missing` or `invalid` identity outcome                                                                                    | `status: 'forbidden'` or `'unavailable'`                                                                                                   |
 | `stage` and `challenge` on identity verifiers, the `Identity.Stage` type                                                               | Omit them; use `identity: { payment }` for checks on the paid retry                                                                        |
 
+# x402 is an opt-in client protocol
+
+The client `Transport.http()` no longer recognizes x402 offers (a `402` with a `PAYMENT-REQUIRED` header) by default, so core client modules do not import `mppx/x402`. A client that pays x402 routes, such as one using `evm.charge()`, adds the protocol to its transport. A client that pays MPP offers only needs no change.
+
+```ts
+// Before
+const mppx = Mppx.create({ methods: [evm.charge({ account })] })
+
+// After
+import { Mppx, Transport, evm } from 'mppx/client'
+import * as x402 from 'mppx/x402'
+
+const mppx = Mppx.create({
+  methods: [evm.charge({ account })],
+  transport: Transport.http({ protocols: [x402.protocol()] }),
+})
+```
+
+`Spend.readReceipt(response)` reads MPP receipts only. Pass the transport to read an x402 `PAYMENT-RESPONSE` too: `Spend.readReceipt(response, transport)`. The `payment.response` event's `receipt` already does this for the client's own transport.
+
 # Session settlement callbacks were removed
 
 `tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure` were removed. Listen with `mppx.on('settlement.success')` and `mppx.on('settlement.failed')` on the server `Mppx` instead. The payloads are the same, plus `method`.
