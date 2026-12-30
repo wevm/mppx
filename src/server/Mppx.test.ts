@@ -3854,6 +3854,36 @@ describe('compose', () => {
     expect(challenges.map((challenge) => challenge.method)).toEqual(['alpha', 'beta'])
   })
 
+  test('keeps the response of each offer that shares a Challenge ID under Accept-Payment', async () => {
+    const challenge = Challenge.from({
+      id: 'shared',
+      intent: 'charge',
+      method: 'alpha',
+      realm,
+      request: { amount: '1' },
+    })
+    const offer = (body: string) => async () => ({
+      challenge: new Response(body, {
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        status: 402,
+      }),
+      status: 402 as const,
+    })
+
+    const result = await Mppx.compose(
+      offer('first'),
+      offer('second'),
+    )(
+      new Request('https://example.com/resource', {
+        headers: { 'Accept-Payment': 'alpha/charge' },
+      }),
+    )
+
+    expect(result.status).toBe(402)
+    if (result.status !== 402) throw new Error()
+    expect(await result.challenge.text()).toBe('first')
+  })
+
   test('dispatches to matching handler when credential matches alpha', async () => {
     const mppx = Mppx.create({ methods: [alphaMethod, betaMethod], realm, secretKey })
 
