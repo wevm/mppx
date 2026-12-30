@@ -419,8 +419,11 @@ export type ValidateFn<method extends Method> = (
 
 /**
  * Time, in epoch milliseconds, from which no server accepts a Credential for `challenge` again: its
- * expiry plus the `credentialGraceMs` its {@link toServer} method issued it with. Keep the record of a
- * payment it was redeemed with until then. `tempo.charge` keeps its own records.
+ * expiry plus the `credentialGraceMs` its {@link toServer} method issued it with. `tempo.charge` keeps
+ * its own records.
+ *
+ * Keep the record of a used payment until then, and refuse the Credential when you write that record
+ * at or after this time: a request accepted before it may get there only once the record is gone.
  */
 export function redeemableUntil(
   challenge: Pick<Challenge.Challenge, 'expires' | 'meta' | 'opaque'>,
@@ -758,8 +761,8 @@ export declare namespace toServer {
      * itself that was slow to confirm.
      *
      * mppx doesn't check when the payment was made. `validate` or `broadcast` must prove that it
-     * completed before `credential.challenge.expires`, and must keep refusing a payment already used
-     * until `Method.redeemableUntil(credential.challenge)`. They can also refuse a Credential sooner, by
+     * completed before `credential.challenge.expires`. `broadcast` must record it as used until
+     * `Method.redeemableUntil(credential.challenge)` and refuse it from then on. They can also refuse a Credential sooner, by
      * throwing a `PaymentExpiredError`.
      *
      * Only a Challenge issued with this option set gets a grace, and never a longer one than it was

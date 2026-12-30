@@ -147,14 +147,18 @@ describe('credentialGraceMs', () => {
 
   test('behavior: records kept until redeemableUntil outlast the grace of every server', async () => {
     const used = new Map<string, number>()
+    let validating: Promise<void> | undefined
     /** Servers that share a secret key and a record of used payments, but not their grace. */
     const server = (credentialGraceMs: number) => {
       const redeemed = vi.fn()
       const method = Method.toServer(deposit, {
         async broadcast({ credential }) {
           const { hash } = credential.payload
+          const until = Method.redeemableUntil(credential.challenge)
+          if (until <= Date.now())
+            throw new Errors.PaymentExpiredError({ expires: credential.challenge.expires! })
           if ((used.get(hash) ?? 0) > Date.now()) throw new Errors.CredentialReplayedError()
-          used.set(hash, Method.redeemableUntil(credential.challenge))
+          used.set(hash, until)
           redeemed()
           return Receipt.from({
             method: 'deposit',
@@ -164,6 +168,17 @@ describe('credentialGraceMs', () => {
           })
         },
         credentialGraceMs,
+        async validate({ credential }) {
+          await validating
+          return {
+            challenge: credential.challenge,
+            credential,
+            details: {},
+            intent: 'charge',
+            method: 'deposit',
+            request: credential.challenge.request,
+          }
+        },
       })
       return { method, redeemed }
     }
@@ -186,7 +201,14 @@ describe('credentialGraceMs', () => {
         Errors.CredentialReplayedError,
       )
     }
+    // A request accepted in time, whose validation outlasts the record.
+    let finish = () => {}
+    validating = new Promise((resolve) => (finish = resolve))
+    const late = Method.broadcastCredential([long.method], credential)
     vi.setSystemTime(start + 150_000)
+    finish()
+    await expect(late).rejects.toMatchObject({ type: paymentExpired })
+
     await expect(Method.broadcastCredential([long.method], credential)).rejects.toMatchObject({
       type: paymentExpired,
     })
@@ -273,6 +295,50 @@ describe('credentialGraceMs', () => {
       expect(paid.status).toBe(200)
       expect(issuer.broadcast).toHaveBeenCalledOnce()
       expect(other.broadcast).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each(['http', 'mcp'] as const)(
+    'behavior: after the option changes, the offer with the longest grace gets the Credential (%s)',
+    async (transport) => {
+      const { method: before } = setup(60_000)
+      const { broadcast: short, method: first } = setup(10_000)
+      const { broadcast: long, method: second } = setup(50_000)
+      const options = {
+        amount: '1',
+        currency: 'usd',
+        expires: Expires.minutes(1),
+        recipient: 'addr-1',
+      }
+      const config = {
+        methods: [first, second],
+        realm: 'example.com',
+        secretKey: 'credential-grace-secret-key-of-32-bytes',
+      } as const
+      const { expires, ...request } = options
+      const challenge = Challenge.fromMethod(before, { ...config, expires, request })
+      const credential = Credential.from({ challenge, payload: { hash: 'tx-1' } })
+      vi.setSystemTime(Date.now() + 80_000)
+
+      const paid =
+        transport === 'http'
+          ? await Mppx.create(config).compose(
+              [first, options],
+              [second, options],
+            )(new Request(url, { headers: { Authorization: Credential.serialize(credential) } }))
+          : await Mppx.create({ ...config, transport: Transport.mcp() }).compose(
+              [first, options],
+              [second, options],
+            )({
+              id: 1,
+              jsonrpc: '2.0',
+              method: 'tools/call',
+              params: { _meta: { [Mcp.credentialMetaKey]: credential }, name: 'paid_tool' },
+            })
+
+      expect(paid.status).toBe(200)
+      expect(long).toHaveBeenCalledOnce()
+      expect(short).not.toHaveBeenCalled()
     },
   )
 
