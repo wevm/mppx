@@ -4,6 +4,7 @@ import * as Constants from './Constants.js'
 import * as Errors from './Errors.js'
 import * as ChallengeMeta from './internal/challengeMeta.js'
 import { constantTimeEqual } from './internal/constantTimeEqual.js'
+import * as CredentialExpiry from './internal/CredentialExpiry.js'
 import type { OneOf } from './internal/types.js'
 import type * as Method from './Method.js'
 import * as PaymentRequest from './PaymentRequest.js'
@@ -274,6 +275,9 @@ export declare namespace from {
  * If `secretKey` option is provided, the challenge ID is computed as HMAC-SHA256
  * over the canonical challenge ID input, cryptographically binding the ID to its contents.
  *
+ * Pass a server method configured with `credentialGrace` (or `tempo.charge` with
+ * `credentialGraceMs`) itself to mark the challenge for that grace.
+ *
  * @param intent - The method intent to validate against.
  * @param parameters - Challenge parameters (realm, request, optional expires/digest, and id if no secretKey).
  * @param options - Optional settings including secretKey for HMAC-bound ID.
@@ -319,7 +323,8 @@ export function fromMethod<const method extends Method.Method>(
     digest,
     expires,
     header,
-    meta,
+    // A server method with a `credentialGrace` grants it only to Challenges it marks here.
+    meta: CredentialExpiry.issuanceMeta(method, meta),
   } as from.Parameters) as fromMethod.ReturnType<method>
 }
 

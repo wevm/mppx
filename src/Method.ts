@@ -756,8 +756,9 @@ export declare namespace toServer {
      * completed before `credential.challenge.expires`, and must keep refusing a payment already used
      * until the grace ends.
      *
-     * Only a Challenge issued with this option set gets a grace: issuance marks the Challenge in its
-     * HMAC-bound `opaque` metadata (`_mppx_expiry_grace`).
+     * Only a Challenge issued with this option set gets a grace: `Mppx` and `Challenge.fromMethod`,
+     * given this method, mark the Challenge in its HMAC-bound `opaque` metadata
+     * (`_mppx_expiry_grace`).
      *
      * @default undefined (a Credential is rejected once its Challenge expires)
      */

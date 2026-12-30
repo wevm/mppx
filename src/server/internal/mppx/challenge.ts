@@ -3,7 +3,6 @@ import * as Challenge from '../../../Challenge.js'
 import * as Credential from '../../../Credential.js'
 import * as Errors from '../../../Errors.js'
 import * as ChallengeMeta from '../../../internal/challengeMeta.js'
-import * as CredentialExpiry from '../../../internal/CredentialExpiry.js'
 import { warnOnce } from '../../../internal/warnOnce.js'
 import * as Method from '../../../Method.js'
 import * as PaymentRequest from '../../../PaymentRequest.js'
@@ -157,10 +156,7 @@ export async function resolveRouteChallenge(parameters: {
     digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
-    meta: ChallengeMeta.withNonce(
-      CredentialExpiry.issuanceMeta(parameters.method, parameters.meta),
-      parameters.challengeNonce,
-    ),
+    meta: ChallengeMeta.withNonce(parameters.meta, parameters.challengeNonce),
     realm: effectiveRealm,
     request: request as never,
     secretKey: parameters.secretKey,
@@ -192,10 +188,7 @@ export function createFallbackChallenge(parameters: {
     digest: parameters.digest,
     expires: parameters.expires,
     header: parameters.header,
-    meta: ChallengeMeta.withNonce(
-      CredentialExpiry.issuanceMeta(parameters.method, parameters.meta),
-      parameters.challengeNonce,
-    ),
+    meta: ChallengeMeta.withNonce(parameters.meta, parameters.challengeNonce),
     realm:
       parameters.realm ??
       (parameters.capturedRequest

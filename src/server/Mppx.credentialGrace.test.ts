@@ -182,6 +182,28 @@ describe('credentialGrace', () => {
     expect(validate).toHaveBeenCalledTimes(4)
   })
 
+  test('behavior: marks a Challenge built with Challenge.fromMethod', async () => {
+    const { broadcast, method, mppx } = setup(() => 30_000)
+    const parameters = {
+      expires: Expires.minutes(1),
+      meta: { order: '1' },
+      realm: 'example.com',
+      request: { amount: '1', currency: 'usd', recipient: 'addr-1' },
+      secretKey: 'credential-grace-secret-key-of-32-bytes',
+    } as const
+    const present = (challenge: Challenge.Challenge) =>
+      Credential.serialize(Credential.from({ challenge, payload: { hash: 'tx-1' } }))
+    const marked = present(Challenge.fromMethod(method, parameters))
+    expect(opaque(marked)).toEqual({ _mppx_expiry_grace: '2', order: '1' })
+    const unmarked = present(Challenge.fromMethod(deposit, parameters))
+    expect(opaque(unmarked)).toEqual({ order: '1' })
+    vi.setSystemTime(Date.now() + 61_000)
+
+    await mppx.broadcastCredential(marked)
+    await expect(mppx.broadcastCredential(unmarked)).rejects.toMatchObject({ type: paymentExpired })
+    expect(broadcast).toHaveBeenCalledOnce()
+  })
+
   test('behavior: a method built from a configured one keeps none of its grace', async () => {
     const base = setup(() => 30_000)
     const credential = await base.pay()
