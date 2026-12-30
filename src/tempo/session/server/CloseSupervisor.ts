@@ -118,8 +118,8 @@ export type SuperviseClosesParameters = Pick<
    * Also answers a close request on a channel with nothing above the settled amount to collect,
    * with a close at that amount, which needs no voucher and refunds the rest of the deposit right
    * away. Otherwise the payer waits out the close grace period and withdraws. The payee pays the
-   * fee of each such close and collects nothing, even on a channel that never paid it, unless
-   * `feePayer` sponsors it.
+   * fee of each such close and collects nothing, even on a channel that never paid it. A
+   * `feePayer` sponsors them all: the session's `sponsorshipLimit` doesn't count these closes.
    * @default false
    */
   closeSettled?: boolean | undefined
