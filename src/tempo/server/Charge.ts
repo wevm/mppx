@@ -670,8 +670,13 @@ export function charge<const parameters extends charge.Parameters>(
         )
         if ((await isHashUsed(store, hash)) || (await isHashUsed(store, canonicalHash)))
           throw await transactionReplayError(context, canonicalHash)
-        if (await getTransactionReceipt(client, { hash: canonicalHash }).catch(() => undefined))
+        if (await getTransactionReceipt(client, { hash: canonicalHash }).catch(() => undefined)) {
+          // This server's own earlier broadcast for this Challenge, whose outcome was unknown,
+          // landed since: it can't simulate again now that its nonce is used. The broadcast
+          // settles it from its receipt, after the same receipt and record checks.
+          if (await isOwnBroadcast(store, canonicalHash, challenge.id)) return
           throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
+        }
         throw await explainMachineTokenFailure(error, {
           amount: atomicAmount,
           chainId: chainId ?? client.chain?.id,
@@ -1255,6 +1260,8 @@ export function charge<const parameters extends charge.Parameters>(
               // A reverted transaction can never settle, whoever broadcast it.
               if (included.status !== 'success') {
                 revertedBeforeBroadcast = true
+                // A reverted receipt is final, so no retry needs this server's record of it.
+                await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
                 throw new VerificationFailedError({
                   details: { revertedTransaction: finalHash },
                   reason: 'transaction reverted',
@@ -1462,11 +1469,14 @@ export function charge<const parameters extends charge.Parameters>(
               if (
                 receipt.status !== 'success' &&
                 receipt.transactionHash.toLowerCase() === finalHash.toLowerCase()
-              )
+              ) {
+                // No retry can settle it either, so its broadcast record goes too.
+                await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
                 throw new VerificationFailedError({
                   details: { revertedTransaction: finalHash },
                   reason: 'transaction reverted',
                 })
+              }
               await assertReceiptPays(receipt)
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({

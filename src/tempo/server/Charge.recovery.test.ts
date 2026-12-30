@@ -122,7 +122,13 @@ async function setup(parameters: {
   let syncParams: unknown[] = []
   const onPaymentSuccess = vi.fn()
   // `gate` holds broadcasts in flight until it resolves.
-  const state: { error?: unknown; gate?: Promise<void> | undefined; outcome: Outcome } = {
+  const state: {
+    error?: unknown
+    gate?: Promise<void> | undefined
+    outcome: Outcome
+    /** Thrown by simulations, as for a transaction whose payment already moved the funds. */
+    simulationError?: unknown
+  } = {
     outcome: 'normal',
   }
   let finalHash: `0x${string}` | undefined
@@ -138,7 +144,10 @@ async function setup(parameters: {
           calls.push(method)
           const { outcome } = state
           if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
-          if (method === 'eth_call') return '0x'
+          if (method === 'eth_call') {
+            if (state.simulationError) throw state.simulationError
+            return '0x'
+          }
           if (method === 'eth_blockNumber') return `0x${(++blockNumber).toString(16)}`
           if (method === 'eth_sendRawTransaction') {
             finalHash = keccak256(params[0])
@@ -681,6 +690,61 @@ test.each([undefined, 'another-attempt'])(
     await expectReplayed(broadcast())
   },
 )
+
+describe('a retry of a broadcast whose outcome was unknown, once it no longer simulates', () => {
+  const insufficientBalance = { code: 3, message: 'execution reverted: InsufficientBalance' }
+
+  test('settles from the receipt of its own broadcast that landed', async () => {
+    const { broadcast, finalHash, onPaymentSuccess, sends, state, store } = await setup({
+      sponsored: false,
+    })
+    state.outcome = 'lookup-error'
+    await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+    expect(sends()).toBe(1)
+
+    // The first broadcast landed: its transfer spent the payer's balance, so the same
+    // transaction now fails simulation.
+    state.outcome = 'included'
+    state.simulationError = insufficientBalance
+    await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+    expect(
+      await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+    ).toBeNull()
+    await expectReplayed(broadcast())
+  })
+
+  test('settles through the route', async () => {
+    const { onPaymentSuccess, pay, routeHandled, sends, state } = await setup({ sponsored: false })
+    state.outcome = 'lookup-error'
+    expect((await pay()).status).not.toBe(200)
+    state.outcome = 'included'
+    state.simulationError = insufficientBalance
+    expect((await pay()).status).toBe(200)
+    expect(routeHandled).toHaveBeenCalledOnce()
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+  })
+
+  test('still refuses a transaction another server broadcast', async () => {
+    const { broadcast, onPaymentSuccess, sends, state } = await setup({ sponsored: false })
+    state.outcome = 'mined-before'
+    state.simulationError = insufficientBalance
+    await expectReplayed(broadcast())
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+    expect(sends()).toBe(0)
+  })
+})
+
+test('deletes the broadcast record of a transaction whose receipt reverted', async () => {
+  const { broadcast, finalHash, state, store } = await setup({ sponsored: false })
+  state.outcome = 'reverted'
+  await expect(broadcast()).rejects.toMatchObject({
+    details: { revertedTransaction: expect.any(String) },
+  })
+  expect(await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never)).toBeNull()
+})
 
 test('settles unsponsored transactions without global Web Crypto', async () => {
   const { broadcast, state } = await setup({ sponsored: false })
