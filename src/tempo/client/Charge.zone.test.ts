@@ -23,6 +23,7 @@ import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodChallenge from '../../client/internal/MethodChallenge.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
+import * as Store from '../../Store.js'
 
 const merchant = '0x2222222222222222222222222222222222222222'
 const currency = '0x20c0000000000000000000000000000000000001'
@@ -68,6 +69,7 @@ async function challenge(
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
       tempo.charge({
+        store: Store.memory(),
         account: merchant,
         credentialGraceMs,
         currencies: [currency],
@@ -2303,6 +2305,7 @@ describe('tempo.charge client zone withdrawal fee', () => {
       secretKey: 'test-secret-key-test-secret-key-32',
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: merchant,
           currencies: [currency],
           getClient: () => mainnetHarness.l1,

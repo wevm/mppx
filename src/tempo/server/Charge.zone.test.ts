@@ -167,7 +167,7 @@ function setup(
         account: merchant,
         currencies: [options.currency ?? currency],
         getClient: () => client,
-        ...(options.store && { store: options.store as never }),
+        store: (options.store ?? Store.memory()) as never,
         testnet: true,
         credentialGraceMs: options.credentialGraceMs,
         zones: options.zones ?? [zoneId],
@@ -270,6 +270,7 @@ describe('tempo.charge zone credentials', () => {
             account: merchant,
             currencies: [currency],
             getClient: () => client.rpc,
+            store: Store.memory(),
             testnet: true,
             validateSender: () => true,
             zones: [zoneId],
@@ -393,6 +394,7 @@ describe('tempo.charge zone credentials', () => {
     const shared = {
       account: merchant as Address,
       getClient: () => lenient.rpc,
+      store: Store.memory(),
       testnet: true,
       zones: [zoneId],
     }

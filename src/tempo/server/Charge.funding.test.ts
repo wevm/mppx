@@ -11,6 +11,7 @@ import { tempoModerato } from 'viem/chains'
 import { Abis, Addresses } from 'viem/tempo'
 import { expect, test } from 'vp/test'
 
+import * as Store from '../../Store.js'
 import * as Attribution from '../Attribution.js'
 
 test.each(['direct', 'single', 'unrelated', 'missing', 'sender', 'reverted'] as const)(
@@ -136,6 +137,7 @@ test.each(['direct', 'single', 'unrelated', 'missing', 'sender', 'reverted'] as 
       secretKey: 'test-secret-key-test-secret-key-32',
       methods: [
         tempo.charge({
+          store: Store.memory(),
           getClient: () => client,
           currencies: [currency],
           account: merchant,

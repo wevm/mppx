@@ -271,13 +271,17 @@ export type Mppx<
        *
        * @example
        * ```ts
+       * import { Store } from 'mppx'
        * import { Mppx, tempo, stripe } from 'mppx/server'
        *
+       * // One shared atomic store for every instance; `Store.memory()` covers a single instance.
+       * const store = Store.postgres(pool)
        * const mppx = Mppx.create({
        *   methods: [
-       *     tempo.charge({ currencies: [USDC], recipient: '0x...' }),
+       *     tempo.charge({ currencies: [USDC], recipient: '0x...', store }),
        *     stripe.spt({
        *       client: stripeClient,
+       *       store,
        *       networkId: 'internal',
        *       currency: 'usd',
        *       decimals: 2,
