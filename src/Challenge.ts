@@ -2,6 +2,7 @@ import { Base64, Bytes, Hash } from 'ox'
 
 import * as Constants from './Constants.js'
 import * as Errors from './Errors.js'
+import * as AuthParams from './internal/AuthParams.js'
 import * as ChallengeMeta from './internal/challengeMeta.js'
 import { constantTimeEqual } from './internal/constantTimeEqual.js'
 import type { OneOf } from './internal/types.js'
@@ -420,19 +421,13 @@ export function assertRealm(realm: string): void {
     throw new Error('Invalid realm: characters above U+00FF cannot be sent in a header.')
 }
 
-/** RFC 9110 allows horizontal tab but no other control characters in quoted strings. */
-function assertQuotedCharacter(code: number) {
-  if ((code < 32 && code !== 9) || code === 127) throw new Error('Invalid quoted-string value.')
-}
-
 /** @internal */
 function authParam(
   name: string,
   value: string,
   options: { escapeUnicode?: boolean | undefined } = {},
 ): string {
-  for (let i = 0; i < value.length; i++) assertQuotedCharacter(value.charCodeAt(i))
-  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const escaped = AuthParams.escapeQuoted(value)
   // Header values must be ByteStrings (code points ≤ 0xFF). Receivers read a
   // backslash as quoted-pair (`\\u2014` is the text `u2014`), so other
   // characters cannot round-trip in a quoted-string.
@@ -466,16 +461,15 @@ export function deserialize<const methods extends readonly Method.Method[] | und
   value: string,
   options?: from.Options<methods>,
 ): from.ReturnType<from.Parameters, methods> {
-  const params = extractPaymentAuthParams(value)
-  if (!params) throw new Error('Missing Payment scheme.')
+  const authParams = extractPaymentAuthParams(value)
+  if (!authParams) throw new Error('Missing Payment scheme.')
 
-  const legacyEscaped = new Set<string>()
-  const result = parseAuthParams(params, legacyEscaped)
+  const { params, legacyEscaped } = AuthParams.parse(authParams)
 
-  const { request, opaque, header, ...rest } = result
+  const { request, opaque, header, ...rest } = params
   if (!request) throw new Error('Missing request parameter.')
   if (request.length > maxRequestParameterLength) throw new Error('Request parameter too large.')
-  if (!/^[A-Za-z0-9_-]+$/.test(request)) throw new Error('Invalid request encoding.')
+  if (!AuthParams.isBase64Url(request)) throw new Error('Invalid request encoding.')
   if (rest.method !== undefined) assertMethod(rest.method)
   // Validate the raw value before `from` treats `Authorization` as the omitted default: a
   // received challenge may only select `Payment-Authorization`.
@@ -532,12 +526,12 @@ export function assertNotLegacyUnicodeEscaped(challenge: unknown): void {
 /** @internal Extracts the `Payment` scheme from a WWW-Authenticate value that may contain multiple schemes. */
 function extractPaymentAuthParams(header: string): string | null {
   const token = Constants.Schemes.payment
-  const [start] = findSchemeStarts(header, token)
+  const [start] = AuthParams.schemeStarts(header, token)
   if (start === undefined) return null
 
   // Only OWS may sit between the preceding list comma and the scheme.
   for (let i = start - 1; i >= 0 && /\s/.test(header[i] ?? ''); i--)
-    if (!owsPattern.test(header[i] ?? '')) throw new Error('Invalid Payment scheme separator.')
+    if (!AuthParams.isOws(header[i])) throw new Error('Invalid Payment scheme separator.')
 
   let paramsStart = start + token.length
   if (header[paramsStart] !== ' ') throw new Error('Invalid Payment scheme separator.')
@@ -548,126 +542,6 @@ function extractPaymentAuthParams(header: string): string | null {
   return header.slice(paramsStart)
 }
 
-/** @internal RFC 9110 OWS: spaces and horizontal tabs, not other Unicode whitespace. */
-const owsPattern = /[ \t]/
-
-/** @internal Parses auth-params with support for escaped quoted-string values. */
-function parseAuthParams(input: string, legacyEscaped?: Set<string>): Record<string, string> {
-  const result: Record<string, string> = Object.create(null)
-  let i = 0
-
-  while (i < input.length) {
-    while (i < input.length && /[ \t,]/.test(input[i] ?? '')) i++
-    if (i >= input.length) break
-
-    // An auth-param name is a full token (RFC 9110), so scan every tchar.
-    const keyStart = i
-    while (i < input.length && tcharPattern.test(input[i] ?? '')) i++
-    const key = input.slice(keyStart, i).toLowerCase()
-    if (!key) throw new Error('Malformed auth-param.')
-
-    const keyEnd = i
-    while (i < input.length && owsPattern.test(input[i] ?? '')) i++
-
-    if (input[i] !== '=') {
-      // A token followed by OWS, a comma or the end starts another auth scheme.
-      // Anything else, such as non-OWS whitespace before '=', is malformed.
-      const next = input[keyEnd]
-      if (next === undefined || owsPattern.test(next) || next === ',') break
-      throw new Error('Malformed auth-param.')
-    }
-    i++
-
-    while (i < input.length && owsPattern.test(input[i] ?? '')) i++
-
-    const [value, nextIndex, legacy] = readAuthParamValue(input, i)
-    i = nextIndex
-    if (legacy) legacyEscaped?.add(key)
-
-    // auth-params = auth-param *( OWS "," OWS auth-param ): a value ends at OWS, then "," or the end.
-    while (i < input.length && owsPattern.test(input[i] ?? '')) i++
-    if (i < input.length && input[i] !== ',') throw new Error('Malformed auth-param.')
-
-    if (key in result) throw new Error(`Duplicate parameter: ${key}`)
-    result[key] = value
-  }
-
-  return result
-}
-
-/** @internal */
-function readAuthParamValue(
-  input: string,
-  start: number,
-): [value: string, nextIndex: number, legacyEscape?: boolean] {
-  if (input[start] === '"') return readQuotedAuthParamValue(input, start + 1)
-
-  // token = 1*tchar (RFC 9110)
-  let i = start
-  while (i < input.length && tcharPattern.test(input[i] ?? '')) i++
-  if (i === start) throw new Error('Malformed auth-param.')
-  return [input.slice(start, i), i]
-}
-
-/** @internal RFC 9110 `tchar`. */
-const tcharPattern = /[!#$%&'*+\-.^_`|~0-9A-Za-z]/
-
-/** @internal */
-function readQuotedAuthParamValue(
-  input: string,
-  start: number,
-): [value: string, nextIndex: number, legacyEscape: boolean] {
-  let i = start
-  let escaped = false
-  let legacyEscape = false
-  let segmentStart = start
-  let parts: string[] | undefined
-
-  while (i < input.length) {
-    const char = input[i]!
-    i++
-
-    assertQuotedCharacter(char.charCodeAt(0))
-
-    if (escaped) {
-      // quoted-pair (RFC 9110): drop the backslash and keep the next character
-      // as is, so `\\u2014` is the text `u2014`, not an escape.
-      if (char === 'u' && /^[0-9a-fA-F]{4}/.test(input.slice(i, i + 4))) legacyEscape = true
-      parts ??= []
-      parts.push(char)
-      segmentStart = i
-      escaped = false
-      continue
-    }
-
-    if (char === '\\') {
-      parts ??= []
-      parts.push(input.slice(segmentStart, i - 1))
-      segmentStart = i
-      escaped = true
-      continue
-    }
-
-    if (char === '"') {
-      const value = parts
-        ? [...parts, input.slice(segmentStart, i - 1)].join('')
-        : input.slice(start, i - 1)
-      return [value, i, legacyEscape]
-    }
-  }
-
-  throw new Error('Unterminated quoted-string.')
-}
-
-/** @internal */
-function startsWithSchemeToken(value: string, index: number, token: string): boolean {
-  if (value.slice(index, index + token.length).toLowerCase() !== token.toLowerCase()) return false
-  const next = value[index + token.length]
-  // Any whitespace marks the scheme, so a separator other than SP is rejected as malformed
-  // instead of hiding the challenge.
-  return Boolean(next && /\s/.test(next))
-}
-
 /**
  * Returns whether a `WWW-Authenticate` value contains a Payment challenge.
  *
@@ -676,44 +550,11 @@ function startsWithSchemeToken(value: string, index: number, token: string): boo
 export function hasPaymentScheme(value: string): boolean {
   // A bare `Payment` scheme with no parameters is still a (malformed) Payment challenge.
   return (
-    findSchemeStarts(value, Constants.Schemes.payment).length > 0 ||
+    AuthParams.schemeStarts(value, Constants.Schemes.payment).length > 0 ||
     value
       .split(',')
       .some((part) => part.trim().toLowerCase() === Constants.Schemes.payment.toLowerCase())
   )
-}
-
-/** @internal Finds auth scheme boundaries while ignoring quoted-string contents. */
-function findSchemeStarts(value: string, token: string): number[] {
-  const starts: number[] = []
-  let inQuotes = false
-  let escaped = false
-
-  for (let i = 0; i < value.length; i++) {
-    const char = value[i]
-
-    if (inQuotes) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === '"') inQuotes = false
-      continue
-    }
-
-    if (char === '"') {
-      inQuotes = true
-      continue
-    }
-
-    if (!startsWithSchemeToken(value, i, token)) continue
-
-    // Scan any whitespace so a malformed boundary is still found and then rejected.
-    let boundary = i - 1
-    while (boundary >= 0 && /\s/.test(value[boundary] ?? '')) boundary--
-    if (boundary >= 0 && value[boundary] !== ',') continue
-    starts.push(i)
-  }
-
-  return starts
 }
 
 /**
@@ -878,7 +719,7 @@ export function withSkippedChallenges(message: string, count: number): string {
 
 /** Splits a `WWW-Authenticate` value into its `Payment` challenges. */
 function paymentChunks(value: string): string[] {
-  const starts = findSchemeStarts(value, Constants.Schemes.payment)
+  const starts = AuthParams.schemeStarts(value, Constants.Schemes.payment)
   // Slice each scheme from its `Payment ` prefix up to the next scheme boundary,
   // trimming any trailing comma/whitespace between schemes.
   // Keep the whitespace before a scheme only when it holds non-OWS, so deserialize rejects it.
@@ -887,7 +728,7 @@ function paymentChunks(value: string): string[] {
     let ows = true
     while (chunkStart > 0 && /\s/.test(value[chunkStart - 1] ?? '')) {
       chunkStart--
-      if (!owsPattern.test(value[chunkStart] ?? '')) ows = false
+      if (!AuthParams.isOws(value[chunkStart])) ows = false
     }
     return ows ? start : chunkStart
   })
