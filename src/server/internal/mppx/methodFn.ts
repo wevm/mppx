@@ -44,6 +44,52 @@ import type { ConfiguredHandler, MethodFn } from './types.js'
 
 type ReceiptWrapper = (response?: unknown) => unknown
 
+/**
+ * Adds `handle()` to a route handler: it returns the 402 Challenge (or rejects with it, when the
+ * transport's Challenge is an error such as the MCP SDK's `McpError`), returns a payment management
+ * response (such as a session's) without running the route, and otherwise runs the route and
+ * attaches the Receipt to its response.
+ * @internal
+ */
+export function withHandle<handler extends (input: any) => Promise<any>>(
+  handler: handler,
+): handler & { handle: (input: any, run: (result: any) => any) => Promise<any> } {
+  return Object.assign(handler, {
+    async handle(input: any, run: (result: any) => any) {
+      const result = await handler(input)
+      if (result.status === 402) {
+        // A transport whose Challenge is an error (the MCP SDK's `McpError`) expects it thrown:
+        // returned, the tool call would answer with an empty success.
+        if (isError(result.challenge)) throw result.challenge
+        return result.challenge
+      }
+      try {
+        return await result.withReceipt()
+      } catch (error) {
+        if (!isMissingReceiptResponseError(error)) throw error
+      }
+      let response: unknown
+      try {
+        // Only a Promise is awaited: the route's response reaches `withReceipt` as returned, as in
+        // the two-step form, even when a transport's response is itself a thenable.
+        const returned = run(result)
+        response = returned instanceof Promise ? await returned : returned
+      } catch (error) {
+        // settle: 'after-handler' settles nothing and frees the Credential for a retry.
+        if (settlesAfterHandler(result))
+          await result.withReceipt(new globalThis.Response(null, { status: 500 }))
+        throw error
+      }
+      return result.withReceipt(response)
+    },
+  })
+}
+
+/** Whether a value is an `Error`, including one created in another realm (such as a VM context). */
+function isError(value: unknown): value is Error {
+  return value instanceof Error || Object.prototype.toString.call(value) === '[object Error]'
+}
+
 const streamingReceiptWrappers = new WeakSet<ReceiptWrapper>()
 const deferredReceiptWrappers = new WeakSet<ReceiptWrapper>()
 
@@ -1058,7 +1104,7 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
       } as unknown as MethodFn.Response
     }
 
-    return Object.assign(handler, { _internal: internal })
+    return withHandle(Object.assign(handler, { _internal: internal }))
   }) as createMethodFn.ReturnType
 }
 

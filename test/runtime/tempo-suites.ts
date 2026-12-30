@@ -20,6 +20,7 @@ export const tempoSuites: Record<string, number> = {
   'src/proxy/services/openai.test.ts': 49,
   'src/proxy/services/stripe.test.ts': 155,
   'src/server/Methods.test.ts': 28,
+  'src/server/Mppx.handle.test.ts': 100,
   'src/server/Mppx.test.ts': 2159,
   'src/tempo/AccessKeyAuthorization.test.ts': 258,
   'src/tempo/internal/fee-token.test.ts': 2100,

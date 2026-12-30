@@ -34,6 +34,7 @@ import {
   withWithheldX402,
   withheldX402,
 } from './headers.js'
+import { withHandle } from './methodFn.js'
 import type {
   ComposedHandler,
   ConfiguredHandler,
@@ -42,6 +43,7 @@ import type {
   MethodFn,
   SelectOffers,
   ServerOffer,
+  WithHandle,
 } from './types.js'
 
 /**
@@ -73,7 +75,7 @@ import type {
  */
 type ComposeHtmlOptions = Html.Config
 
-export function compose(...args: readonly unknown[]): ComposedHandler {
+export function compose(...args: readonly unknown[]): ComposedHandler & WithHandle {
   // Extract optional html options from last argument
   const last = args[args.length - 1]
   const composeOptions: Html.Options | undefined =
@@ -103,7 +105,7 @@ export function composeHandlers(
   handlers: readonly ((input: Request) => Promise<MethodFn.Response<Transport.Http>>)[],
   composeOptions?: Html.Options,
   selectOffers?: SelectOffers<readonly Method.AnyServer[]>,
-): (input: Request) => Promise<MethodFn.Response<Transport.Http>> {
+): ComposedHandler & WithHandle {
   // Flatten only shared policies; a static wrapper must retain a nested server's selector.
   handlers = handlers.flatMap<(typeof handlers)[number]>((handler) => {
     const internal = (handler as ComposedHandler)._internal
@@ -578,7 +580,7 @@ export function composeHandlers(
   const offers = handlers.flatMap(getConfiguredOffers)
   if (offers.length > 0)
     composed._internal = { offers, handlers: handlers as ConfiguredHandler[], selectOffers }
-  return composed
+  return withHandle(composed)
 }
 
 /**
@@ -645,7 +647,8 @@ function preferGrace<handler>(
 export function composeMcpHandlers(
   handlers: readonly ConfiguredHandler<Transport.Mcp | Transport.McpSdk>[],
   transport: Transport.Mcp | Transport.McpSdk,
-): ComposedHandler<Transport.Mcp | Transport.McpSdk> {
+): ComposedHandler<Transport.Mcp | Transport.McpSdk> &
+  WithHandle<Transport.Mcp | Transport.McpSdk> {
   const composed: ComposedHandler<Transport.Mcp | Transport.McpSdk> = async (input) => {
     let credential: Credential.Credential | null
     try {
@@ -723,7 +726,7 @@ export function composeMcpHandlers(
   composed._internal = {
     offers: handlers.flatMap((handler) => getConfiguredOffers(handler as never)),
   }
-  return composed
+  return withHandle(composed)
 }
 
 function isComposedHandlerMetadata(
