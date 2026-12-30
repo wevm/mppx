@@ -187,7 +187,8 @@ export declare namespace wrap {
    * one ends with a `PaymentLimitExceededError` whose `limit` names it and `reason` is `count`,
    * without creating or sending a Credential. With either set, a server that asks again for a
    * Challenge already paid in the call, with the same ID and terms, gets the same Credential again
-   * instead of a new one. A call sends at most three Credentials in all, whatever the limits.
+   * instead of a new one, unless it says that the Credential failed (such as verification-failed).
+   * A call sends at most three Credentials in all, whatever the limits.
    */
   type CallLimits = {
     /**
@@ -398,11 +399,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 
     // After payment-expired or payment-outcome-unknown, the Credential sent last goes again. So does
-    // the one sent for an unchanged Challenge when the call has limits.
+    // the one sent for an unchanged Challenge when the call has limits, unless the server refused it.
     const limited = call.maxPayments !== undefined || call.maxResends !== undefined
     const resend = lifecycle.state.resendOnly
       ? payment.credential
-      : limited
+      : limited && !refusesCredential(round)
         ? payment.sent.get(SpendGate.identity(selected.challenge))
         : undefined
     const assertPayments = () => {
@@ -508,8 +509,11 @@ function createPaymentAwareCallTool<methods extends Methods>(
         ? selected
         : (candidates.find((candidate) => candidate.challenge.id === parsed.challenge.id) ??
           selected)
-    if (limited && parsed.challenge.id === payment.selected.challenge.id)
-      payment.sent.set(SpendGate.identity(payment.selected.challenge), credential)
+    if (limited && resend === undefined) {
+      // A Credential `onChallenge` returned may pay another offer, even one with the same ID.
+      const paid = isOwn ? selected.challenge : SpendGate.replacedChallenge(credential, challenges)
+      if (paid) payment.sent.set(SpendGate.identity(paid), credential)
+    }
     let retryResult: Awaited<ReturnType<Client['callTool']>>
     try {
       retryResult = await callTool(
@@ -726,6 +730,7 @@ function getPaymentRequiredMeta(
   return isPaymentRequiredData(data) ? data : undefined
 }
 
+const paymentRequiredType = 'https://paymentauth.org/problems/payment-required'
 const paymentOutcomeUnknownType = 'https://paymentauth.org/problems/payment-outcome-unknown'
 
 /**
@@ -764,6 +769,16 @@ function isOutcomeUnknownData(data: unknown): data is PaymentRequiredData {
 function problemType(data: PaymentRequiredData): string | undefined {
   const type = (data as { problem?: { type?: unknown } }).problem?.type
   return typeof type === 'string' ? type : undefined
+}
+
+/**
+ * Whether a payment-required answer says that the Credential sent failed, such as
+ * verification-failed, rather than only asking for payment.
+ */
+function refusesCredential({ cause, paymentRequired }: Round): boolean {
+  const type = problemType(paymentRequired)
+  if (type !== undefined) return type !== paymentRequiredType
+  return (cause as { code?: unknown }).code === core_Mcp.paymentVerificationFailedCode
 }
 
 /**
