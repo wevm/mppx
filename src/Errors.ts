@@ -938,18 +938,27 @@ export declare namespace ZoneSettlementPendingError {
  * `reason` is `intent` when the selected challenge is not a `charge`: spending options bound one
  * payment, while a session or subscription keeps paying after it is checked, so the client refuses
  * every other intent while `maxPayment`, `authorize` or `funders` is set.
+ *
+ * `reason` is `count` when an MCP tool call reached its `maxPayments` or `maxResends`, which
+ * `limit` names. The server's answer is the `cause`, or a {@link PaymentOutcomeUnknownError} when
+ * the payment already sent may still settle.
  */
 export class PaymentLimitExceededError extends MppxError {
   override readonly name = 'PaymentLimitExceededError'
   readonly code = 'payment_limit_exceeded'
 
+  /**
+   * Serialized credential the tool call sent last, to reconcile its payment. Set when `reason` is
+   * `count` and the call already sent one.
+   */
+  readonly credential: string | undefined
   /** The limit that refused the payment. */
   readonly limit: PaymentLimitExceededError.Limit
   /** Why the limit refused it. */
   readonly reason: PaymentLimitExceededError.Reason
 
   constructor(options: PaymentLimitExceededError.Options) {
-    const { limit, reason } = options
+    const { cause, credential, limit, reason } = options
     const name = limit === 'budget' ? 'the remaining budget' : 'maxPayment'
     super(
       reason === 'amount'
@@ -958,25 +967,41 @@ export class PaymentLimitExceededError extends MppxError {
           ? `Credential cannot be checked against ${name}: it is unreadable or pays no single challenge the response offered, so it was not used.`
           : reason === 'intent'
             ? `Payment intent cannot be checked against ${name}: spending options accept only charges, so no credential was created.`
-            : `Payment asset cannot be checked against ${name}: no limit names it, or the client does not configure its currency and decimals. No credential was created.`,
+            : reason === 'count'
+              ? limit === 'maxResends'
+                ? 'Tool call reached maxResends, so the credential was not sent again.'
+                : 'Tool call reached maxPayments, so no new credential was sent.'
+              : `Payment asset cannot be checked against ${name}: no limit names it, or the client does not configure its currency and decimals. No credential was created.`,
     )
+    this.credential = credential
     this.limit = limit
     this.reason = reason
+    // Defined manually (non-enumerable, like native `cause`) so consumers on pre-ES2022 libs still typecheck.
+    if (cause !== undefined)
+      Object.defineProperty(this, 'cause', { configurable: true, value: cause, writable: true })
   }
 }
 
 export declare namespace PaymentLimitExceededError {
-  /** `maxPayment`: the per-payment limit. `budget`: a `Budget` passed as `authorize`. */
-  type Limit = 'maxPayment' | 'budget'
+  /**
+   * `maxPayment`: the per-payment limit. `budget`: a `Budget` passed as `authorize`.
+   * `maxPayments` and `maxResends`: the limits on one MCP tool call's new and resent credentials.
+   */
+  type Limit = 'maxPayment' | 'budget' | 'maxPayments' | 'maxResends'
   /**
    * `amount`: over the limit. `asset`: the limit cannot count the payment's asset. `credential`:
    * a credential an event handler or `onChallenge` returned cannot be read, or pays no single
    * challenge the response offered, so its payment cannot be checked. `intent`: the challenge is
-   * not a `charge`, such as a session or subscription, which a limit cannot bound.
+   * not a `charge`, such as a session or subscription, which a limit cannot bound. `count`: an MCP
+   * tool call reached its number of new or resent credentials.
    */
-  type Reason = 'amount' | 'asset' | 'credential' | 'intent'
+  type Reason = 'amount' | 'asset' | 'count' | 'credential' | 'intent'
 
   type Options = {
+    /** The server's answer the refused payment responds to. */
+    cause?: unknown
+    /** Serialized credential the tool call sent last. */
+    credential?: string | undefined
     /** The limit that refused the payment. */
     limit: Limit
     /** Why the limit refused it. */

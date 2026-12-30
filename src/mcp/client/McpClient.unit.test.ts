@@ -905,6 +905,230 @@ describe('MCP client replayed credentials', () => {
   })
 })
 
+describe('MCP client per-call limits', () => {
+  const offer = (id: string, amount = '1') =>
+    Challenge.from({
+      id,
+      intent: 'charge',
+      method: 'tempo',
+      realm: 'api.example.com',
+      request: { amount },
+    })
+  const problem = (type: string) => ({
+    status: 402,
+    title: type,
+    type: `https://paymentauth.org/problems/${type}`,
+  })
+  type Answer = { challenges?: readonly Challenge.Challenge[]; problem?: object }
+
+  /** A server that gives each call the next answer, and content once they run out. */
+  function setup(answers: readonly Answer[], config: Partial<McpClient.wrap.Config> = {}) {
+    const sent: any[] = []
+    let calls = 0
+    const client = {
+      async callTool(params: { _meta?: Record<string, unknown> }) {
+        const credential = params._meta?.[core_Mcp.credentialMetaKey]
+        if (credential) sent.push(credential)
+        const answer = answers[calls++]
+        if (answer)
+          throw new McpError(core_Mcp.paymentRequiredCode, 'Payment Required', {
+            httpStatus: 402,
+            ...answer,
+          })
+        return { content: [{ type: 'text', text: 'ok' }] }
+      },
+    }
+    let created = 0
+    const createCredential = vi.fn(async ({ challenge }: { challenge: Challenge.Challenge }) =>
+      Credential.serialize({
+        challenge,
+        payload: { signature: `0x${++created}`, type: 'transaction' },
+      }),
+    )
+    const mcp = McpClient.wrap(client as unknown as Pick<Client, 'callTool'>, {
+      methods: [Method.toClient(Methods.charge, { createCredential })],
+      ...config,
+    })
+    return { createCredential, mcp, sent }
+  }
+  const a = offer('a')
+  const b = offer('b')
+
+  test('default: pays again for the same Challenge and for a new one', async () => {
+    for (const second of [a, b]) {
+      const { createCredential, mcp, sent } = setup([{ challenges: [a] }, { challenges: [second] }])
+
+      await mcp.callTool({ name: 'paid_tool' })
+
+      expect(createCredential).toHaveBeenCalledTimes(2)
+      expect(sent.map(({ payload }) => payload.signature)).toEqual(['0x1', '0x2'])
+    }
+  })
+
+  test('behavior: sends the same Credential again for the same Challenge, counted as a resend', async () => {
+    const answers = [{ challenges: [a] }, { challenges: [a] }]
+    for (const limits of [{ maxPayments: 1 }, { maxResends: 1 }]) {
+      const { createCredential, mcp, sent } = setup(answers, limits)
+
+      const result = await mcp.callTool({ name: 'paid_tool' })
+
+      expect(result.content).toEqual([{ type: 'text', text: 'ok' }])
+      expect(createCredential).toHaveBeenCalledOnce()
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toEqual(sent[0])
+    }
+  })
+
+  test('error: ends the call at maxResends without sending the Credential again', async () => {
+    const { createCredential, mcp, sent } = setup(
+      [{ challenges: [a] }, { challenges: [a] }, { challenges: [a] }],
+      { maxResends: 1 },
+    )
+
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toBeInstanceOf(PaymentLimitExceededError)
+    expect(error).toMatchObject({ limit: 'maxResends', reason: 'count' })
+    expect(error.cause).toBeInstanceOf(McpError)
+    expect(Credential.deserialize(error.credential)).toEqual(sent[0])
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(2)
+  })
+
+  test('error: ends the call at maxPayments when a new Challenge asks for another payment', async () => {
+    const onChallenge = vi.fn(async () => undefined)
+    const { createCredential, mcp, sent } = setup([{ challenges: [a] }, { challenges: [b] }], {
+      maxPayments: 1,
+      onChallenge,
+    })
+
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toBeInstanceOf(PaymentLimitExceededError)
+    expect(error).toMatchObject({ limit: 'maxPayments', reason: 'count' })
+    expect(error.cause).toBeInstanceOf(McpError)
+    expect(Credential.deserialize(error.credential)).toEqual(sent[0])
+    expect(onChallenge).toHaveBeenCalledOnce()
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(1)
+  })
+
+  test('behavior: the same ID with other terms counts as a new payment', async () => {
+    const answers = [{ challenges: [a] }, { challenges: [offer('a', '2')] }]
+    const blocked = setup(answers, { maxPayments: 1 })
+    await expect(blocked.mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
+      limit: 'maxPayments',
+    })
+    expect(blocked.sent).toHaveLength(1)
+
+    const paid = setup(answers, { maxPayments: 2, maxResends: 0 })
+    await paid.mcp.callTool({ name: 'paid_tool' })
+    expect(paid.createCredential).toHaveBeenCalledTimes(2)
+  })
+
+  test('behavior: sends an earlier Credential again when its Challenge comes back', async () => {
+    const { createCredential, mcp, sent } = setup(
+      [{ challenges: [a] }, { challenges: [b] }, { challenges: [a] }],
+      { maxPayments: 2 },
+    )
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(createCredential).toHaveBeenCalledTimes(2)
+    expect(sent.map(({ payload }) => payload.signature)).toEqual(['0x1', '0x2', '0x1'])
+  })
+
+  test('behavior: a new Challenge is still paid when only maxResends is set', async () => {
+    const { createCredential, mcp } = setup([{ challenges: [a] }, { challenges: [b] }], {
+      maxResends: 0,
+    })
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(createCredential).toHaveBeenCalledTimes(2)
+  })
+
+  test('error: maxPayments 0 creates and sends nothing', async () => {
+    const { createCredential, mcp, sent } = setup([{ challenges: [a] }], { maxPayments: 0 })
+
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toMatchObject({ credential: undefined, limit: 'maxPayments' })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  })
+
+  test('error: maxResends stops the resend after payment-expired', async () => {
+    const { mcp, sent } = setup(
+      [{ challenges: [a] }, { challenges: [a], problem: problem('payment-expired') }],
+      { maxResends: 0 },
+    )
+
+    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
+      limit: 'maxResends',
+    })
+    expect(sent).toHaveLength(1)
+  })
+
+  test('error: maxResends keeps an unknown payment outcome as the cause', async () => {
+    const { mcp, sent } = setup(
+      [{ challenges: [a] }, { problem: problem('payment-outcome-unknown') }],
+      { maxResends: 0 },
+    )
+
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toMatchObject({ limit: 'maxResends' })
+    expect(error.cause).toBeInstanceOf(PaymentOutcomeUnknownError)
+    expect(error.cause).toMatchObject({ challenge: { id: 'a' }, credential: error.credential })
+    expect(sent).toHaveLength(1)
+  })
+
+  test('behavior: counts a Credential onChallenge returns', async () => {
+    const onChallenge = vi.fn(async (challenge: Challenge.Challenge) =>
+      Credential.serialize({ challenge, payload: { signature: '0x', type: 'transaction' } }),
+    )
+    const { createCredential, mcp, sent } = setup([{ challenges: [a] }, { challenges: [b] }], {
+      maxPayments: 1,
+      onChallenge,
+    })
+
+    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
+      limit: 'maxPayments',
+    })
+    expect(onChallenge).toHaveBeenCalledOnce()
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(sent).toHaveLength(1)
+  })
+
+  test('behavior: per-call limits override configured ones, and each call counts afresh', async () => {
+    const { createCredential, mcp, sent } = setup(
+      [{ challenges: [a] }, { challenges: [b] }, { challenges: [a] }, { challenges: [b] }],
+      { maxPayments: 1 },
+    )
+
+    await mcp
+      .callTool({ name: 'paid_tool' })
+      .then(() => expect.unreachable())
+      .catch((error) => expect(error).toMatchObject({ limit: 'maxPayments' }))
+    expect(sent).toHaveLength(1)
+
+    await mcp.callTool({ name: 'paid_tool' }, undefined, { maxPayments: 2 })
+    expect(createCredential).toHaveBeenCalledTimes(3)
+    expect(sent).toHaveLength(3)
+  })
+
+  test('error: rejects invalid limits before calling the tool', async () => {
+    for (const value of [-1, 1.5, Number.NaN]) {
+      expect(() => setup([], { maxPayments: value })).toThrow(TypeError)
+      const { mcp } = setup([])
+      expect(() => mcp.callTool({ name: 'paid_tool' }, undefined, { maxResends: value })).toThrow(
+        'maxResends must be a non-negative integer.',
+      )
+    }
+  })
+})
+
 describe('MCP client onChallenge', () => {
   const challenge = Challenge.from({
     id: 'on-challenge-test',

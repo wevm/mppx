@@ -10,7 +10,7 @@ import { adapterPaymentMetaKey } from '../../client/internal/protocols/Mcp.js'
 import * as SpendGate from '../../client/internal/SpendGate.js'
 import type * as SpendHooks from '../../client/internal/SpendHooks.js'
 import * as Credential from '../../Credential.js'
-import { PaymentOutcomeUnknownError } from '../../Errors.js'
+import { PaymentLimitExceededError, PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
 import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as Https from '../../internal/https.js'
@@ -58,9 +58,9 @@ export type CallToolResult = Awaited<ReturnType<Client['callTool']>> & {
  * is returned, so surfaces that keep using the original client become
  * payment-aware — including when another SDK owns the client reference (e.g.
  * Cloudflare Agents). The MCP SDK `callTool(params, resultSchema?, options?)`
- * signature is preserved; pass a method's `context` or a per-call
- * `onChallenge` hook via the options argument, where they are
- * stripped before the remaining request options are forwarded to the SDK.
+ * signature is preserved; pass a method's `context`, a per-call
+ * `onChallenge` hook or per-call limits via the options argument, where they
+ * are stripped before the remaining request options are forwarded to the SDK.
  * Payment challenges are handled whether they arrive as payment-required
  * errors or as tool results carrying payment-required metadata. Calling
  * `wrap()` again replaces the payment configuration.
@@ -68,6 +68,9 @@ export type CallToolResult = Awaited<ReturnType<Client['callTool']>> & {
  * `maxPayment`, `authorize`, `funders` and `tokens` limit its payments as they do on
  * `Mppx.create`. Set them here: an mppx fetch with spending options refuses the tool calls this
  * client pays itself.
+ *
+ * `maxPayments` and `maxResends` limit how many Credentials one tool call may create and send
+ * again. Set them here or per call.
  *
  * @example
  * ```ts
@@ -97,6 +100,7 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
   config: wrap.Config<methods>,
 ): wrap.McpClient<client, methods> {
   assertNoRemovedHook(config)
+  assertCallLimits(config)
   const target = client as client & { [MPPX_MCP_CLIENT_WRAPPER]?: Client['callTool'] }
   const originalCallTool = target[MPPX_MCP_CLIENT_WRAPPER] ?? target.callTool
   const callTool = createPaymentAwareCallTool(originalCallTool.bind(client), config, () =>
@@ -117,14 +121,22 @@ export function wrap<const client extends Pick<Client, 'callTool'>, const method
       options?: wrap.CallToolOptions<methods>,
     ) => {
       assertNoRemovedHook(options)
-      const { context, onChallenge, ...requestOptions } =
-        options ?? ({} as wrap.CallToolOptions<methods>)
+      const {
+        context,
+        maxPayments = config.maxPayments,
+        maxResends = config.maxResends,
+        onChallenge,
+        ...requestOptions
+      } = options ?? ({} as wrap.CallToolOptions<methods>)
+      assertCallLimits({ maxPayments, maxResends })
       // The per-call hook wins over the configured one; `null` turns the hook off.
       const hook = onChallenge !== undefined ? onChallenge : config.onChallenge
       return callTool(
         { ...params, _meta: { ...params._meta, [adapterPaymentMetaKey]: true } },
         {
           context,
+          maxPayments,
+          maxResends,
           onChallenge: (hook ?? undefined) as OnChallenge<any> | undefined,
           requestOptions: Object.keys(requestOptions).length
             ? (requestOptions as CallToolRequestOptions)
@@ -167,7 +179,31 @@ export declare namespace wrap {
      * own a realm, so these signatures are refused unless their realm is listed here.
      */
     trustedTempoProofRealms?: readonly string[] | undefined
-  } & SpendGate.Config
+  } & CallLimits &
+    SpendGate.Config
+
+  /**
+   * Limits on the payments of one tool call, counted afresh for each call. A call that would go over
+   * one ends with a `PaymentLimitExceededError` whose `limit` names it and `reason` is `count`,
+   * without creating or sending a Credential. With either set, a server that asks again for a
+   * Challenge already paid in the call, with the same ID and terms, gets the same Credential again
+   * instead of a new one. A call sends at most three Credentials in all, whatever the limits.
+   */
+  type CallLimits = {
+    /**
+     * Most new Credentials one tool call may create, whatever they pay: a zero-amount proof counts,
+     * as does a Credential `onChallenge` returns. `0` pays nothing. Unlike `maxPayment`, it bounds
+     * how many payments a call makes, not their amount.
+     * @default undefined (no limit of its own)
+     */
+    maxPayments?: number | undefined
+    /**
+     * Most times one tool call may send a Credential it already sent again, for the same Challenge.
+     * `0` sends each Credential once.
+     * @default undefined (no limit of its own)
+     */
+    maxResends?: number | undefined
+  }
 
   type McpClient<
     client extends Pick<Client, 'callTool'> = Pick<Client, 'callTool'>,
@@ -186,6 +222,10 @@ export declare namespace wrap {
     context?: AnyContextForMethods<methods>
     /** Per-call `onChallenge`; overrides the configured hook. Pass `null` to bypass it. */
     onChallenge?: OnChallenge<methods> | null
+    /** Per-call `maxPayments`; overrides the configured limit. */
+    maxPayments?: number | undefined
+    /** Per-call `maxResends`; overrides the configured limit. */
+    maxResends?: number | undefined
   }
 }
 
@@ -243,6 +283,15 @@ function assertNoRemovedHook(options: object | undefined) {
     )
 }
 
+/** Throws unless each limit set is a non-negative integer. @internal */
+function assertCallLimits(limits: wrap.CallLimits) {
+  for (const name of ['maxPayments', 'maxResends'] as const) {
+    const value = limits[name]
+    if (value !== undefined && !(Number.isSafeInteger(value) && value >= 0))
+      throw new TypeError(`${name} must be a non-negative integer.`)
+  }
+}
+
 /**
  * One tool call's payment state. The lifecycle decides which Challenge may be paid and when a
  * Credential may be created or sent again.
@@ -255,8 +304,14 @@ type Payment = {
    */
   credential?: string | undefined
   lifecycle: PaymentLifecycle.Lifecycle
+  /** New Credentials created in the call, counted against `maxPayments`. */
+  payments: number
+  /** Credentials sent again in the call, counted against `maxResends`. */
+  resends: number
   /** The offer selected for the Credential sent last, which payment-outcome-unknown doesn't offer again. */
   selected?: AcceptPayment.ChallengeCandidate<Method.AnyClient> | undefined
+  /** Credentials sent in the call, by the ID and terms of the Challenge each pays. */
+  sent: Map<string, string>
 }
 
 /** A payment-required answer that starts a payment round. @internal */
@@ -269,7 +324,7 @@ type Round = {
 }
 
 /** Normalized per-call inputs for the payment-aware adapter. @internal */
-type CallToolCall = {
+type CallToolCall = wrap.CallLimits & {
   context?: unknown
   onChallenge?: OnChallenge<any> | undefined
   requestOptions?: CallToolRequestOptions | undefined
@@ -342,6 +397,28 @@ function createPaymentAwareCallTool<methods extends Methods>(
     if (selection.status === 'done') return stop(payment, round)
     ProofRealm.assertWithoutOrigin(selected.challenge, config.trustedTempoProofRealms)
 
+    // After payment-expired or payment-outcome-unknown, the Credential sent last goes again. So does
+    // the one sent for an unchanged Challenge when the call has limits.
+    const limited = call.maxPayments !== undefined || call.maxResends !== undefined
+    const resend = lifecycle.state.resendOnly
+      ? payment.credential
+      : limited
+        ? payment.sent.get(SpendGate.identity(selected.challenge))
+        : undefined
+    const assertPayments = () => {
+      if (payment.payments >= (call.maxPayments ?? Infinity))
+        throw limitReached('maxPayments', payment, round)
+    }
+    const countPayment = () => {
+      assertPayments()
+      payment.payments++
+    }
+    // Checked before any hook runs or a Credential is created.
+    if (resend === undefined) assertPayments()
+    else if (payment.resends >= (call.maxResends ?? Infinity))
+      throw limitReached('maxResends', payment, round)
+    else payment.resends++
+
     const signal = call.requestOptions?.signal
     // Spending limits, authorization and funding run before any signing work.
     const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods)
@@ -349,8 +426,9 @@ function createPaymentAwareCallTool<methods extends Methods>(
     // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
     let own: Promise<string> | undefined
     const createOwn = (context: unknown = call.context) => {
-      own ??= PaymentLifecycle.createCredential(lifecycle, selection, (create) =>
-        spend.track(
+      own ??= PaymentLifecycle.createCredential(lifecycle, selection, async (create) => {
+        countPayment()
+        return spend.track(
           (constraints, markFundsMoved) =>
             createCredential(create, selected.challenge, {
               constraints,
@@ -360,11 +438,10 @@ function createPaymentAwareCallTool<methods extends Methods>(
               signal,
             }),
           context,
-        ),
-      )
+        )
+      })
       return own
     }
-    const resend = lifecycle.state.resendOnly ? payment.credential : undefined
     let credential: string
     let parsed: Credential.Credential
     let isOwn = false
@@ -387,11 +464,13 @@ function createPaymentAwareCallTool<methods extends Methods>(
         // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
         isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
         // Only offers with the echoed id can match, so the rest are never serialized.
-        if (!isOwn)
+        if (!isOwn) {
+          countPayment()
           await spend.commitReplacement(
             credential,
             challenges.filter((challenge) => challenge.id === parsed.challenge.id),
           )
+        }
       } catch (error) {
         // A no-op once the credential committed it.
         await spend.release()
@@ -417,7 +496,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
       })
 
     lifecycle.dispatch(
-      resend !== undefined
+      lifecycle.state.resendOnly
         ? { type: 'send', resent: true }
         : { type: 'send', key: parsed.challenge.id },
     )
@@ -429,6 +508,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
         ? selected
         : (candidates.find((candidate) => candidate.challenge.id === parsed.challenge.id) ??
           selected)
+    if (limited && parsed.challenge.id === payment.selected.challenge.id)
+      payment.sent.set(SpendGate.identity(payment.selected.challenge), credential)
     let retryResult: Awaited<ReturnType<Client['callTool']>>
     try {
       retryResult = await callTool(
@@ -520,16 +601,35 @@ function createPaymentAwareCallTool<methods extends Methods>(
    * Credential instead, as for a push payment, for reconciliation.
    */
   const stop = (payment: Payment, round: Pick<Round, 'cause' | 'final'>): CallToolResult => {
+    const unknown = outcomeUnknown(payment, round.cause)
+    if (unknown) throw unknown
+    return round.final()
+  }
+
+  const outcomeUnknown = (payment: Payment, cause: unknown) => {
     const { credential, lifecycle, selected } = payment
     if (!lifecycle.state.unknown || lifecycle.state.sent?.attached !== false || !credential)
-      return round.final()
-    throw new PaymentOutcomeUnknownError({
-      cause: round.cause,
+      return undefined
+    return new PaymentOutcomeUnknownError({
+      cause,
       challenge: Credential.deserializeReceived(credential).challenge,
       credential,
       transactionHash: selected && MethodResponse.getTransactionHash(selected.method, credential),
     })
   }
+
+  /** The error that ends a call over `limit`, with the Credential it sent last, if any. */
+  const limitReached = (
+    limit: 'maxPayments' | 'maxResends',
+    payment: Payment,
+    round: Pick<Round, 'cause'>,
+  ) =>
+    new PaymentLimitExceededError({
+      cause: outcomeUnknown(payment, round.cause) ?? round.cause,
+      credential: payment.credential,
+      limit,
+      reason: 'count',
+    })
 
   return async (params, call) => {
     // A credential the caller attached to the first call gets the same no-repay rule.
@@ -540,6 +640,9 @@ function createPaymentAwareCallTool<methods extends Methods>(
         attached: credentialSent,
         maxRounds: maxPaymentAttempts,
       }),
+      payments: 0,
+      resends: 0,
+      sent: new Map(),
     }
     const attachedBroadcast = (cause: unknown) => {
       if (!credentialSent) return undefined

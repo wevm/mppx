@@ -100,6 +100,19 @@ describe('McpClient.wrap', () => {
     })
   })
 
+  test('callTool accepts per-call limits in the options position', () => {
+    const wrapped = McpClient.wrap({} as Client, {
+      maxPayments: 1,
+      maxResends: 1,
+      methods: [tempo({ account: {} as Account })],
+    })
+
+    expectTypeOf(wrapped.callTool).toBeCallableWith({ name: 'tool' }, undefined, {
+      maxPayments: 2,
+      maxResends: 0,
+    })
+  })
+
   test('callTool result includes receipt', () => {
     const client = {} as Client
     const wrapped = McpClient.wrap(client, {
