@@ -29,9 +29,11 @@ export namespace Mppx {
    * @example
    * ```ts
    * import { Elysia } from 'elysia'
+   * import { Store } from 'mppx'
    * import { Mppx, tempo } from 'mppx/elysia'
    *
-   * const mppx = Mppx.create({ methods: [tempo()] })
+   * // Store.memory() covers one instance; share an atomic store across instances in production.
+   * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
    *
    * const app = new Elysia()
    *   .guard(
@@ -61,10 +63,12 @@ export namespace Mppx {
  * @example
  * ```ts
  * import { Elysia } from 'elysia'
+ * import { Store } from 'mppx'
  * import { Mppx } from 'mppx/server'
  * import { payment } from 'mppx/elysia'
  *
- * const mppx = Mppx.create({ methods: [tempo()] })
+ * // Store.memory() covers one instance; share an atomic store across instances in production.
+ * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
  *
  * const app = new Elysia()
  *   .guard(

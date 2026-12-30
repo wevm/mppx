@@ -1,3 +1,4 @@
+import { requireStore } from '../../internal/require-store.js'
 import type { NoExtraKeys } from '../../internal/types.js'
 import * as Method from '../../Method.js'
 import * as Store from '../../Store.js'
@@ -16,7 +17,6 @@ import * as Settlement from '../session/server/Settlement.js'
 import type { SessionController as SessionController_ } from '../session/server/Sse.js'
 import * as Ws_ from '../session/server/Ws.js'
 import { charge as charge_ } from './Charge.js'
-import { fallbackStore } from './internal/fallback-store.js'
 import type * as Relay_ from './Relay.js'
 import { renew as renewSubscription_, subscription as subscription_ } from './Subscription.js'
 
@@ -50,10 +50,12 @@ function createChargeMethod<const parameters extends SharedParameters>(
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { Mppx, tempo } from 'mppx/server'
  *
  * const mppx = Mppx.create({
- *   methods: [tempo.common({ recipient: '0x...' })],
+ *   // Store.memory() covers one instance; share an atomic store across instances in production.
+ *   methods: [tempo.common({ recipient: '0x...', store: Store.memory() })],
  * })
  * ```
  */
@@ -149,7 +151,7 @@ type CurrencyParameters<parameters> = Omit<parameters, 'currency'> & {
  * A relay finalizes credentials itself, so it needs no shared local store.
  */
 function sharedStore(parameters: Pick<charge_.Parameters, 'relay' | 'store'> = {}) {
-  return parameters.store ?? (parameters.relay ? undefined : fallbackStore('tempo.charge'))
+  return parameters.store ?? (parameters.relay ? undefined : requireStore('tempo.charge'))
 }
 
 /** Shares sponsor exposure across sibling offers without changing replay-store policy. */
@@ -190,7 +192,7 @@ function sessionOffers<const parameters extends CurrencyParameters<session_.Para
   Method.assertNoRemovedOptions('tempo', parameters, { currency: Currencies.removedCurrencyHint })
   const { currencies: _currencies, ...shared } = parameters ?? {}
   const [first, ...rest] = Currencies.resolve(parameters ?? {})
-  const store = parameters?.store ?? fallbackStore('tempo.session')
+  const store = parameters?.store ?? requireStore('tempo.session')
   const settlements = new Map<string, session_.Extensions['settleScheduled']>()
   const verifiers = new Map<string, (channelId: `0x${string}`) => Promise<void>>()
   const key = (chainId: number, currency: string) => `${chainId}:${currency.toLowerCase()}`
@@ -241,7 +243,7 @@ function subscriptionOffers<const parameters extends CurrencyParameters<subscrip
   Method.assertNoRemovedOptions('tempo', parameters, { currency: Currencies.removedCurrencyHint })
   const { currencies: _currencies, ...shared } = parameters
   const [first, ...rest] = Currencies.resolve(parameters)
-  const store = parameters.store ?? fallbackStore('tempo.subscription')
+  const store = parameters.store ?? requireStore('tempo.subscription')
   function create(currency: typeof first) {
     const configured = { ...shared, ...currency, store } as unknown as Omit<
       parameters,

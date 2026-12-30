@@ -24,7 +24,7 @@ const rpc = vi.fn(() => {
   throw new Error('Unexpected RPC call')
 })
 const client = createClient({ chain: tempoChain, transport: custom({ request: rpc }) })
-const config = { recipient, getClient: () => client } as const
+const config = { recipient, getClient: () => client, store: Store.memory() } as const
 const secretKey = 'test-secret-key-test-secret-key-32'
 
 const proofAccount = privateKeyToAccount(`0x${'01'.repeat(32)}`)
@@ -66,13 +66,12 @@ async function proofAuthorization(challenge: Challenge.Challenge) {
   )
 }
 
-test.each([false, true])('proof replay is rejected with explicit store: %s', async (withStore) => {
+test('proof replay is rejected', async () => {
   const server = Mppx.create({
     methods: [
       tempo({
         ...config,
         getClient: () => proofClient,
-        ...(withStore ? { store: Store.memory() } : {}),
       }),
     ],
     secretKey,
@@ -121,17 +120,14 @@ test('proof whose Challenge expires before its claim is reported as expired', as
 test.each([false, true])('sibling currency offers share one charge store', (common) => {
   const charge = vi.spyOn(Charge, 'charge')
   try {
-    for (const parameters of [config, { ...config, store: Store.memory() }]) {
-      charge.mockClear()
-      const methods = common ? tempo.common(parameters) : tempo.charge(parameters)
-      const stores = charge.mock.calls
-        .filter((_, index) => methods.includes(charge.mock.results[index]!.value))
-        .map(([parameters]) => parameters?.store)
-      expect(stores).toHaveLength(2)
-      expect(stores[0]).toBeDefined()
-      expect(stores[1]).toBe(stores[0])
-      if ('store' in parameters) expect(stores[0]).toBe(parameters.store)
-    }
+    const parameters = { ...config, store: Store.memory() }
+    const methods = common ? tempo.common(parameters) : tempo.charge(parameters)
+    const stores = charge.mock.calls
+      .filter((_, index) => methods.includes(charge.mock.results[index]!.value))
+      .map(([parameters]) => parameters?.store)
+    expect(stores).toHaveLength(2)
+    expect(stores[1]).toBe(stores[0])
+    expect(stores[0]).toBe(parameters.store)
   } finally {
     charge.mockRestore()
   }
@@ -163,8 +159,18 @@ test.each(
       const server = Mppx.create({
         methods: [
           individual
-            ? tempo.session({ ...config, currencies, settlementSchedule: { amount: '1' } })
-            : tempo({ ...config, currencies, settlementSchedule: { amount: '1' } }),
+            ? tempo.session({
+                ...config,
+                currencies,
+                settlementSchedule: { amount: '1' },
+                store: Store.memory(),
+              })
+            : tempo({
+                ...config,
+                currencies,
+                settlementSchedule: { amount: '1' },
+                store: Store.memory(),
+              }),
         ],
         secretKey,
       })
@@ -227,7 +233,9 @@ test.each(
 
       const independent = Mppx.create({
         methods: [
-          individual ? tempo.session({ ...config, currencies }) : tempo({ ...config, currencies }),
+          individual
+            ? tempo.session({ ...config, currencies, store: Store.memory() })
+            : tempo({ ...config, currencies, store: Store.memory() }),
         ],
         secretKey,
       })
@@ -268,7 +276,9 @@ test.each(
 describe('common currency offers', () => {
   test('exports common as an alias and supports omitted parameters', () => {
     expect(tempo.common).toBe(tempo)
-    expect(tempo().map((method) => [method.intent, method.defaults?.currency])).toEqual([
+    expect(
+      tempo({ store: Store.memory() }).map((method) => [method.intent, method.defaults?.currency]),
+    ).toEqual([
       ['charge', tokens.ousd],
       ['session', tokens.ousd],
       ['charge', tokens.usdc],
@@ -310,7 +320,10 @@ describe('common currency offers', () => {
   test.each([{ testnet: true }, { chainId: 42431 }])(
     'testnet defaults advertise OUSD then pathUSD for %s',
     async (parameters) => {
-      const mppx = Mppx.create({ methods: [tempo.common({ recipient, ...parameters })], secretKey })
+      const mppx = Mppx.create({
+        methods: [tempo.common({ recipient, store: Store.memory(), ...parameters })],
+        secretKey,
+      })
       for (const handler of [
         mppx.charge({ amount: '1' }),
         mppx.session({ amount: '1', unitType: 'request' }),
@@ -407,6 +420,7 @@ describe('individual intent currency offers', () => {
             chain: { ...tempoChain, id: chainId },
             transport: custom({ request: rpc }),
           }),
+        store: Store.memory(),
       } as const
       const methods =
         intent === 'charge'
