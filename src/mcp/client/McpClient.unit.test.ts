@@ -1160,6 +1160,10 @@ describe('MCP client per-call limits', () => {
     for (const { error, sends } of [
       { error: new Error('insufficient balance'), sends: 1 },
       { error: new ZoneSettlementPendingError({ challengeId: 'a', zoneId: 3 }), sends: 0 },
+      {
+        error: new Error('send failed', { cause: new DOMException('Timed out.', 'TimeoutError') }),
+        sends: 0,
+      },
     ]) {
       const { createCredential, mcp, sent } = setup([{ challenges: [a] }], {
         maxPayments: 1,
@@ -1205,6 +1209,44 @@ describe('MCP client per-call limits', () => {
       limit: 'maxPayments',
     })
     expect(sent.map(({ payload }) => payload.signature)).toEqual(['0x1', '0x2'])
+  })
+
+  test('error: createCredential creates nothing once onChallenge returned another Credential', async () => {
+    const challenge = Challenge.from({
+      id: 'late-helper',
+      intent: 'charge',
+      method: 'tempo',
+      realm: 'api.example.com',
+      request: {
+        amount: '1',
+        currency: '0x20c0000000000000000000000000000000000000',
+        recipient: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+        methodDetails: { chainId: 4217 },
+      },
+    })
+    let helper: (() => Promise<string>) | undefined
+    let late: unknown
+    const { createCredential, mcp, sent } = setup([{ challenges: [challenge] }], {
+      // Runs after the hook returned and before its Credential is sent.
+      authorize: async () => {
+        late = await helper?.().catch((error) => error)
+        return undefined
+      },
+      maxPayments: 1,
+      onChallenge: async (challenge, { createCredential }) => {
+        helper = createCredential
+        return Credential.serialize({
+          challenge,
+          payload: { signature: '0x', type: 'transaction' },
+        })
+      },
+    })
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(late).toMatchObject({ limit: 'maxPayments' })
+    expect(createCredential).not.toHaveBeenCalled()
+    expect(sent).toHaveLength(1)
   })
 
   test('behavior: refusing one Credential still allows resending another', async () => {

@@ -437,6 +437,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
     }
     const createOwn = (context: unknown = call.context) => {
       own ??= PaymentLifecycle.createCredential(lifecycle, selection, async (create) => {
+        assertPayments()
         try {
           const credential = await spend.track(
             (constraints, markFundsMoved) =>
@@ -455,7 +456,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
           countOwn()
           return credential
         } catch (error) {
-          if (SpendGate.mayHaveMovedFunds(error)) countOwn()
+          if (SpendGate.mayHaveMovedFunds(error) || isConnectionError(error)) countOwn()
           throw error
         }
       })
@@ -788,6 +789,28 @@ function isOutcomeUnknownData(data: unknown): data is PaymentRequiredData {
 function problemType(data: PaymentRequiredData): string | undefined {
   const type = (data as { problem?: { type?: unknown } }).problem?.type
   return typeof type === 'string' ? type : undefined
+}
+
+const connectionErrorNames = new Set([
+  'AbortError',
+  'HttpRequestError',
+  'SocketClosedError',
+  'TimeoutError',
+  'WaitForTransactionReceiptTimeoutError',
+  'WebSocketRequestError',
+])
+
+/**
+ * Whether a timeout or a lost connection is in an error's cause chain, so a push payment may have
+ * been sent although no answer says so.
+ */
+function isConnectionError(error: unknown): boolean {
+  for (let cause = error, depth = 0; cause && depth < 16; depth++) {
+    const { cause: next, name } = cause as { cause?: unknown; name?: unknown }
+    if (connectionErrorNames.has(name as string)) return true
+    cause = next
+  }
+  return false
 }
 
 /**
