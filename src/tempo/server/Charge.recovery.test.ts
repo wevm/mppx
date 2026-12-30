@@ -122,7 +122,15 @@ async function setup(parameters: {
   let syncParams: unknown[] = []
   const onPaymentSuccess = vi.fn()
   // `gate` holds broadcasts in flight until it resolves.
-  const state: { error?: unknown; gate?: Promise<void> | undefined; outcome: Outcome } = {
+  const state: {
+    error?: unknown
+    gate?: Promise<void> | undefined
+    outcome: Outcome
+    /** Thrown by simulations, as for a transaction whose payment already moved the funds. */
+    simulationError?: unknown
+    /** Overrides the hash of receipts returned. */
+    receiptHash?: `0x${string}` | undefined
+  } = {
     outcome: 'normal',
   }
   let finalHash: `0x${string}` | undefined
@@ -138,7 +146,10 @@ async function setup(parameters: {
           calls.push(method)
           const { outcome } = state
           if (method === 'eth_chainId') return `0x${tempoModerato.id.toString(16)}`
-          if (method === 'eth_call') return '0x'
+          if (method === 'eth_call') {
+            if (state.simulationError) throw state.simulationError
+            return '0x'
+          }
           if (method === 'eth_blockNumber') return `0x${(++blockNumber).toString(16)}`
           if (method === 'eth_sendRawTransaction') {
             finalHash = keccak256(params[0])
@@ -177,7 +188,8 @@ async function setup(parameters: {
             if (outcome === 'lookup-error') throw new Error('Lookup unavailable')
           } else throw new Error(`Unexpected RPC method: ${method}`)
 
-          const transactionHash = outcome === 'wrong-hash' ? otherHash : finalHash
+          const transactionHash =
+            state.receiptHash ?? (outcome === 'wrong-hash' ? otherHash : finalHash)
           return {
             blockHash: otherHash,
             blockNumber: '0x1',
@@ -682,6 +694,130 @@ test.each([undefined, 'another-attempt'])(
   },
 )
 
+describe('a retry of a broadcast whose outcome was unknown, once it no longer simulates', () => {
+  const insufficientBalance = { code: 3, message: 'execution reverted: InsufficientBalance' }
+
+  test('settles from the receipt of its own broadcast that landed', async () => {
+    const { broadcast, finalHash, onPaymentSuccess, sends, state, store } = await setup({
+      sponsored: false,
+    })
+    state.outcome = 'lookup-error'
+    await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+    expect(sends()).toBe(1)
+
+    // The first broadcast landed: its transfer spent the payer's balance, so the same
+    // transaction now fails simulation.
+    state.outcome = 'included'
+    state.simulationError = insufficientBalance
+    await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+    expect(
+      await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+    ).toBeNull()
+    await expectReplayed(broadcast())
+  })
+
+  test('settles through the route', async () => {
+    const { onPaymentSuccess, pay, routeHandled, sends, state } = await setup({ sponsored: false })
+    state.outcome = 'lookup-error'
+    expect((await pay()).status).not.toBe(200)
+    state.outcome = 'included'
+    state.simulationError = insufficientBalance
+    expect((await pay()).status).toBe(200)
+    expect(routeHandled).toHaveBeenCalledOnce()
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+    expect(sends()).toBe(1)
+  })
+
+  test('validation refuses its own broadcast whose receipt reverted', async () => {
+    const { broadcast, finalHash, sends, state, store, validate } = await setup({
+      sponsored: false,
+    })
+    state.outcome = 'lookup-error'
+    await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+    expect(sends()).toBe(1)
+
+    state.outcome = 'reverted'
+    state.simulationError = insufficientBalance
+    await expect(validate()).rejects.toMatchObject({
+      details: { revertedTransaction: expect.any(String) },
+    })
+    expect(
+      await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+    ).toBeNull()
+  })
+
+  test('a reverted receipt for another hash keeps the broadcast record', async () => {
+    const { broadcast, finalHash, onPaymentSuccess, state, store, validate } = await setup({
+      sponsored: false,
+    })
+    state.outcome = 'lookup-error'
+    await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+    const record = `mppx:charge:broadcast:${finalHash().toLowerCase()}` as never
+
+    state.outcome = 'reverted'
+    state.receiptHash = `0x${'ab'.repeat(32)}`
+    state.simulationError = insufficientBalance
+    await expect(validate()).rejects.toThrow('does not match the signed transaction')
+    expect(await store.get(record)).not.toBeNull()
+
+    // The correct receipt still settles the retry.
+    state.outcome = 'included'
+    state.receiptHash = undefined
+    await expect(broadcast()).resolves.toMatchObject({ status: 'success', reference: finalHash() })
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
+
+  test('a failed broadcast record read is not answered as a replay', async () => {
+    const base = Store.memory()
+    let failRead = false
+    const store: Store.AtomicStore = {
+      ...base,
+      get: (async (key) => {
+        if (failRead && String(key).startsWith('mppx:charge:broadcast:'))
+          throw new Error('Store unavailable')
+        return base.get(key)
+      }) as typeof base.get,
+    }
+    const { broadcast, onPaymentSuccess, state, validate } = await setup({
+      sponsored: false,
+      store,
+    })
+    state.outcome = 'lookup-error'
+    await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+
+    state.outcome = 'included'
+    state.simulationError = insufficientBalance
+    failRead = true
+    const error = await validate().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(Errors.CredentialReplayedError)
+
+    failRead = false
+    await expect(broadcast()).resolves.toMatchObject({ status: 'success' })
+    expect(onPaymentSuccess).toHaveBeenCalledOnce()
+  })
+
+  test('still refuses a transaction another server broadcast', async () => {
+    const { broadcast, onPaymentSuccess, sends, state } = await setup({ sponsored: false })
+    state.outcome = 'mined-before'
+    state.simulationError = insufficientBalance
+    await expectReplayed(broadcast())
+    expect(onPaymentSuccess).not.toHaveBeenCalled()
+    expect(sends()).toBe(0)
+  })
+})
+
+test('deletes the broadcast record of a transaction whose receipt reverted', async () => {
+  const { broadcast, finalHash, state, store } = await setup({ sponsored: false })
+  state.outcome = 'reverted'
+  await expect(broadcast()).rejects.toMatchObject({
+    details: { revertedTransaction: expect.any(String) },
+  })
+  expect(await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never)).toBeNull()
+})
+
 test('settles unsponsored transactions without global Web Crypto', async () => {
   const { broadcast, state } = await setup({ sponsored: false })
   state.outcome = 'included'
@@ -906,6 +1042,48 @@ test('a sponsored credential sent again after an unknown outcome resumes its bud
   expect(new Set(lookupHashes)).toEqual(new Set([finalHash()]))
   expect(onPaymentSuccess).toHaveBeenCalledOnce()
   expect(await store.get(sponsorBudgetKey)).toBeNull()
+})
+
+test('a resumed budget reservation stays reserved when the retry fails before sending', async () => {
+  const base = Store.memory()
+  let failRecord = false
+  const store: Store.AtomicStore = {
+    ...base,
+    put: (async (key, value, options) => {
+      if (failRecord && String(key).startsWith('mppx:charge:broadcast:'))
+        throw new Error('Store unavailable')
+      return base.put(key, value, options)
+    }) as typeof base.put,
+  }
+  const { finalHash, pay, sends, sponsorBudgetKey, state } = await setup({
+    error: transportTimeout,
+    sponsored: true,
+    store,
+  })
+  const reservation = async () =>
+    (
+      (await store.get(sponsorBudgetKey as never)) as {
+        reservations?: Record<string, { phase: string }>
+      } | null
+    )?.reservations?.[finalHash().toLowerCase()]
+  state.outcome = 'missing'
+  expect((await pay()).status).toBe(402)
+  expect(sends()).toBe(1)
+  expect(await reservation()).toMatchObject({ phase: 'pending' })
+
+  // The retry resumes the reservation, then fails before it sends anything. The first broadcast
+  // can still land, so its fee stays reserved.
+  failRecord = true
+  await pay().catch(() => {})
+  expect(sends()).toBe(1)
+  expect(await reservation()).toMatchObject({ phase: 'pending' })
+
+  // Once that reservation is gone, a retry reserves afresh. Nothing is sent on its behalf
+  // when it fails, so its reservation is released.
+  await store.delete(sponsorBudgetKey as never)
+  await pay().catch(() => {})
+  expect(sends()).toBe(1)
+  expect(await reservation()).toBeUndefined()
 })
 
 test('a client that pays only an offered Challenge does not pay again after an unknown outcome', async () => {

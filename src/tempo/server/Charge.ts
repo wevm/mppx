@@ -670,8 +670,29 @@ export function charge<const parameters extends charge.Parameters>(
         )
         if ((await isHashUsed(store, hash)) || (await isHashUsed(store, canonicalHash)))
           throw await transactionReplayError(context, canonicalHash)
-        if (await getTransactionReceipt(client, { hash: canonicalHash }).catch(() => undefined))
+        const landed = await getTransactionReceipt(client, { hash: canonicalHash }).catch(
+          () => undefined,
+        )
+        if (landed) {
+          if (landed.transactionHash.toLowerCase() !== canonicalHash.toLowerCase())
+            throw new VerificationFailedError({
+              reason: 'Receipt transaction hash does not match the signed transaction',
+            })
+          // This server's own earlier broadcast for this Challenge, whose outcome was unknown,
+          // landed since: it can't simulate again now that its nonce is used. The broadcast
+          // settles it from its receipt, after the same receipt and record checks. A failed
+          // record read throws rather than refusing a retry it can't tell apart as a replay.
+          if (await isOwnBroadcast(store, canonicalHash, challenge.id, { strict: true })) {
+            if (landed.status === 'success') return
+            // A reverted receipt is final, so no retry needs this server's record of it.
+            await store.delete(getBroadcastStoreKey(canonicalHash)).catch(() => {})
+            throw new VerificationFailedError({
+              details: { revertedTransaction: canonicalHash },
+              reason: 'transaction reverted',
+            })
+          }
           throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
+        }
         throw await explainMachineTokenFailure(error, {
           amount: atomicAmount,
           chainId: chainId ?? client.chain?.id,
@@ -1081,6 +1102,9 @@ export function charge<const parameters extends charge.Parameters>(
           // releases a marker that another request holds.
           let claimedFinalHash: `0x${string}` | undefined
           let reservation: SponsorBudget.Handle | undefined
+          // Set when the reservation is one an earlier broadcast of this transaction left pending
+          // and this attempt took over.
+          let reservationResumed = false
 
           // Checks that a receipt for the signed transaction pays this Challenge.
           const assertReceiptPays = async (receipt: TransactionReceipt) => {
@@ -1255,6 +1279,8 @@ export function charge<const parameters extends charge.Parameters>(
               // A reverted transaction can never settle, whoever broadcast it.
               if (included.status !== 'success') {
                 revertedBeforeBroadcast = true
+                // A reverted receipt is final, so no retry needs this server's record of it.
+                await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
                 throw new VerificationFailedError({
                   details: { revertedTransaction: finalHash },
                   reason: 'transaction reverted',
@@ -1312,8 +1338,8 @@ export function charge<const parameters extends charge.Parameters>(
                 expiresAt,
                 expires ? Date.parse(expires) : Number.MAX_SAFE_INTEGER,
               )
-              if (sponsorBudgetStore)
-                reservation = await SponsorBudget.reserve(sponsorBudgetStore, {
+              if (sponsorBudgetStore) {
+                const reserved = await SponsorBudget.reserve(sponsorBudgetStore, {
                   chainId: reservationChainId,
                   expiresAt,
                   fee: totalFee,
@@ -1330,6 +1356,9 @@ export function charge<const parameters extends charge.Parameters>(
                   transactionHash: finalHash,
                   waitUntil,
                 })
+                reservation = reserved
+                reservationResumed = reserved.resumed
+              }
               Expires.assert(challenge.expires, challenge.id)
             }
 
@@ -1462,11 +1491,14 @@ export function charge<const parameters extends charge.Parameters>(
               if (
                 receipt.status !== 'success' &&
                 receipt.transactionHash.toLowerCase() === finalHash.toLowerCase()
-              )
+              ) {
+                // No retry can settle it either, so its broadcast record goes too.
+                await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
                 throw new VerificationFailedError({
                   details: { revertedTransaction: finalHash },
                   reason: 'transaction reverted',
                 })
+              }
               await assertReceiptPays(receipt)
               if (receipt.transactionHash.toLowerCase() !== finalHash.toLowerCase())
                 throw new VerificationFailedError({
@@ -1523,8 +1555,9 @@ export function charge<const parameters extends charge.Parameters>(
             if (reservation) {
               try {
                 // A broadcast transaction may still land, so its fee stays reserved
-                // until reconciliation observes a receipt or the reservation expires.
-                if (broadcastAttempted)
+                // until reconciliation observes a receipt or the reservation expires. That
+                // includes an earlier attempt's broadcast whose reservation this one resumed.
+                if (broadcastAttempted || reservationResumed)
                   await SponsorBudget.transition(sponsorBudgetStore!, reservation, 'pending')
                 else await SponsorBudget.release(sponsorBudgetStore!, reservation)
               } catch (budgetError) {
