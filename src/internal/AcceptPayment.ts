@@ -166,6 +166,25 @@ export function rank<const offer extends { intent: string; method: string }>(
     .map(({ offer }) => offer)
 }
 
+/**
+ * Negotiates offers against a request's `Accept-Payment` header value: those the client accepts, in
+ * its order of preference. Returns every offer in its own order when the header is absent, malformed
+ * or accepts none of them.
+ */
+export function negotiate<const offer extends { intent: string; method: string }>(
+  offers: readonly offer[],
+  header: string | null | undefined,
+): offer[] {
+  if (header)
+    try {
+      const ranked = rank(offers, parse(header))
+      if (ranked.length > 0) return ranked
+    } catch {
+      // A malformed header states no preference.
+    }
+  return [...offers]
+}
+
 /** Selects the best supported challenge from a set of server offers. */
 export function selectChallenge<const methods extends readonly MethodLike[]>(
   challenges: readonly Challenge.Challenge[],

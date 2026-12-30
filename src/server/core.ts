@@ -1,6 +1,7 @@
 export * as Constants from '../Constants.js'
 export * as Expires from '../Expires.js'
 export * as Store from '../Store.js'
+export * as AcceptPayment from './AcceptPayment.js'
 export * as Mppx from './Mppx.js'
 export * as NodeListener from './NodeListener.js'
 export * as Request from './Request.js'
