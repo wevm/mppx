@@ -758,12 +758,13 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
       try {
         CredentialExpiry.assertFor(method, credential)
       } catch (error) {
+        if (!(error instanceof Errors.PaymentError)) throw error
         if (
           !recoverable ||
           !(error instanceof Errors.PaymentExpiredError) ||
           !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))
         )
-          return rejectExpiry(error as Errors.PaymentError)
+          return rejectExpiry(error)
         expired = error
       }
       // Validate payload structure against method schema

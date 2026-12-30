@@ -416,6 +416,11 @@ export type ValidateFn<method extends Method> = (
   parameters: ValidateContext<method>,
 ) => Promise<Validation<method>>
 
+/** Returns how many milliseconds after its Challenge expires a method still accepts a Credential. */
+export type CredentialGraceFn<method extends Method> = (
+  parameters: Pick<VerifyContext<method>, 'credential'>,
+) => number | undefined
+
 /** Terminal payment function for a single method. */
 export type BroadcastFn<method extends Method> = (
   parameters: VerifyContext<method>,
@@ -639,6 +644,7 @@ export function toServer<
     alias,
     authorize,
     canOffer,
+    credentialGrace,
     defaults,
     extensions,
     html,
@@ -656,7 +662,7 @@ export function toServer<
   const { onPaymentSuccess: _onPaymentSuccess, ...base } = method as method & {
     onPaymentSuccess?: unknown
   }
-  return {
+  const server = {
     ...base,
     alias,
     authorize,
@@ -672,6 +678,19 @@ export function toServer<
     transport,
     validate,
   } as Server<method, defaults, transportOverride, extensions, toServer.Alias<options>>
+  if (!credentialGrace) return CredentialExpiry.unregister(server)
+  return CredentialExpiry.register(
+    server,
+    (credential) => {
+      const payload = method.schema.credential.payload.safeParse(credential.payload)
+      if (!payload.success) return undefined
+      const graceMs = credentialGrace({
+        credential: { ...credential, payload: payload.data },
+      } as Parameters<CredentialGraceFn<method>>[0])
+      return Number.isFinite(graceMs) ? graceMs : undefined
+    },
+    { issue: true },
+  )
 }
 
 /**
@@ -727,6 +746,22 @@ export declare namespace toServer {
   > = ComposableHooks<method> & {
     alias?: alias | undefined
     authorize?: AuthorizeFn<method> | undefined
+    /**
+     * How long, in milliseconds, after its Challenge expires the method still accepts a Credential:
+     * for a payment made in time whose Credential arrives late, such as a transaction the payer sent
+     * itself that was slow to confirm. `undefined`, `0` or a non-finite number gives it none. Runs only
+     * for an expired Credential, with its payload parsed by the method's schema.
+     *
+     * mppx doesn't check when the payment was made. `validate` or `broadcast` must prove that it
+     * completed before `credential.challenge.expires`, and must keep refusing a payment already used
+     * until the grace ends.
+     *
+     * Only a Challenge issued with this option set gets a grace: issuance marks the Challenge in its
+     * HMAC-bound `opaque` metadata (`_mppx_expiry_grace`).
+     *
+     * @default undefined (a Credential is rejected once its Challenge expires)
+     */
+    credentialGrace?: CredentialGraceFn<method> | undefined
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined
