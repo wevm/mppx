@@ -674,10 +674,15 @@ export function charge<const parameters extends charge.Parameters>(
           () => undefined,
         )
         if (landed) {
+          if (landed.transactionHash.toLowerCase() !== canonicalHash.toLowerCase())
+            throw new VerificationFailedError({
+              reason: 'Receipt transaction hash does not match the signed transaction',
+            })
           // This server's own earlier broadcast for this Challenge, whose outcome was unknown,
           // landed since: it can't simulate again now that its nonce is used. The broadcast
-          // settles it from its receipt, after the same receipt and record checks.
-          if (await isOwnBroadcast(store, canonicalHash, challenge.id)) {
+          // settles it from its receipt, after the same receipt and record checks. A failed
+          // record read throws rather than refusing a retry it can't tell apart as a replay.
+          if (await isOwnBroadcast(store, canonicalHash, challenge.id, { strict: true })) {
             if (landed.status === 'success') return
             // A reverted receipt is final, so no retry needs this server's record of it.
             await store.delete(getBroadcastStoreKey(canonicalHash)).catch(() => {})
