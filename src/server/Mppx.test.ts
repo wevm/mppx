@@ -28,6 +28,7 @@ const realm = 'api.example.com'
 const secretKey = 'test-secret-key-test-secret-key-32'
 
 const method = tempo({
+  store: Store.memory(),
   chainId: client.chain.id,
   getClient: () => client,
   account: accounts[0],
@@ -2279,8 +2280,18 @@ describe('compose', () => {
       const currencies = [first, second]
       const mppx = Mppx.create({
         methods: [
-          tempo.charge({ currencies: [first], recipient: accounts[0].address, chainId: 42431 }),
-          tempo.charge({ currencies: [second], recipient: accounts[0].address, chainId: 42431 }),
+          tempo.charge({
+            store: Store.memory(),
+            currencies: [first],
+            recipient: accounts[0].address,
+            chainId: 42431,
+          }),
+          tempo.charge({
+            store: Store.memory(),
+            currencies: [second],
+            recipient: accounts[0].address,
+            chainId: 42431,
+          }),
         ],
         realm,
         secretKey,
@@ -7181,6 +7192,7 @@ describe('broadcastCredential', () => {
     const mppx = Mppx.create({
       methods: [
         stripe.spt({
+          store: Store.memory(),
           client: stripeClient as never,
           currency: 'usd',
           decimals: 2,
@@ -7225,6 +7237,7 @@ describe('broadcastCredential', () => {
     const mppx = Mppx.create({
       methods: [
         stripe.spt({
+          store: Store.memory(),
           client: stripeClient as never,
           currency: 'usd',
           decimals: 2,
@@ -7252,6 +7265,7 @@ describe('broadcastCredential', () => {
     const server = Mppx.create({
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: accounts[0],
           chainId: client.chain.id,
           currencies: [asset],
@@ -7296,6 +7310,7 @@ describe('broadcastCredential', () => {
     const server = Mppx.create({
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: accounts[0],
           chainId: client.chain.id,
           currencies: [asset],
@@ -7472,6 +7487,7 @@ describe('broadcastCredential', () => {
     const server = Mppx.create({
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: accounts[0],
           chainId: client.chain.id,
           currencies: [asset],
@@ -7508,6 +7524,7 @@ describe('broadcastCredential', () => {
     const server = Mppx.create({
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: accounts[0],
           chainId: client.chain.id,
           currencies: [asset],

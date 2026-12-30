@@ -23,10 +23,11 @@ export namespace Mppx {
    * @example
    * ```ts
    * import express from 'express'
+   * import { Store } from 'mppx'
    * import { Mppx, tempo } from 'mppx/express'
    *
    * const app = express()
-   * const mppx = Mppx.create({ methods: [tempo()] })
+   * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
    *
    * app.get('/premium', mppx.charge({ amount: '1' }), (req, res) => {
    *   res.json({ data: 'paid content' })
@@ -69,10 +70,11 @@ export type AdapterOptions = {
  * @example
  * ```ts
  * import express from 'express'
+ * import { Store } from 'mppx'
  * import { Mppx } from 'mppx/server'
  * import { payment } from 'mppx/express'
  *
- * const mppx = Mppx.create({ methods: [tempo()] })
+ * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
  *
  * const app = express()
  * app.get('/premium', payment(mppx.charge, { amount: '1' }), (req, res) => {

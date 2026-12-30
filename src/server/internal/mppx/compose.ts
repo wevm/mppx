@@ -53,10 +53,12 @@ import type {
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { Mppx, tempo, stripe } from 'mppx/server'
  *
+ * const store = Store.memory()
  * const mppx = Mppx.create({
- *   methods: [tempo(), stripe()],
+ *   methods: [tempo({ store }), stripe({ store })],
  *   secretKey: process.env.PAYMENT_SECRET_KEY,
  * })
  *

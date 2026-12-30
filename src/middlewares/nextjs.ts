@@ -17,9 +17,10 @@ export namespace Mppx {
    * @example
    * ```ts
    * // app/api/premium/route.ts
+   * import { Store } from 'mppx'
    * import { Mppx, tempo } from 'mppx/nextjs'
    *
-   * const mppx = Mppx.create({ methods: [tempo()] })
+   * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
    *
    * export const GET = mppx.charge({ amount: '1' })(() =>
    *   Response.json({ data: 'paid content' }),
@@ -44,10 +45,11 @@ export namespace Mppx {
  * @example
  * ```ts
  * // app/api/premium/route.ts
+ * import { Store } from 'mppx'
  * import { Mppx } from 'mppx/server'
  * import { payment } from 'mppx/nextjs'
  *
- * const mppx = Mppx.create({ methods: [tempo()] })
+ * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
  *
  * export const GET = payment(mppx.charge, { amount: '1' }, () =>
  *   Response.json({ data: 'paid content' }),

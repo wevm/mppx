@@ -452,6 +452,7 @@ async function createHarness(options?: {
   const payment = Mppx_server.create({
     methods: [
       tempo_server.charge({
+        store: Store.memory(),
         account: accounts[0],
         currencies: [asset],
         chainId: testClient.chain.id,

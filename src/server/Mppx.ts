@@ -101,10 +101,11 @@ export const reservedMppxKeys: ReadonlySet<ReservedKey> = new Set(reservedMppxKe
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { Mppx, tempo } from 'mppx/server'
  *
  * const payment = Mppx.create({
- *   methods: [tempo()],
+ *   methods: [tempo({ store: Store.memory() })],
  *   secretKey: process.env.PAYMENT_SECRET_KEY,
  * })
  * ```

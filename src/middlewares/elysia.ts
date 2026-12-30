@@ -29,9 +29,10 @@ export namespace Mppx {
    * @example
    * ```ts
    * import { Elysia } from 'elysia'
+   * import { Store } from 'mppx'
    * import { Mppx, tempo } from 'mppx/elysia'
    *
-   * const mppx = Mppx.create({ methods: [tempo()] })
+   * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
    *
    * const app = new Elysia()
    *   .guard(
@@ -61,10 +62,11 @@ export namespace Mppx {
  * @example
  * ```ts
  * import { Elysia } from 'elysia'
+ * import { Store } from 'mppx'
  * import { Mppx } from 'mppx/server'
  * import { payment } from 'mppx/elysia'
  *
- * const mppx = Mppx.create({ methods: [tempo()] })
+ * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
  *
  * const app = new Elysia()
  *   .guard(

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test, vi } from 'vp/test'
 import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
 
+import * as Store from '../Store.js'
 import * as x402_ChallengeBrand from '../x402/internal/ChallengeBrand.js'
 import * as MethodChallenge from './internal/MethodChallenge.js'
 
@@ -1519,6 +1520,7 @@ describe('createCredential', () => {
 const server = Mppx_server.create({
   methods: [
     tempo_server.charge({
+      store: Store.memory(),
       chainId: client.chain.id,
       currencies: [asset],
       getClient: () => client,

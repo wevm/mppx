@@ -12,6 +12,7 @@ import { accounts, asset, chain, http, client as testClient } from '~test/tempo/
 
 import { adapterPaymentMetaKey } from '../../client/internal/protocols/Mcp.js'
 import * as McpServer_transport from '../../server/internal/mcpSdk.js'
+import * as Store from '../../Store.js'
 import * as McpClient from './McpClient.js'
 
 const realm = 'api.example.com'
@@ -50,6 +51,7 @@ describe('McpClient.wrap', () => {
   const mppxServer = Mppx_server.create({
     methods: [
       tempo_server.charge({
+        store: Store.memory(),
         chainId: testClient.chain.id,
         getClient: () => testClient,
       }),
@@ -201,7 +203,11 @@ describe('McpClient.wrap', () => {
 
   test('error: throws when method not found', async () => {
     const challenge = Challenge.fromMethod(
-      tempo_server.charge({ chainId: testClient.chain.id, getClient: () => testClient })[0],
+      tempo_server.charge({
+        store: Store.memory(),
+        chainId: testClient.chain.id,
+        getClient: () => testClient,
+      })[0],
       {
         realm,
         secretKey,
