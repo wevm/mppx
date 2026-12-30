@@ -1075,6 +1075,99 @@ describe('superviseCloses', () => {
     expect(await store.getChannel(channelId)).toMatchObject({ closeRequestedAt: 1_700n })
   })
 
+  const voucher = { channelId, cumulativeAmount: 500n, signature: '0x1234' } as const
+  test.each([
+    { name: 'spent settled', settled: 350n, spent: 350n, voucher },
+    {
+      name: 'a voucher at the settled amount',
+      settled: 350n,
+      spent: 350n,
+      voucher: { ...voucher, cumulativeAmount: 350n },
+    },
+    { name: 'less spent than settled', settled: 500n, spent: 350n, voucher },
+    { name: 'no voucher and nothing spent', settled: 0n, spent: 0n, voucher: null },
+  ])(
+    'closeSettled closes a channel with nothing left to capture: $name',
+    async ({ settled, spent, voucher }) => {
+      const store = await seed({
+        highestVoucher: voucher,
+        highestVoucherAmount: voucher?.cumulativeAmount ?? 0n,
+        settledOnChain: settled,
+        spent,
+      })
+      mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled })
+      const closeOnChain = vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+      vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockResolvedValue({
+        logs: [closedLog(channelId, settled, 1_000n - settled)],
+      } as never)
+
+      const supervision = await superviseCloses({
+        channelIds: [channelId],
+        client: createSupervisorClient(),
+        closeSettled: true,
+        feeToken,
+        store,
+      })
+
+      expect(closeOnChain).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        descriptor,
+        settled,
+        settled,
+        '0x',
+        tip20ChannelEscrow,
+        expect.objectContaining({ account, feeToken }),
+      )
+      expect(supervision).toMatchObject({
+        closed: 1,
+        complete: true,
+        channels: [{ channelId, outcome: 'closed', txHash }],
+      })
+      expect(await store.getChannel(channelId)).toMatchObject({
+        closeRequestedAt: 0n,
+        deposit: 0n,
+        finalized: true,
+        highestVoucher: voucher,
+        settledOnChain: settled,
+        spent,
+      })
+    },
+  )
+
+  test('closeSettled still captures spend above the settled amount with the voucher', async () => {
+    const store = await seed()
+    mockStates({ closeRequestedAt: 1_700, deposit: 1_000n, settled: 100n })
+    const closeOnChain = vi.spyOn(Chain, 'closeOnChain').mockResolvedValue(txHash)
+    vi.spyOn(Chain, 'waitForSuccessfulReceipt').mockResolvedValue({
+      logs: [closedLog(channelId, 350n, 650n)],
+    } as never)
+
+    await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      closeSettled: true,
+      store,
+    })
+
+    expect(closeOnChain.mock.calls[0]!.slice(2, 5)).toEqual([500n, 350n, '0x1234'])
+  })
+
+  test('closeSettled leaves a channel without a close request open', async () => {
+    const store = await seed({ settledOnChain: 350n })
+    mockStates({ closeRequestedAt: 0, deposit: 1_000n, settled: 350n })
+    const closeOnChain = vi.spyOn(Chain, 'closeOnChain')
+
+    const supervision = await superviseCloses({
+      channelIds: [channelId],
+      client: createSupervisorClient(),
+      closeSettled: true,
+      store,
+    })
+
+    expect(supervision.channels).toEqual([{ channelId, outcome: 'open' }])
+    expect(closeOnChain).not.toHaveBeenCalled()
+  })
+
   test.each([
     ['closed', 350n],
     ['unrecovered', 100n],
