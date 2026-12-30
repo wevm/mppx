@@ -405,21 +405,11 @@ export function composeHandlers(
         })
       }
 
-      const acceptPayment = input.headers.get(Constants.Headers.acceptPayment)
-      if (!acceptPayment) return entries
-
-      try {
-        const ranked = AcceptPayment.rank(
-          entries.map((entry) => entry.challenge),
-          AcceptPayment.parse(acceptPayment),
-        )
-        if (ranked.length === 0) return entries
-
-        const entriesById = new Map(entries.map((entry) => [entry.challenge.id, entry] as const))
-        return ranked.map((challenge) => entriesById.get(challenge.id)!)
-      } catch {
-        return entries
-      }
+      const entriesByChallenge = new Map(entries.map((entry) => [entry.challenge, entry] as const))
+      return AcceptPayment.negotiate(
+        [...entriesByChallenge.keys()],
+        input.headers.get(Constants.Headers.acceptPayment),
+      ).map((challenge) => entriesByChallenge.get(challenge)!)
     })()
 
     const challengeResponses = offers.map((result) => result.challenge as Response)
