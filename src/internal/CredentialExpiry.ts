@@ -35,6 +35,12 @@ export function register<const method extends object>(
   return Object.assign(method, { [graceKey]: registration })
 }
 
+/** Removes the grace `method` got from a configured method it was copied from. */
+export function unregister<const method extends object>(method: method): method {
+  delete (method as { [graceKey]?: Registration })[graceKey]
+  return method
+}
+
 function getRegistration(method: object | undefined) {
   return (method as { [graceKey]?: Registration } | undefined)?.[graceKey]
 }
@@ -70,7 +76,15 @@ export function assert(credential: Credential.Credential, graceMs: number | unde
   }
 }
 
-/** Asserts the credential has not expired, allowing the grace `method` registered for it. */
+/**
+ * Asserts the credential has not expired, allowing the grace `method` registered for it. The grace
+ * is only asked for once the credential has expired.
+ */
 export function assertFor(method: object | undefined, credential: Credential.Credential): void {
-  assert(credential, getGraceMs(method, credential))
+  try {
+    assert(credential, undefined)
+  } catch (error) {
+    if (!(error instanceof PaymentExpiredError)) throw error
+    assert(credential, getGraceMs(method, credential))
+  }
 }

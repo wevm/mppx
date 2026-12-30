@@ -807,6 +807,9 @@ export function charge<const parameters extends charge.Parameters>(
   type Defaults = charge.DeriveDefaults<parameters>
   const method = Method.toServer<typeof Methods.charge, Defaults>(Methods.charge, {
     canOffer: parameters.canOffer,
+    ...(credentialGraceMs > 0 && {
+      credentialGrace: ({ credential }) => graceMsFor(credential),
+    }),
     defaults: {
       machineTokenEnabled,
       amount,
@@ -1566,7 +1569,6 @@ export function charge<const parameters extends charge.Parameters>(
       }
     },
   })
-  CredentialExpiry.register(method, graceMsFor, { issue: credentialGraceMs > 0 })
   if (!relay)
     PaymentReplay.register(method, async ({ capturedRequest, credential, take }) => {
       const payload = Methods.charge.schema.credential.payload.safeParse(credential.payload)
