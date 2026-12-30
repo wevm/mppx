@@ -1,7 +1,6 @@
 import * as Challenge from './Challenge.js'
 import * as Credential from './Credential.js'
 import * as Errors from './Errors.js'
-import * as ChallengeMeta from './internal/challengeMeta.js'
 import * as CredentialExpiry from './internal/CredentialExpiry.js'
 import type * as Html from './internal/html/config.js'
 import type { DeepReadonly, ExactPartial, LooseOmit, MaybePromise } from './internal/types.js'
@@ -417,23 +416,6 @@ export type ValidateFn<method extends Method> = (
   parameters: ValidateContext<method>,
 ) => Promise<Validation<method>>
 
-/**
- * Time, in epoch milliseconds, from which no server accepts a Credential for `challenge` again: its
- * expiry plus the `credentialGraceMs` its {@link toServer} method issued it with. `tempo.charge` keeps
- * its own records.
- *
- * Keep the record of a used payment until then, and refuse the Credential when you write that record
- * at or after this time: a request accepted before it may get there only once the record is gone.
- */
-export function redeemableUntil(
-  challenge: Pick<Challenge.Challenge, 'expires' | 'meta' | 'opaque'>,
-): number {
-  const expires = Date.parse(challenge.expires ?? '')
-  if (Number.isNaN(expires))
-    throw new Errors.InvalidChallengeError({ reason: 'missing or malformed expires field' })
-  return expires + (ChallengeMeta.expiryGraceMs(challenge) ?? 0)
-}
-
 /** Terminal payment function for a single method. */
 export type BroadcastFn<method extends Method> = (
   parameters: VerifyContext<method>,
@@ -760,18 +742,18 @@ export declare namespace toServer {
      * for a payment made in time whose Credential arrives late, such as a transaction the payer sent
      * itself that was slow to confirm.
      *
-     * mppx doesn't check when the payment was made. `validate` or `broadcast` must prove that it
-     * completed before `credential.challenge.expires`. `broadcast` must record it as used until
-     * `Method.redeemableUntil(credential.challenge)` and refuse it from then on. They can also refuse a Credential sooner, by
-     * throwing a `PaymentExpiredError`.
+     * mppx doesn't check the payment. `validate` or `broadcast` must prove that it completed before
+     * `credential.challenge.expires`, and must refuse one already used. Keep the record of a used
+     * payment for as long as any Challenge could accept it, not only the one it was used with: for
+     * good, unless each payment is tied to a single Challenge. Share it between every server and
+     * composed method that accepts the same payment.
+     *
+     * They can also refuse a Credential before the grace ends, by throwing a `PaymentExpiredError`.
      *
      * Only a Challenge issued with this option set gets a grace, and never a longer one than it was
      * issued with: `Mppx` and `Challenge.fromMethod`, given this method, bind the length in the
      * Challenge's HMAC-bound `opaque` metadata (`_mppx_expiry_grace`). Lowering it also shortens the
      * grace of Challenges already issued.
-     *
-     * Methods a route composes with the same terms must share their record of used payments: once this
-     * option changes on one, another may get the Credentials of Challenges already issued.
      *
      * Not supported on routes with `settle: 'after-handler'`.
      *

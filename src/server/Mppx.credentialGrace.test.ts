@@ -145,21 +145,15 @@ describe('credentialGraceMs', () => {
     },
   )
 
-  test('behavior: records kept until redeemableUntil outlast the grace of every server', async () => {
-    const used = new Map<string, number>()
-    let validating: Promise<void> | undefined
+  test('behavior: a kept record refuses the payment with another Challenge and on another server', async () => {
+    const used = new Set<string>()
     /** Servers that share a secret key and a record of used payments, but not their grace. */
-    const server = (credentialGraceMs: number) => {
-      const redeemed = vi.fn()
-      const method = Method.toServer(deposit, {
+    const server = (credentialGraceMs: number) =>
+      Method.toServer(deposit, {
         async broadcast({ credential }) {
           const { hash } = credential.payload
-          const until = Method.redeemableUntil(credential.challenge)
-          if (until <= Date.now())
-            throw new Errors.PaymentExpiredError({ expires: credential.challenge.expires! })
-          if ((used.get(hash) ?? 0) > Date.now()) throw new Errors.CredentialReplayedError()
-          used.set(hash, until)
-          redeemed()
+          if (used.has(hash)) throw new Errors.CredentialReplayedError()
+          used.add(hash)
           return Receipt.from({
             method: 'deposit',
             reference: hash,
@@ -168,52 +162,38 @@ describe('credentialGraceMs', () => {
           })
         },
         credentialGraceMs,
-        async validate({ credential }) {
-          await validating
-          return {
-            challenge: credential.challenge,
-            credential,
-            details: {},
-            intent: 'charge',
-            method: 'deposit',
-            request: credential.challenge.request,
-          }
-        },
       })
-      return { method, redeemed }
-    }
     const [short, long] = [server(30_000), server(90_000)]
     const start = Date.now()
-    const challenge = Challenge.fromMethod(long.method, {
-      expires: Expires.minutes(1),
-      realm: 'example.com',
-      request: { amount: '1', currency: 'usd', recipient: 'addr-1' },
-      secretKey: 'credential-grace-secret-key-of-32-bytes',
-    })
-    expect(Method.redeemableUntil(challenge)).toBe(start + 150_000)
-    const credential = Credential.from({ challenge, payload: { hash: 'tx-1' } })
+    const present = () =>
+      Credential.from({
+        challenge: Challenge.fromMethod(long, {
+          expires: Expires.minutes(1),
+          realm: 'example.com',
+          request: { amount: '1', currency: 'usd', recipient: 'addr-1' },
+          secretKey: 'credential-grace-secret-key-of-32-bytes',
+        }),
+        payload: { hash: 'tx-1' },
+      })
+    const first = present()
+    vi.setSystemTime(start + 30_000)
+    const second = present()
 
     vi.setSystemTime(start + 59_000)
-    await Method.broadcastCredential([short.method], credential)
-    for (const elapsed of [91_000, 149_999]) {
-      vi.setSystemTime(start + elapsed)
-      await expect(Method.broadcastCredential([long.method], credential)).rejects.toBeInstanceOf(
-        Errors.CredentialReplayedError,
-      )
-    }
-    // A request accepted in time, whose validation outlasts the record.
-    let finish = () => {}
-    validating = new Promise((resolve) => (finish = resolve))
-    const late = Method.broadcastCredential([long.method], credential)
-    vi.setSystemTime(start + 150_000)
-    finish()
-    await expect(late).rejects.toMatchObject({ type: paymentExpired })
+    await Method.broadcastCredential([short], first)
 
-    await expect(Method.broadcastCredential([long.method], credential)).rejects.toMatchObject({
+    vi.setSystemTime(start + 91_000)
+    await expect(Method.broadcastCredential([long], first)).rejects.toBeInstanceOf(
+      Errors.CredentialReplayedError,
+    )
+    // The first Challenge can no longer be redeemed, but the second still accepts the payment.
+    vi.setSystemTime(start + 151_000)
+    await expect(Method.broadcastCredential([long], first)).rejects.toMatchObject({
       type: paymentExpired,
     })
-    expect(short.redeemed).toHaveBeenCalledOnce()
-    expect(long.redeemed).not.toHaveBeenCalled()
+    await expect(Method.broadcastCredential([long], second)).rejects.toBeInstanceOf(
+      Errors.CredentialReplayedError,
+    )
   })
 
   test('behavior: gives no grace to a Challenge issued without the option', async () => {
