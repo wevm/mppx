@@ -1,5 +1,24 @@
 # mppx
 
+## 0.25.0
+
+### Minor Changes
+
+- d22a972: Made x402 an opt-in client protocol. `Transport.http()` now speaks MPP and MCP only; pass `Transport.http({ protocols: [x402.protocol()] })` with `protocol` from `mppx/x402` to `Mppx.create` or `Fetch.from` to let a client pay x402 offers. `Spend.readReceipt(response)` reads an x402 `PAYMENT-RESPONSE` only when given that transport as its second argument. Core client modules no longer import `mppx/x402`: spending limits, offer matching and receipts reach x402 through the challenge origin and the transport.
+
+### Patch Changes
+
+- 1707802: Bound a Credential to its route in one server function that runs before any method-specific verification, and made the evm charge verify against the route's request instead of the Credential's echo. A Credential issued for a route with a different `externalId` is now rejected for `evm` and `stripe` charges.
+- 2b61fb1: Added a `closeSettled` option to `tempo.superviseCloses`, which answers a payer's close request on a channel with nothing left to collect, so the payer gets its deposit back without waiting to withdraw.
+- 7391487: Added a `credentialGraceMs` option to `Method.toServer`, so a custom method can accept a Credential for a payment made in time but presented after its Challenge expires.
+- 970c79d: Added `maxPayments` and `maxResends` to `McpClient.wrap` and its `callTool` options, limiting how many new Credentials one tool call may create and how often it may send one again. A call over a limit ends with a `PaymentLimitExceededError` whose `reason` is `count`.
+- 90cfcf6: Added `AcceptPayment.negotiate` to `mppx/server`, which orders Challenges a server built itself by a request's `Accept-Payment` header, as `Mppx.compose` does.
+- b5b2897: Fixed `tempo.charge` to settle a retry of its own broadcast whose outcome was unknown when that transaction has since landed and no longer simulates, instead of refusing it as a replay. If that transaction's receipt reverted, validation now refuses it. A broadcast whose receipt reverted also deletes its broadcast record, and a retry that took over an earlier broadcast's pending sponsor budget reservation keeps it reserved when it fails before sending.
+- 8780fe1: Fixed composed routes rejecting a Credential that no offer accepts, such as a session top-up posted with a Challenge issued for `GET`, with the first offer's Challenge. The offer with the Credential's terms now rejects it, so the retry Challenge is in the Credential's currency and a session top-up in any offered currency succeeds.
+- ae5d8ce: Moved the RFC 9110 auth-param parsing for `WWW-Authenticate`, `Authorization`, `Payment-Receipt` and `Accept-Payment` into one shared tokenizer module. Header parsing behavior is unchanged.
+- 2141cd7: Added `Amount` and `Address` types that parse amounts and addresses once at the boundary, and used them in the Tempo and Stripe charge paths. Amount conversions floor, and malformed amount strings in a Challenge are rejected instead of coerced. A Stripe crypto rail now refuses a quoted amount that isn't atomic digits before payment, instead of settling it and failing to record the PaymentIntent.
+- 1ba4fc9: Added a one-time warning when a Tempo server's explicit `currencies` list leaves out OUSD on mainnet. Changed the migration guide and the removed `currency` option's error to show how to accept OUSD alongside the existing token.
+
 ## 0.24.3
 
 ### Patch Changes
