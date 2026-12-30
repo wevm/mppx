@@ -427,16 +427,20 @@ export function track(
       return value
     },
     (error) => {
-      if (
-        !FundsMoved.isNotMoved(error) &&
-        (error instanceof ZoneSettlementPendingError ||
-          error instanceof BroadcastOutcomeUnknownError ||
-          FundsMoved.has(error))
-      )
-        settlement.commit()
+      if (mayHaveMovedFunds(error)) settlement.commit()
       else settlement.release()
       throw error
     },
+  )
+}
+
+/** Whether funds may have moved although creating a credential failed with `error`. */
+export function mayHaveMovedFunds(error: unknown): boolean {
+  return (
+    !FundsMoved.isNotMoved(error) &&
+    (error instanceof ZoneSettlementPendingError ||
+      error instanceof BroadcastOutcomeUnknownError ||
+      FundsMoved.has(error))
   )
 }
 

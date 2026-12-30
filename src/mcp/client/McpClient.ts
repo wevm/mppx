@@ -193,8 +193,9 @@ export declare namespace wrap {
   type CallLimits = {
     /**
      * Most new Credentials one tool call may create, whatever they pay: a zero-amount proof counts,
-     * as does a Credential `onChallenge` returns. `0` pays nothing. Unlike `maxPayment`, it bounds
-     * how many payments a call makes, not their amount.
+     * as does a Credential `onChallenge` returns. One that couldn't be created counts only if funds may
+     * have moved. `0` pays nothing. Unlike `maxPayment`, it bounds how many payments a call makes,
+     * not their amount.
      * @default undefined (no limit of its own)
      */
     maxPayments?: number | undefined
@@ -305,13 +306,16 @@ type Payment = {
    */
   credential?: string | undefined
   lifecycle: PaymentLifecycle.Lifecycle
-  /** New Credentials created in the call, counted against `maxPayments`. */
+  /**
+   * New Credentials created in the call, or that failed to be created after funds may have moved,
+   * counted against `maxPayments`.
+   */
   payments: number
   /** Credentials sent again in the call, counted against `maxResends`. */
   resends: number
   /** The offer selected for the Credential sent last, which payment-outcome-unknown doesn't offer again. */
   selected?: AcceptPayment.ChallengeCandidate<Method.AnyClient> | undefined
-  /** Credentials sent in the call, by the ID and terms of the Challenge each pays. */
+  /** Credentials sent in the call and not refused, by the ID and terms of the Challenge each pays. */
   sent: Map<string, string>
 }
 
@@ -401,18 +405,17 @@ function createPaymentAwareCallTool<methods extends Methods>(
     // After payment-expired or payment-outcome-unknown, the Credential sent last goes again. So does
     // the one sent for an unchanged Challenge when the call has limits, unless the server refused it.
     const limited = call.maxPayments !== undefined || call.maxResends !== undefined
+    if (refusesCredential(round))
+      for (const [offer, credential] of payment.sent)
+        if (credential === payment.credential) payment.sent.delete(offer)
     const resend = lifecycle.state.resendOnly
       ? payment.credential
-      : limited && !refusesCredential(round)
+      : limited
         ? payment.sent.get(SpendGate.identity(selected.challenge))
         : undefined
     const assertPayments = () => {
       if (payment.payments >= (call.maxPayments ?? Infinity))
         throw limitReached('maxPayments', payment, round)
-    }
-    const countPayment = () => {
-      assertPayments()
-      payment.payments++
     }
     // Checked before any hook runs or a Credential is created.
     if (resend === undefined) assertPayments()
@@ -426,20 +429,35 @@ function createPaymentAwareCallTool<methods extends Methods>(
     // mppx's own Credential for this Challenge, created at most once: the first call's context
     // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
     let own: Promise<string> | undefined
+    // Counted once it exists or may have moved funds, so `onChallenge` may replace one that failed.
+    let ownCounted = false
+    const countOwn = () => {
+      if (!ownCounted) payment.payments++
+      ownCounted = true
+    }
     const createOwn = (context: unknown = call.context) => {
       own ??= PaymentLifecycle.createCredential(lifecycle, selection, async (create) => {
-        countPayment()
-        return spend.track(
-          (constraints, markFundsMoved) =>
-            createCredential(create, selected.challenge, {
-              constraints,
-              context,
-              method: selected.method,
-              onPending: markFundsMoved,
-              signal,
-            }),
-          context,
-        )
+        try {
+          const credential = await spend.track(
+            (constraints, markFundsMoved) =>
+              createCredential(create, selected.challenge, {
+                constraints,
+                context,
+                method: selected.method,
+                onPending: () => {
+                  countOwn()
+                  markFundsMoved()
+                },
+                signal,
+              }),
+            context,
+          )
+          countOwn()
+          return credential
+        } catch (error) {
+          if (SpendGate.mayHaveMovedFunds(error)) countOwn()
+          throw error
+        }
       })
       return own
     }
@@ -466,7 +484,8 @@ function createPaymentAwareCallTool<methods extends Methods>(
         isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
         // Only offers with the echoed id can match, so the rest are never serialized.
         if (!isOwn) {
-          countPayment()
+          assertPayments()
+          payment.payments++
           await spend.commitReplacement(
             credential,
             challenges.filter((challenge) => challenge.id === parsed.challenge.id),

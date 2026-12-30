@@ -1152,6 +1152,77 @@ describe('MCP client per-call limits', () => {
     expect(sent).toHaveLength(1)
   })
 
+  test('behavior: a Credential that could not be created counts only if funds may have moved', async () => {
+    const replacement = Credential.serialize({
+      challenge: a,
+      payload: { signature: '0x', type: 'transaction' },
+    })
+    for (const { error, sends } of [
+      { error: new Error('insufficient balance'), sends: 1 },
+      { error: new ZoneSettlementPendingError({ challengeId: 'a', zoneId: 3 }), sends: 0 },
+    ]) {
+      const { createCredential, mcp, sent } = setup([{ challenges: [a] }], {
+        maxPayments: 1,
+        onChallenge: async (_challenge, { createCredential }) =>
+          createCredential().catch(() => replacement),
+      })
+      createCredential.mockRejectedValue(error)
+
+      const result = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+      expect(sent).toHaveLength(sends)
+      if (sends === 0) expect(result).toMatchObject({ limit: 'maxPayments' })
+    }
+  })
+
+  test('error: a Credential created and one onChallenge returns instead count as two', async () => {
+    const { createCredential, mcp, sent } = setup([{ challenges: [a] }], {
+      maxPayments: 1,
+      onChallenge: async (challenge, { createCredential }) => {
+        await createCredential()
+        return Credential.serialize({
+          challenge,
+          payload: { signature: '0x', type: 'transaction' },
+        })
+      },
+    })
+
+    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
+      limit: 'maxPayments',
+    })
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(0)
+  })
+
+  test('behavior: a refused Credential is not sent again in a later round', async () => {
+    const answers = [
+      { challenges: [a] },
+      { challenges: [b], problem: problem('verification-failed') },
+      { challenges: [a] },
+    ]
+    const { mcp, sent } = setup(answers, { maxPayments: 2 })
+    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
+      limit: 'maxPayments',
+    })
+    expect(sent.map(({ payload }) => payload.signature)).toEqual(['0x1', '0x2'])
+  })
+
+  test('behavior: refusing one Credential still allows resending another', async () => {
+    const { createCredential, mcp, sent } = setup(
+      [
+        { challenges: [a] },
+        { challenges: [b] },
+        { challenges: [a], problem: problem('verification-failed') },
+      ],
+      { maxPayments: 2, maxResends: 1 },
+    )
+
+    await mcp.callTool({ name: 'paid_tool' })
+
+    expect(createCredential).toHaveBeenCalledTimes(2)
+    expect(sent.map(({ payload }) => payload.signature)).toEqual(['0x1', '0x2', '0x1'])
+  })
+
   test('behavior: per-call limits override configured ones, and each call counts afresh', async () => {
     const { createCredential, mcp, sent } = setup(
       [{ challenges: [a] }, { challenges: [b] }, { challenges: [a] }, { challenges: [b] }],
