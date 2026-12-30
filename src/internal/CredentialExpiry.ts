@@ -16,6 +16,11 @@ type Registration = {
   grace: GraceFn
   /** Whether challenges this method issues carry the expiry grace marker. */
   issue: boolean
+  /**
+   * Longest grace in milliseconds, bound into the marker of the challenges this method issues. A
+   * credential then gets no more than its challenge was issued with. Without it, `grace` alone decides.
+   */
+  maxMs?: number | undefined
 }
 
 // A symbol-keyed property survives the spreads that copy and configure methods.
@@ -29,9 +34,9 @@ const graceKey = Symbol.for('mppx.credentialExpiryGrace')
 export function register<const method extends object>(
   method: method,
   grace: GraceFn,
-  options: { issue: boolean },
+  options: Omit<Registration, 'grace'>,
 ): method {
-  const registration: Registration = { grace, issue: options.issue }
+  const registration: Registration = { grace, ...options }
   return Object.assign(method, { [graceKey]: registration })
 }
 
@@ -45,17 +50,18 @@ function getRegistration(method: object | undefined) {
   return (method as { [graceKey]?: Registration } | undefined)?.[graceKey]
 }
 
-/** Whether challenges `method` issues carry the expiry grace marker. */
-export function issuesGrace(method: object | undefined): boolean {
-  return getRegistration(method)?.issue === true
+/** The grace challenges `method` issues are marked for: a bound length, one without a length, or none. */
+export function issuedGrace(method: object | undefined): boolean | number {
+  const registration = getRegistration(method)
+  return registration?.issue === true && (registration.maxMs ?? true)
 }
 
-/** Whether `method` issues challenges with the expiry grace marker just as `challenge` was issued. */
-export function sameGrace(
+/** Whether `method` marks the challenges it issues exactly as `challenge` is marked. */
+export function issuesSameGrace(
   method: object | undefined,
   challenge: Credential.Credential['challenge'],
 ): boolean {
-  return issuesGrace(method) === ChallengeMeta.hasExpiryGrace(challenge)
+  return ChallengeMeta.matchesExpiryGrace(challenge, issuedGrace(method))
 }
 
 /** Challenge metadata for a challenge `method` issues: with the expiry grace marker or without it. */
@@ -63,7 +69,7 @@ export function issuanceMeta(
   method: object | undefined,
   meta: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
-  return ChallengeMeta.withExpiryGrace(meta, issuesGrace(method))
+  return ChallengeMeta.withExpiryGrace(meta, issuedGrace(method))
 }
 
 /**
@@ -71,8 +77,13 @@ export function issuanceMeta(
  * None for a challenge issued without the expiry grace marker.
  */
 export function getGraceMs(method: object | undefined, credential: Credential.Credential) {
+  const registration = getRegistration(method)
+  if (registration?.maxMs !== undefined) {
+    const issuedMs = ChallengeMeta.expiryGraceMs(credential.challenge)
+    return issuedMs === undefined ? undefined : Math.min(registration.maxMs, issuedMs)
+  }
   if (!ChallengeMeta.hasExpiryGrace(credential.challenge)) return undefined
-  return getRegistration(method)?.grace(credential)
+  return registration?.grace(credential)
 }
 
 /**
@@ -89,15 +100,7 @@ export function assert(credential: Credential.Credential, graceMs: number | unde
   }
 }
 
-/**
- * Asserts the credential has not expired, allowing the grace `method` registered for it. The grace
- * is only asked for once the credential has expired.
- */
+/** Asserts the credential has not expired, allowing the grace `method` registered for it. */
 export function assertFor(method: object | undefined, credential: Credential.Credential): void {
-  try {
-    assert(credential, undefined)
-  } catch (error) {
-    if (!(error instanceof PaymentExpiredError)) throw error
-    assert(credential, getGraceMs(method, credential))
-  }
+  assert(credential, getGraceMs(method, credential))
 }

@@ -1697,17 +1697,17 @@ describe('x402 evm charge with settle: after-handler', () => {
     expect(reached).toEqual(['verify'])
   })
 
-  test('refuses a method with a credentialGrace', () => {
+  test('refuses a method with credentialGraceMs', () => {
     const { facilitator } = createFacilitator()
     const [charge] = [
       evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
     ].flat()
-    const method = Method.toServer(charge!, { ...charge, credentialGrace: () => 30_000 } as never)
+    const method = Method.toServer(charge!, { ...charge, credentialGraceMs: 30_000 } as never)
     const mppx = Mppx.create({ methods: [method], secretKey }) as unknown as {
       evm: { charge(options: object): unknown }
     }
     expect(() => mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })).toThrow(
-      "settle: 'after-handler' doesn't support credentialGrace.",
+      "settle: 'after-handler' doesn't support credentialGraceMs.",
     )
   })
 

@@ -259,8 +259,8 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
           `${method.name}/${method.intent} can't settle after the handler: settle: 'after-handler' supports evm charges settled by an x402 facilitator only.`,
         )
       // A Credential stays claimed only until its Challenge expires.
-      if (CredentialExpiry.issuesGrace(method))
-        throw new TypeError("settle: 'after-handler' doesn't support credentialGrace.")
+      if (CredentialExpiry.issuedGrace(method) !== false)
+        throw new TypeError("settle: 'after-handler' doesn't support credentialGraceMs.")
       // The HTTP transport, or the evm charge's own HTTP transport (`evm-http`).
       if (transport.name !== 'http' && transport.name !== 'evm-http')
         throw new TypeError("settle: 'after-handler' needs the HTTP transport.")
@@ -761,13 +761,12 @@ export function createMethodFn(parameters: createMethodFn.Parameters): createMet
       try {
         CredentialExpiry.assertFor(method, credential)
       } catch (error) {
-        if (!(error instanceof Errors.PaymentError)) throw error
         if (
           !recoverable ||
           !(error instanceof Errors.PaymentExpiredError) ||
           !(await PaymentReplay.recover(method, { capturedRequest, credential, take: false }))
         )
-          return rejectExpiry(error)
+          return rejectExpiry(error as Errors.PaymentError)
         expired = error
       }
       // Validate payload structure against method schema

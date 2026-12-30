@@ -1,6 +1,7 @@
 import * as Challenge from './Challenge.js'
 import * as Credential from './Credential.js'
 import * as Errors from './Errors.js'
+import * as ChallengeMeta from './internal/challengeMeta.js'
 import * as CredentialExpiry from './internal/CredentialExpiry.js'
 import type * as Html from './internal/html/config.js'
 import type { DeepReadonly, ExactPartial, LooseOmit, MaybePromise } from './internal/types.js'
@@ -416,10 +417,19 @@ export type ValidateFn<method extends Method> = (
   parameters: ValidateContext<method>,
 ) => Promise<Validation<method>>
 
-/** Returns how many milliseconds after its Challenge expires a method still accepts a Credential. */
-export type CredentialGraceFn<method extends Method> = (
-  parameters: Pick<VerifyContext<method>, 'credential'>,
-) => number | undefined
+/**
+ * Time, in epoch milliseconds, from which no server accepts a Credential for `challenge` again: its
+ * expiry plus the `credentialGraceMs` its {@link toServer} method issued it with. Keep the record of a
+ * payment it was redeemed with until then. `tempo.charge` keeps its own records.
+ */
+export function redeemableUntil(
+  challenge: Pick<Challenge.Challenge, 'expires' | 'meta' | 'opaque'>,
+): number {
+  const expires = Date.parse(challenge.expires ?? '')
+  if (Number.isNaN(expires))
+    throw new Errors.InvalidChallengeError({ reason: 'missing or malformed expires field' })
+  return expires + (ChallengeMeta.expiryGraceMs(challenge) ?? 0)
+}
 
 /** Terminal payment function for a single method. */
 export type BroadcastFn<method extends Method> = (
@@ -644,7 +654,7 @@ export function toServer<
     alias,
     authorize,
     canOffer,
-    credentialGrace,
+    credentialGraceMs = 0,
     defaults,
     extensions,
     html,
@@ -657,6 +667,10 @@ export function toServer<
     validate,
   } = options
   if (typeof broadcast !== 'function') throw new TypeError(missingBroadcastMessage(method, options))
+  if (!Number.isSafeInteger(credentialGraceMs) || credentialGraceMs < 0)
+    throw new TypeError(
+      `${method.name}/${method.intent}: credentialGraceMs must be a non-negative integer.`,
+    )
   assertNoOnPaymentSuccess(`${method.name}/${method.intent}`, options)
   // A configured server method passed as the base keeps none of its internal payment recorder.
   const { onPaymentSuccess: _onPaymentSuccess, ...base } = method as method & {
@@ -678,24 +692,11 @@ export function toServer<
     transport,
     validate,
   } as Server<method, defaults, transportOverride, extensions, toServer.Alias<options>>
-  if (!credentialGrace) return CredentialExpiry.unregister(server)
-  return CredentialExpiry.register(
-    server,
-    (credential) => {
-      let payload: unknown
-      try {
-        payload = method.schema.credential.payload.parse(credential.payload)
-      } catch {
-        // An invalid payload gets no grace, so it is refused as expired.
-        return undefined
-      }
-      const graceMs = credentialGrace({
-        credential: { ...credential, payload },
-      } as Parameters<CredentialGraceFn<method>>[0])
-      return Number.isFinite(graceMs) ? graceMs : undefined
-    },
-    { issue: true },
-  )
+  if (credentialGraceMs === 0) return CredentialExpiry.unregister(server)
+  return CredentialExpiry.register(server, () => credentialGraceMs, {
+    issue: true,
+    maxMs: credentialGraceMs,
+  })
 }
 
 /**
@@ -754,27 +755,23 @@ export declare namespace toServer {
     /**
      * How long, in milliseconds, after its Challenge expires the method still accepts a Credential:
      * for a payment made in time whose Credential arrives late, such as a transaction the payer sent
-     * itself that was slow to confirm. `undefined`, `0` or a non-finite number gives it none. Runs only
-     * for an expired Credential, with its payload parsed by the method's schema.
+     * itself that was slow to confirm.
      *
      * mppx doesn't check when the payment was made. `validate` or `broadcast` must prove that it
-     * completed before `credential.challenge.expires`. They must also keep refusing a payment already used
-     * until the longest grace that any server with the same secret key gives has ended: a Challenge
-     * says that it has a grace, not how long. Keep records for the new length before you lengthen
-     * a grace.
+     * completed before `credential.challenge.expires`, and must keep refusing a payment already used
+     * until `Method.redeemableUntil(credential.challenge)`. They can also refuse a Credential sooner, by
+     * throwing a `PaymentExpiredError`.
      *
-     * When a route composes offers with the same terms, the first one whose Challenges are marked
-     * like the Credential's decides, with its own grace.
-     *
-     * Only a Challenge issued with this option set gets a grace: `Mppx` and `Challenge.fromMethod`,
-     * given this method, mark the Challenge in its HMAC-bound `opaque` metadata
-     * (`_mppx_expiry_grace`).
+     * Only a Challenge issued with this option set gets a grace, and never a longer one than it was
+     * issued with: `Mppx` and `Challenge.fromMethod`, given this method, bind the length in the
+     * Challenge's HMAC-bound `opaque` metadata (`_mppx_expiry_grace`). Lowering it also shortens the
+     * grace of Challenges already issued.
      *
      * Not supported on routes with `settle: 'after-handler'`.
      *
-     * @default undefined (a Credential is rejected once its Challenge expires)
+     * @default 0 (a Credential is rejected once its Challenge expires)
      */
-    credentialGrace?: CredentialGraceFn<method> | undefined
+    credentialGraceMs?: number | undefined
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined

@@ -275,8 +275,8 @@ export declare namespace from {
  * If `secretKey` option is provided, the challenge ID is computed as HMAC-SHA256
  * over the canonical challenge ID input, cryptographically binding the ID to its contents.
  *
- * Pass a server method configured with `credentialGrace` (or `tempo.charge` with
- * `credentialGraceMs`) itself to mark the challenge for that grace.
+ * Pass a server method configured with `credentialGraceMs` itself to mark the challenge for that
+ * grace.
  *
  * @param intent - The method intent to validate against.
  * @param parameters - Challenge parameters (realm, request, optional expires/digest, and id if no secretKey).
@@ -323,7 +323,7 @@ export function fromMethod<const method extends Method.Method>(
     digest,
     expires,
     header,
-    // A server method with a `credentialGrace` grants it only to Challenges it marks here.
+    // A server method with `credentialGraceMs` grants it only to Challenges it marks here.
     meta: CredentialExpiry.issuanceMeta(method, meta),
   } as from.Parameters) as fromMethod.ReturnType<method>
 }

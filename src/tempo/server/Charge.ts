@@ -1566,8 +1566,6 @@ export function charge<const parameters extends charge.Parameters>(
       }
     },
   })
-  // Registered directly rather than as `credentialGrace`, so an expired Credential with an invalid
-  // payload still gets invalid-payload.
   CredentialExpiry.register(method, graceMsFor, { issue: credentialGraceMs > 0 })
   if (!relay)
     PaymentReplay.register(method, async ({ capturedRequest, credential, take }) => {
