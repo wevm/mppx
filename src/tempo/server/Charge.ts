@@ -1086,6 +1086,8 @@ export function charge<const parameters extends charge.Parameters>(
           // releases a marker that another request holds.
           let claimedFinalHash: `0x${string}` | undefined
           let reservation: SponsorBudget.Handle | undefined
+          // Set when the reservation is one an earlier broadcast of this transaction left pending.
+          let reservationResumed = false
 
           // Checks that a receipt for the signed transaction pays this Challenge.
           const assertReceiptPays = async (receipt: TransactionReceipt) => {
@@ -1319,6 +1321,9 @@ export function charge<const parameters extends charge.Parameters>(
                 expiresAt,
                 expires ? Date.parse(expires) : Number.MAX_SAFE_INTEGER,
               )
+              // The same Credential sent again after an unknown outcome takes over the
+              // reservation its earlier broadcast left pending.
+              reservationResumed = await isOwnBroadcast(store, finalHash, challenge.id)
               if (sponsorBudgetStore)
                 reservation = await SponsorBudget.reserve(sponsorBudgetStore, {
                   chainId: reservationChainId,
@@ -1330,9 +1335,7 @@ export function charge<const parameters extends charge.Parameters>(
                   maxReservations: maxInFlightReservations,
                   maxTotalFee: maxInFlightTotalFee,
                   owner: globalThis.crypto.randomUUID(),
-                  // The same Credential sent again after an unknown outcome takes over the
-                  // reservation its earlier broadcast left pending.
-                  resume: await isOwnBroadcast(store, finalHash, challenge.id),
+                  resume: reservationResumed,
                   sponsor,
                   transactionHash: finalHash,
                   waitUntil,
@@ -1533,8 +1536,9 @@ export function charge<const parameters extends charge.Parameters>(
             if (reservation) {
               try {
                 // A broadcast transaction may still land, so its fee stays reserved
-                // until reconciliation observes a receipt or the reservation expires.
-                if (broadcastAttempted)
+                // until reconciliation observes a receipt or the reservation expires. That
+                // includes an earlier attempt's broadcast whose reservation this one resumed.
+                if (broadcastAttempted || reservationResumed)
                   await SponsorBudget.transition(sponsorBudgetStore!, reservation, 'pending')
                 else await SponsorBudget.release(sponsorBudgetStore!, reservation)
               } catch (budgetError) {

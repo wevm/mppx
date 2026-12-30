@@ -972,6 +972,41 @@ test('a sponsored credential sent again after an unknown outcome resumes its bud
   expect(await store.get(sponsorBudgetKey)).toBeNull()
 })
 
+test('a resumed budget reservation stays reserved when the retry fails before sending', async () => {
+  const base = Store.memory()
+  let failRecord = false
+  const store: Store.AtomicStore = {
+    ...base,
+    put: (async (key, value, options) => {
+      if (failRecord && String(key).startsWith('mppx:charge:broadcast:'))
+        throw new Error('Store unavailable')
+      return base.put(key, value, options)
+    }) as typeof base.put,
+  }
+  const { finalHash, pay, sends, sponsorBudgetKey, state } = await setup({
+    error: transportTimeout,
+    sponsored: true,
+    store,
+  })
+  const reservation = async () =>
+    (
+      (await store.get(sponsorBudgetKey as never)) as {
+        reservations?: Record<string, { phase: string }>
+      } | null
+    )?.reservations?.[finalHash().toLowerCase()]
+  state.outcome = 'missing'
+  expect((await pay()).status).toBe(402)
+  expect(sends()).toBe(1)
+  expect(await reservation()).toMatchObject({ phase: 'pending' })
+
+  // The retry resumes the reservation, then fails before it sends anything. The first broadcast
+  // can still land, so its fee stays reserved.
+  failRecord = true
+  await pay().catch(() => {})
+  expect(sends()).toBe(1)
+  expect(await reservation()).toMatchObject({ phase: 'pending' })
+})
+
 test('a client that pays only an offered Challenge does not pay again after an unknown outcome', async () => {
   // A client that knows nothing of payment-outcome-unknown signs a new payment only for a
   // Challenge the 402 offers, and the answer offers none.
