@@ -3,6 +3,7 @@ import { Mppx, stripe, tempo, Transport } from 'mppx/server'
 import { assertType, describe, expectTypeOf, test } from 'vp/test'
 
 import type * as Identity from '../identity/Types.js'
+import type { WithHandle } from './internal/mppx/types.js'
 
 const mockChargeA = Method.from({
   name: 'alpha',
@@ -350,6 +351,33 @@ describe('Mppx type tests', () => {
       {} as Awaited<HandlerReturn> as any,
     )
     expectTypeOf(_handler._internal?.offers).toMatchTypeOf<readonly unknown[] | undefined>()
+  })
+
+  test('handle returns the response a route returns, or the Challenge', () => {
+    const mppx = Mppx.create({ methods: [alphaMethod, betaMethod], realm, secretKey })
+    const route = { amount: '1', currency: 'USD', decimals: 6, recipient: '0x' }
+
+    const request = new Request('https://example.com')
+    expectTypeOf(mppx.alpha.charge(route).handle).toBeFunction()
+    expectTypeOf(mppx.alpha.charge(route).handle(request, () => Response.json({}))).toEqualTypeOf<
+      Promise<Response>
+    >()
+    expectTypeOf(mppx.charge(route).handle(request, async () => new Response())).toEqualTypeOf<
+      Promise<Response>
+    >()
+    expectTypeOf(
+      mppx.compose([alphaMethod, route], [betaMethod, route]).handle(request, () => new Response()),
+    ).toEqualTypeOf<Promise<Response>>()
+    // @ts-expect-error the route must return a response
+    mppx.alpha.charge(route).handle(request, () => 'not a response')
+  })
+
+  test('handle keeps an error-shaped custom Challenge in its result', () => {
+    type Challenge = { message: string; name: string; status: number }
+    type Custom = Transport.Transport<Request, Challenge, Response>
+    expectTypeOf<ReturnType<WithHandle<Custom>['handle']>>().toEqualTypeOf<
+      Promise<Challenge | Response>
+    >()
   })
 
   test('static Mppx.compose accepts configured handlers', () => {
