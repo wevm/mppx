@@ -139,7 +139,7 @@ export async function reconcile(
 export async function reserve(
   store: Store.AtomicStore<ItemMap>,
   parameters: ReserveParameters,
-): Promise<Handle> {
+): Promise<Handle & { resumed: boolean }> {
   if (parameters.fee > parameters.maxTotalFee)
     throw new VerificationFailedError({
       reason: 'Sponsored transaction fee exceeds the aggregate sponsor budget',
@@ -169,7 +169,7 @@ export async function reserve(
         return {
           op: 'set',
           value: { reservations, version: 1 },
-          result: 'reserved' as const,
+          result: 'resumed' as const,
         }
       }
       if (existing) return { op: 'noop', result: 'duplicate' as const }
@@ -197,7 +197,8 @@ export async function reserve(
       }
     })
 
-    if (result === 'reserved') return parameters
+    if (result === 'reserved' || result === 'resumed')
+      return { ...parameters, resumed: result === 'resumed' }
     if (result === 'invalid')
       throw new VerificationFailedError({
         reason: 'Sponsor budget store contains incompatible state',

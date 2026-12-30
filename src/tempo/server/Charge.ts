@@ -670,11 +670,22 @@ export function charge<const parameters extends charge.Parameters>(
         )
         if ((await isHashUsed(store, hash)) || (await isHashUsed(store, canonicalHash)))
           throw await transactionReplayError(context, canonicalHash)
-        if (await getTransactionReceipt(client, { hash: canonicalHash }).catch(() => undefined)) {
+        const landed = await getTransactionReceipt(client, { hash: canonicalHash }).catch(
+          () => undefined,
+        )
+        if (landed) {
           // This server's own earlier broadcast for this Challenge, whose outcome was unknown,
           // landed since: it can't simulate again now that its nonce is used. The broadcast
           // settles it from its receipt, after the same receipt and record checks.
-          if (await isOwnBroadcast(store, canonicalHash, challenge.id)) return
+          if (await isOwnBroadcast(store, canonicalHash, challenge.id)) {
+            if (landed.status === 'success') return
+            // A reverted receipt is final, so no retry needs this server's record of it.
+            await store.delete(getBroadcastStoreKey(canonicalHash)).catch(() => {})
+            throw new VerificationFailedError({
+              details: { revertedTransaction: canonicalHash },
+              reason: 'transaction reverted',
+            })
+          }
           throw new CredentialReplayedError({ reason: 'Transaction hash has already been used' })
         }
         throw await explainMachineTokenFailure(error, {
@@ -1086,7 +1097,8 @@ export function charge<const parameters extends charge.Parameters>(
           // releases a marker that another request holds.
           let claimedFinalHash: `0x${string}` | undefined
           let reservation: SponsorBudget.Handle | undefined
-          // Set when the reservation is one an earlier broadcast of this transaction left pending.
+          // Set when the reservation is one an earlier broadcast of this transaction left pending
+          // and this attempt took over.
           let reservationResumed = false
 
           // Checks that a receipt for the signed transaction pays this Challenge.
@@ -1321,11 +1333,8 @@ export function charge<const parameters extends charge.Parameters>(
                 expiresAt,
                 expires ? Date.parse(expires) : Number.MAX_SAFE_INTEGER,
               )
-              // The same Credential sent again after an unknown outcome takes over the
-              // reservation its earlier broadcast left pending.
-              reservationResumed = await isOwnBroadcast(store, finalHash, challenge.id)
-              if (sponsorBudgetStore)
-                reservation = await SponsorBudget.reserve(sponsorBudgetStore, {
+              if (sponsorBudgetStore) {
+                const reserved = await SponsorBudget.reserve(sponsorBudgetStore, {
                   chainId: reservationChainId,
                   expiresAt,
                   fee: totalFee,
@@ -1335,11 +1344,16 @@ export function charge<const parameters extends charge.Parameters>(
                   maxReservations: maxInFlightReservations,
                   maxTotalFee: maxInFlightTotalFee,
                   owner: globalThis.crypto.randomUUID(),
-                  resume: reservationResumed,
+                  // The same Credential sent again after an unknown outcome takes over the
+                  // reservation its earlier broadcast left pending.
+                  resume: await isOwnBroadcast(store, finalHash, challenge.id),
                   sponsor,
                   transactionHash: finalHash,
                   waitUntil,
                 })
+                reservation = reserved
+                reservationResumed = reserved.resumed
+              }
               Expires.assert(challenge.expires, challenge.id)
             }
 

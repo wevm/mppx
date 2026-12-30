@@ -727,6 +727,24 @@ describe('a retry of a broadcast whose outcome was unknown, once it no longer si
     expect(sends()).toBe(1)
   })
 
+  test('validation refuses its own broadcast whose receipt reverted', async () => {
+    const { broadcast, finalHash, sends, state, store, validate } = await setup({
+      sponsored: false,
+    })
+    state.outcome = 'lookup-error'
+    await expect(broadcast()).rejects.toBeInstanceOf(Errors.BroadcastOutcomeUnknownError)
+    expect(sends()).toBe(1)
+
+    state.outcome = 'reverted'
+    state.simulationError = insufficientBalance
+    await expect(validate()).rejects.toMatchObject({
+      details: { revertedTransaction: expect.any(String) },
+    })
+    expect(
+      await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never),
+    ).toBeNull()
+  })
+
   test('still refuses a transaction another server broadcast', async () => {
     const { broadcast, onPaymentSuccess, sends, state } = await setup({ sponsored: false })
     state.outcome = 'mined-before'
@@ -1005,6 +1023,13 @@ test('a resumed budget reservation stays reserved when the retry fails before se
   await pay().catch(() => {})
   expect(sends()).toBe(1)
   expect(await reservation()).toMatchObject({ phase: 'pending' })
+
+  // Once that reservation is gone, a retry reserves afresh. Nothing is sent on its behalf
+  // when it fails, so its reservation is released.
+  await store.delete(sponsorBudgetKey as never)
+  await pay().catch(() => {})
+  expect(sends()).toBe(1)
+  expect(await reservation()).toBeUndefined()
 })
 
 test('a client that pays only an offered Challenge does not pay again after an unknown outcome', async () => {
