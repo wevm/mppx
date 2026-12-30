@@ -682,10 +682,15 @@ export function toServer<
   return CredentialExpiry.register(
     server,
     (credential) => {
-      const payload = method.schema.credential.payload.safeParse(credential.payload)
-      if (!payload.success) return undefined
+      let payload: unknown
+      try {
+        payload = method.schema.credential.payload.parse(credential.payload)
+      } catch {
+        // An invalid payload gets no grace, so it is refused as expired.
+        return undefined
+      }
       const graceMs = credentialGrace({
-        credential: { ...credential, payload: payload.data },
+        credential: { ...credential, payload },
       } as Parameters<CredentialGraceFn<method>>[0])
       return Number.isFinite(graceMs) ? graceMs : undefined
     },
@@ -759,6 +764,8 @@ export declare namespace toServer {
      * Only a Challenge issued with this option set gets a grace: `Mppx` and `Challenge.fromMethod`,
      * given this method, mark the Challenge in its HMAC-bound `opaque` metadata
      * (`_mppx_expiry_grace`).
+     *
+     * Not supported on routes with `settle: 'after-handler'`.
      *
      * @default undefined (a Credential is rejected once its Challenge expires)
      */

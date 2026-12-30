@@ -1697,6 +1697,20 @@ describe('x402 evm charge with settle: after-handler', () => {
     expect(reached).toEqual(['verify'])
   })
 
+  test('refuses a method with a credentialGrace', () => {
+    const { facilitator } = createFacilitator()
+    const [charge] = [
+      evm({ currencies: [evm.assets.baseSepolia.USDC], recipient, x402: { facilitator } }),
+    ].flat()
+    const method = Method.toServer(charge!, { ...charge, credentialGrace: () => 30_000 } as never)
+    const mppx = Mppx.create({ methods: [method], secretKey }) as unknown as {
+      evm: { charge(options: object): unknown }
+    }
+    expect(() => mppx.evm.charge({ amount: '0.25', settle: 'after-handler' })).toThrow(
+      "settle: 'after-handler' doesn't support credentialGrace.",
+    )
+  })
+
   test('refuses an authorization that expires before it could settle', async () => {
     const { facilitator, reached } = createFacilitator()
     const mppx = Mppx.create({

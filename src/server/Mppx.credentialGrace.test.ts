@@ -182,6 +182,80 @@ describe('credentialGrace', () => {
     expect(validate).toHaveBeenCalledTimes(4)
   })
 
+  test('behavior: refuses a payload whose schema throws as expired', async () => {
+    const parsing = Method.from({
+      ...deposit,
+      schema: {
+        ...deposit.schema,
+        credential: {
+          payload: z.pipe(
+            z.object({ hash: z.string() }),
+            z.transform(({ hash }) => ({ hash: JSON.parse(hash) as string })),
+          ),
+        },
+      },
+    })
+    const broadcast = vi.fn()
+    const method = Method.toServer(parsing, { broadcast, credentialGrace: () => 30_000 })
+    const challenge = Challenge.fromMethod(method, {
+      expires: Expires.minutes(1),
+      realm: 'example.com',
+      request: { amount: '1', currency: 'usd', recipient: 'addr-1' },
+      secretKey: 'credential-grace-secret-key-of-32-bytes',
+    })
+    vi.setSystemTime(Date.now() + 61_000)
+
+    await expect(
+      Method.broadcastCredential([method], Credential.from({ challenge, payload: { hash: '{' } })),
+    ).rejects.toMatchObject({ type: paymentExpired })
+    expect(broadcast).not.toHaveBeenCalled()
+  })
+
+  test.each([false, true])(
+    'behavior: a composed Credential goes to the offer that issued it (graced: %s)',
+    async (graced) => {
+      const offer = (credentialGrace?: Method.CredentialGraceFn<typeof deposit>) => {
+        const broadcast = vi.fn(async () =>
+          Receipt.from({
+            method: 'deposit',
+            reference: 'tx-1',
+            status: 'success',
+            timestamp: new Date().toISOString(),
+          }),
+        )
+        return { broadcast, method: Method.toServer(deposit, { broadcast, credentialGrace }) }
+      }
+      const [strict, lenient] = [offer(), offer(() => 30_000)]
+      const mppx = Mppx.create({
+        methods: [strict.method, lenient.method],
+        realm: 'example.com',
+        secretKey: 'credential-grace-secret-key-of-32-bytes',
+      })
+      const options = {
+        amount: '1',
+        currency: 'usd',
+        expires: Expires.minutes(1),
+        recipient: 'addr-1',
+      }
+      const issuer = graced ? lenient : strict
+      const other = graced ? strict : lenient
+      const handle = mppx.compose([other.method, options], [issuer.method, options])
+      const result = await handle(new Request(url))
+      if (result.status !== 402) throw new Error('expected a Challenge')
+      const challenge = Challenge.fromResponseList(result.challenge)[1]!
+      const authorization = Credential.serialize(
+        Credential.from({ challenge, payload: { hash: 'tx-1' } }),
+      )
+      if (graced) vi.setSystemTime(Date.now() + 61_000)
+
+      const paid = await handle(new Request(url, { headers: { Authorization: authorization } }))
+
+      expect(paid.status).toBe(200)
+      expect(issuer.broadcast).toHaveBeenCalledOnce()
+      expect(other.broadcast).not.toHaveBeenCalled()
+    },
+  )
+
   test('behavior: marks a Challenge built with Challenge.fromMethod', async () => {
     const { broadcast, method, mppx } = setup(() => 30_000)
     const parameters = {

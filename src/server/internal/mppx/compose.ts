@@ -5,6 +5,7 @@ import * as Errors from '../../../Errors.js'
 import * as IdentityRequirements from '../../../identity/internal/Requirements.js'
 import * as IdentityServer from '../../../identity/Server.js'
 import * as AcceptPayment from '../../../internal/AcceptPayment.js'
+import * as CredentialExpiry from '../../../internal/CredentialExpiry.js'
 import * as Html from '../../../internal/html/config.js'
 import { serviceWorker } from '../../../internal/html/serviceWorker.gen.js'
 import * as Https from '../../../internal/https.js'
@@ -249,9 +250,17 @@ export function composeHandlers(
         // are indistinguishable, so a handler whose matching offer has a payment check (all share
         // the same one) is preferred and an unchecked twin cannot skip it, including one inside a
         // nested composer. compose() refuses a checked and an unchecked offer whose configured
-        // terms match, so preferring an exact match never skips a payment check.
+        // terms match, so preferring an exact match never skips a payment check. Between offers
+        // that differ only in their credentialGrace, the one that issues Challenges like this one,
+        // marked for a grace or not, is preferred.
+        const checked = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          exact(internal) && internal._paymentCheck !== undefined
+        const sameGrace = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
+          CredentialExpiry.sameGrace(internal, credential.challenge)
         const match =
-          prefer((internal) => exact(internal) && internal._paymentCheck !== undefined) ??
+          prefer((internal) => checked(internal) && sameGrace(internal)) ??
+          prefer(checked) ??
+          prefer((internal) => exact(internal) && sameGrace(internal)) ??
           prefer(exact) ??
           prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
           candidates[0]
@@ -658,16 +667,22 @@ export function composeMcpHandlers(
           return undefined
         }
       }
-      const prefer = (level?: 'exact') =>
+      const prefer = (level?: 'exact' | 'same-grace') =>
         candidates.find((handler) =>
           getConfiguredOffers(handler as never).some((internal) => {
             const result = bindingMatch(internal)
-            return level ? result === level : result !== undefined
+            if (
+              level === 'same-grace' &&
+              !CredentialExpiry.sameGrace(internal, credential.challenge)
+            )
+              return false
+            return level ? result === 'exact' : result !== undefined
           }),
         )
       // An offer whose whole binding matches the echoed Challenge wins over one that only leaves
-      // the differing fields unset.
-      const match = prefer('exact') ?? prefer()
+      // the differing fields unset, and among those, one that marks its Challenges for a
+      // credentialGrace, or doesn't, as this one is.
+      const match = prefer('same-grace') ?? prefer('exact') ?? prefer()
       // Verification and settlement belong to exactly one handler, including failures.
       return (match ?? candidates[0] ?? handlers[0])!(input)
     }

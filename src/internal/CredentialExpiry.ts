@@ -45,12 +45,25 @@ function getRegistration(method: object | undefined) {
   return (method as { [graceKey]?: Registration } | undefined)?.[graceKey]
 }
 
+/** Whether challenges `method` issues carry the expiry grace marker. */
+export function issuesGrace(method: object | undefined): boolean {
+  return getRegistration(method)?.issue === true
+}
+
+/** Whether `method` issues challenges with the expiry grace marker just as `challenge` was issued. */
+export function sameGrace(
+  method: object | undefined,
+  challenge: Credential.Credential['challenge'],
+): boolean {
+  return issuesGrace(method) === ChallengeMeta.hasExpiryGrace(challenge)
+}
+
 /** Challenge metadata for a challenge `method` issues: with the expiry grace marker or without it. */
 export function issuanceMeta(
   method: object | undefined,
   meta: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
-  return ChallengeMeta.withExpiryGrace(meta, getRegistration(method)?.issue === true)
+  return ChallengeMeta.withExpiryGrace(meta, issuesGrace(method))
 }
 
 /**
