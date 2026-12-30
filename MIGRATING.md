@@ -60,6 +60,18 @@ const mppx = Mppx.create({
 
 `Spend.readReceipt(response)` reads MPP receipts only. Pass the transport to read an x402 `PAYMENT-RESPONSE` too: `Spend.readReceipt(response, transport)`. The `payment.response` event's `receipt` already does this for the client's own transport.
 
+# A replay store is required
+
+`tempo.charge()`, `tempo.session()`, `tempo.subscription()`, `stripe.spt()` and the SPT and Tempo methods of `stripe.create()` no longer fall back to an in-memory store when `store` is omitted: they throw at setup. For a `stripe.create()` without a `store`, that includes `spt.charge()` and `defaultMethods()`, even without a Tempo address. Pass a shared atomic store in production, or `Store.memory()` to accept replay protection scoped to one instance, such as in tests and local development. A relay-backed `tempo.charge()` still needs none. Stored keys and records are unchanged.
+
+```ts
+// Before
+const mppx = Mppx.create({ methods: [tempo.charge({ recipient })] })
+
+// After
+const mppx = Mppx.create({ methods: [tempo.charge({ recipient, store: Store.memory() })] })
+```
+
 # Session settlement callbacks were removed
 
 `tempo.session`'s `onSessionSettlement` and `onSessionSettlementFailure` were removed. Listen with `mppx.on('settlement.success')` and `mppx.on('settlement.failed')` on the server `Mppx` instead. The payloads are the same, plus `method`.
@@ -67,11 +79,13 @@ const mppx = Mppx.create({
 ```ts
 // Before
 const mppx = Mppx.create({
-  methods: [tempo.session({ onSessionSettlement: record, onSessionSettlementFailure: alert })],
+  methods: [
+    tempo.session({ onSessionSettlement: record, onSessionSettlementFailure: alert, store }),
+  ],
 })
 
 // After
-const mppx = Mppx.create({ methods: [tempo.session()] })
+const mppx = Mppx.create({ methods: [tempo.session({ store })] })
 mppx.on('settlement.success', record)
 mppx.on('settlement.failed', alert)
 ```

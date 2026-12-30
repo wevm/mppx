@@ -7,6 +7,7 @@ import * as Credential from '../../Credential.js'
 import * as Method from '../../Method.js'
 import * as Receipt from '../../Receipt.js'
 import * as Mppx from '../../server/Mppx.js'
+import * as Store from '../../Store.js'
 import { tempo } from './Methods.js'
 
 const apiBaseUrl = 'https://relay.example'
@@ -45,6 +46,7 @@ function mockRelay(handler: RelayHandler): typeof globalThis.fetch {
 
 function methods(fetch: typeof globalThis.fetch, url = apiBaseUrl) {
   return tempo({
+    store: Store.memory(),
     currencies: ['0x1230000000000000000000000000000000000000'],
     machineTokenEnabled: true,
     recipient: '0x456',
@@ -177,6 +179,7 @@ describe('relay boundary', () => {
   test('uses the default Tempo API base URL and omits an absent source', async () => {
     const fetch = mockRelay(() => Response.json({ success: true }))
     const [method] = tempo({
+      store: Store.memory(),
       currencies: ['0x1230000000000000000000000000000000000000'],
       recipient: '0x456',
       relay: { apiKey: 'tempo_api_key', fetch },

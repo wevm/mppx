@@ -4,6 +4,7 @@ import { createClient, http } from 'viem'
 import { tempoLocalnet } from 'viem/chains'
 import { afterEach, describe, expect, test, vi } from 'vp/test'
 
+import * as Store from '../../Store.js'
 import * as defaults from '../internal/defaults.js'
 
 const recipient = '0x2222222222222222222222222222222222222222'
@@ -20,6 +21,7 @@ function create(parameters: { feePayer?: boolean } = {}) {
   return Mppx.create({
     methods: [
       tempo.charge({
+        store: Store.memory(),
         ...(sponsored ? { feePayer: 'https://sponsor.example.com' } : {}),
         chainId: 42431,
         currencies: [currency],
@@ -98,6 +100,7 @@ describe('sponsored challenge expiry floor', () => {
 
   test('does not apply the issuance floor to an echoed credential', async () => {
     const [method] = tempo.charge({
+      store: Store.memory(),
       chainId: 42431,
       currencies: [currency],
       feePayer: 'https://sponsor.example.com',

@@ -12,6 +12,7 @@ import { accounts, asset, client, fundAccount } from '~test/tempo/viem.js'
 
 import * as Scope from '../server/internal/scope.js'
 import * as MppxCore from '../server/Mppx.js'
+import * as Store from '../Store.js'
 
 function createServer(app: Elysia<any, any, any, any, any, any, any>) {
   return new Promise<TestHttp.TestServer>((resolve) => {
@@ -279,6 +280,7 @@ function createChargeHarness(feePayer: boolean) {
   const mppx = Mppx.create({
     methods: [
       tempo_server.charge({
+        store: Store.memory(),
         chainId: client.chain.id,
         getClient: () => client,
         currencies: [asset],
@@ -387,6 +389,7 @@ describe('session', () => {
     const mppx = Mppx.create({
       methods: [
         tempo_server.session({
+          store: Store.memory(),
           chainId: client.chain.id,
           getClient: () => client,
           account: accounts[0],

@@ -100,6 +100,7 @@ beforeAll(async () => {
   const server = Mppx_server.create({
     methods: [
       tempo_server.charge({
+        store: Store.memory(),
         chainId: client.chain.id,
         currencies: [asset],
         getClient: () => client,

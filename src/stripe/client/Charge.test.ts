@@ -3,6 +3,7 @@ import { Mppx, stripe } from 'mppx/client'
 import { Mppx as Mppx_server, stripe as stripe_server } from 'mppx/server'
 import { describe, expect, test, vi } from 'vp/test'
 
+import * as Store from '../../Store.js'
 import type { StripeJs } from '../internal/types.js'
 import { charge as clientCharge_ } from './Charge.js'
 
@@ -18,6 +19,7 @@ async function createChallenge(request: { externalId?: string } = {}) {
   const server = Mppx_server.create({
     methods: [
       stripe_server.spt({
+        store: Store.memory(),
         networkId: 'internal',
         paymentMethodTypes: ['card'],
         secretKey: 'sk_test',
@@ -291,6 +293,7 @@ describe('stripe.charge livemode', () => {
     const server = Mppx_server.create({
       methods: [
         stripe_server.spt({
+          store: Store.memory(),
           livemode: false,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
