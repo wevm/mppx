@@ -770,6 +770,9 @@ export declare namespace toServer {
      * Challenge's HMAC-bound `opaque` metadata (`_mppx_expiry_grace`). Lowering it also shortens the
      * grace of Challenges already issued.
      *
+     * Methods a route composes with the same terms must share their record of used payments: once this
+     * option changes on one, another may get the Credentials of Challenges already issued.
+     *
      * Not supported on routes with `settle: 'after-handler'`.
      *
      * @default 0 (a Credential is rejected once its Challenge expires)
