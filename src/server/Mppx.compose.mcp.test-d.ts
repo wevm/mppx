@@ -14,6 +14,14 @@ test('MCP composition preserves input, challenge, and receipt types', async () =
   if (sdkResult.status === 402) expectTypeOf(sdkResult.challenge).toEqualTypeOf<McpError>()
   else expectTypeOf(sdkResult.withReceipt({ content: [] })).toEqualTypeOf<CallToolResult>()
 
+  // The MCP SDK transport rejects with its Challenge, so a tool callback can return handle().
+  const toolCallback = (extra: { _meta: {} }): Promise<CallToolResult> =>
+    sdk.tempo.charge({ amount: '1' }).handle(extra, () => ({ content: [] }))
+  expectTypeOf(toolCallback).returns.toEqualTypeOf<Promise<CallToolResult>>()
+  expectTypeOf(sdkHandler.handle({ _meta: {} }, () => ({ content: [] }))).toEqualTypeOf<
+    Promise<CallToolResult>
+  >()
+
   const rpc = Mppx.create({ ...config, transport: Transport.mcp() })
   const rpcResult = await rpc.compose(['tempo/charge', { amount: '1' }])({
     method: 'tools/call',

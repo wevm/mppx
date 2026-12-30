@@ -19,7 +19,10 @@ export type Extra = {
   [key: string]: unknown
 }
 
-export type McpSdk = Transport.Transport<Extra, McpError, CallToolResult>
+export type McpSdk = Transport.Transport<Extra, McpError, CallToolResult> & {
+  /** Transport name. `handle()` rejects with this transport's Challenge instead of resolving to it. */
+  name: 'mcp-sdk'
+}
 
 /**
  * MCP SDK transport for server-side payment handling with `@modelcontextprotocol/sdk`.
@@ -90,5 +93,5 @@ export function mcpSdk(): McpSdk {
         _meta: McpCore.withReceipt(normalizedResponse._meta, { challengeId, receipt }),
       }
     },
-  })
+  }) as McpSdk
 }
