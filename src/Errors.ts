@@ -941,15 +941,15 @@ export declare namespace ZoneSettlementPendingError {
  *
  * `reason` is `count` when an MCP tool call reached its `maxPayments` or `maxResends`, which
  * `limit` names. The server's answer is the `cause`, or a {@link PaymentOutcomeUnknownError} when
- * the payment already sent may still settle.
+ * the payment already sent may still settle, or the error that left a payment pending.
  */
 export class PaymentLimitExceededError extends MppxError {
   override readonly name = 'PaymentLimitExceededError'
   readonly code = 'payment_limit_exceeded'
 
   /**
-   * Serialized credential the tool call sent last, to reconcile its payment. Set when `reason` is
-   * `count` and the call already sent one.
+   * Serialized credential the tool call sent last, or created without sending, to reconcile its
+   * payment. Set when `reason` is `count` and the call has one.
    */
   readonly credential: string | undefined
   /** The limit that refused the payment. */
@@ -1000,7 +1000,7 @@ export declare namespace PaymentLimitExceededError {
   type Options = {
     /** The server's answer the refused payment responds to. */
     cause?: unknown
-    /** Serialized credential the tool call sent last. */
+    /** Serialized credential the tool call sent last, or created without sending. */
     credential?: string | undefined
     /** The limit that refused the payment. */
     limit: Limit

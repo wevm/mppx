@@ -189,7 +189,8 @@ export declare namespace wrap {
    * without creating or sending a Credential. With either set, a server that asks again for a
    * Challenge already paid in the call, with the same ID and terms, gets the same Credential again
    * instead of a new one, unless it says that the Credential failed (such as verification-failed).
-   * A call sends at most three Credentials in all, whatever the limits.
+   * A call sends at most three Credentials in all, besides one the caller attaches to it, whatever
+   * the limits.
    */
   type CallLimits = {
     /**
@@ -483,13 +484,20 @@ function createPaymentAwareCallTool<methods extends Methods>(
         credential = chosen ?? (await createOwn())
         parsed = Credential.deserializeReceived(credential)
         // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
-        const created = await own?.catch(() => undefined)
+        let ownError: unknown
+        const created = await own?.catch((error: unknown) => {
+          ownError = error
+          return undefined
+        })
         isOwn = created === credential
         // Only offers with the echoed id can match, so the rest are never serialized.
         if (!isOwn) {
           // The Credential `createCredential` made was counted, however the hook encodes it.
-          if (!created || !sameCredential(created, parsed)) {
-            assertPayments()
+          if (!created || !samePayment(created, parsed)) {
+            // Over the limit only when this round already created one, or may have moved funds
+            // trying: that payment is the one to reconcile.
+            if (payment.payments >= (call.maxPayments ?? Infinity))
+              throw limitReached('maxPayments', payment, { cause: ownError ?? cause }, created)
             payment.payments++
           }
           await spend.commitReplacement(
@@ -647,15 +655,19 @@ function createPaymentAwareCallTool<methods extends Methods>(
     })
   }
 
-  /** The error that ends a call over `limit`, with the Credential it sent last, if any. */
+  /**
+   * The error that ends a call over `limit`, with the Credential it sent last, if any, or `unsent`,
+   * one it created without sending.
+   */
   const limitReached = (
     limit: 'maxPayments' | 'maxResends',
     payment: Payment,
     round: Pick<Round, 'cause'>,
+    unsent?: string | undefined,
   ) =>
     new PaymentLimitExceededError({
       cause: outcomeUnknown(payment, round.cause) ?? round.cause,
-      credential: payment.credential,
+      credential: unsent ?? payment.credential,
       limit,
       reason: 'count',
     })
@@ -796,10 +808,11 @@ function problemType(data: PaymentRequiredData): string | undefined {
   return typeof type === 'string' ? type : undefined
 }
 
-/** Whether two Credentials are the same, however they were encoded. */
-function sameCredential(credential: string, parsed: Credential.Credential): boolean {
-  const canonical = (value: Credential.Credential) => PaymentRequest.serialize({ ...value })
-  return canonical(Credential.deserializeReceived(credential)) === canonical(parsed)
+/** Whether two Credentials pay the same Challenge with the same payload, however they were encoded. */
+function samePayment(credential: string, parsed: Credential.Credential): boolean {
+  const key = ({ challenge, payload }: Credential.Credential) =>
+    SpendGate.identity(challenge) + PaymentRequest.serialize({ payload })
+  return key(Credential.deserializeReceived(credential)) === key(parsed)
 }
 
 /**

@@ -1171,16 +1171,19 @@ describe('MCP client per-call limits', () => {
       const result = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
 
       expect(sent).toHaveLength(sends)
-      if (sends === 0) expect(result).toMatchObject({ limit: 'maxPayments' })
+      if (sends === 0) expect(result).toMatchObject({ cause: error, limit: 'maxPayments' })
     }
   })
 
   test('behavior: a created Credential onChallenge encodes again counts once', async () => {
-    const { mcp, sent } = setup([{ challenges: [a] }], {
+    const metered = Challenge.from({ ...a, meta: { order: '1' } })
+    const { mcp, sent } = setup([{ challenges: [metered] }], {
       maxPayments: 1,
       onChallenge: async (_challenge, { createCredential }) => {
         const encoded = (await createCredential()).replace(/^Payment /, '')
         const { payload, ...rest } = JSON.parse(Buffer.from(encoded, 'base64url').toString())
+        // Earlier releases sent `opaque` as an object.
+        rest.challenge.opaque = { order: '1' }
         const json = JSON.stringify({ payload, ...rest }, null, 2)
         return `Payment ${Buffer.from(json).toString('base64url')}`
       },
@@ -1204,9 +1207,10 @@ describe('MCP client per-call limits', () => {
       },
     })
 
-    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
-      limit: 'maxPayments',
-    })
+    const error = await mcp.callTool({ name: 'paid_tool' }).catch((error) => error)
+
+    expect(error).toMatchObject({ limit: 'maxPayments' })
+    expect(error.credential).toBe(await createCredential.mock.results[0]!.value)
     expect(createCredential).toHaveBeenCalledOnce()
     expect(sent).toHaveLength(0)
   })
