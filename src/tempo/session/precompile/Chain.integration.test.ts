@@ -13,7 +13,10 @@ import { describe, expect, test } from 'vp/test'
 import { tempoNetworkConfig } from '~test/config.js'
 import { accounts, asset, chain, client } from '~test/tempo/viem.js'
 
+import * as Store from '../../../Store.js'
 import { createOpenPayload, createTopUpPayload } from '../client/ChannelOps.js'
+import * as ChannelStore from '../server/ChannelStore.js'
+import { superviseCloses } from '../server/CloseSupervisor.js'
 import * as Chain from './Chain.js'
 import * as Channel from './Channel.js'
 import { escrowAbi } from './escrow.abi.js'
@@ -337,4 +340,70 @@ describe.runIf(isPrecompileTestnet)('TIP20EscrowChannel precompile chain operati
     const state = await Chain.getChannelState(client, channelId, tip20ChannelEscrow)
     expect(state.settled).toBe(cumulativeAmount)
   })
+
+  test.each([0n, 400n])(
+    'superviseCloses with closeSettled refunds a channel settled at %s without a voucher',
+    async (settled) => {
+      const { channelId, descriptor, deposit } = await openChannel({ deposit: 1_000n })
+      if (settled > 0n) {
+        const signature = await Voucher.signVoucher(
+          client,
+          payer,
+          { channelId, cumulativeAmount: uint96(settled) },
+          tip20ChannelEscrow,
+          chain.id,
+        )
+        await sendPrecompileCall(
+          encodeFunctionData({
+            abi: escrowAbi,
+            functionName: 'settle',
+            args: [descriptor, settled, signature],
+          }),
+          payee,
+        )
+      }
+      await sendPrecompileCall(
+        encodeFunctionData({ abi: escrowAbi, functionName: 'requestClose', args: [descriptor] }),
+      )
+      const store = ChannelStore.fromStore(Store.memory())
+      await store.updateChannel(channelId, () => ({
+        authorizedSigner: descriptor.authorizedSigner,
+        backend: 'precompile',
+        chainId: chain.id,
+        channelId,
+        closeRequestedAt: 0n,
+        createdAt: new Date().toISOString(),
+        deposit,
+        descriptor,
+        escrowContract: tip20ChannelEscrow,
+        expiringNonceHash: descriptor.expiringNonceHash,
+        finalized: false,
+        highestVoucher: null,
+        highestVoucherAmount: 0n,
+        operator: descriptor.operator,
+        payee: descriptor.payee,
+        payer: descriptor.payer,
+        salt: descriptor.salt,
+        settledOnChain: settled,
+        spent: settled,
+        token: descriptor.token,
+        units: 0,
+      }))
+      const parameters = { account: payee, channelIds: [channelId], client, store }
+
+      const supervision = await superviseCloses({ ...parameters, closeSettled: true })
+
+      expect(supervision.channels).toEqual([
+        { channelId, outcome: 'closed', txHash: expect.any(String) },
+      ])
+      const receipt = await waitForTransactionReceipt(client, {
+        hash: supervision.channels[0]!.txHash!,
+      })
+      expect(getSingleEvent(receipt, 'ChannelClosed').args).toMatchObject({
+        refundedToPayer: deposit - settled,
+        settledToPayee: settled,
+      })
+      expect(await store.getChannel(channelId)).toMatchObject({ deposit: 0n, finalized: true })
+    },
+  )
 })

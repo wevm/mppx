@@ -42,7 +42,10 @@ export type CloseSupervisionOutcome =
   | 'open'
   /** Open and settled, including reconciliation of an already completed settlement. */
   | 'settled'
-  /** Close requested, with nothing above the settled amount to capture; the payer's withdrawal finalizes it. */
+  /**
+   * Close requested, with nothing above the settled amount to capture; the payer's withdrawal
+   * finalizes it, unless `closeSettled` is set. Also a close whose earlier transaction may still land.
+   */
   | 'closing'
   /** A close request recorded on the channel was cancelled on-chain, so the channel accepts charges again. */
   | 'cancelled'
@@ -111,6 +114,15 @@ export type SuperviseClosesParameters = Pick<
   client: Chain.TransactionClient
   /** Blocks searched before `previousBlock` for a channel no supervision has read open. @default 2_000n */
   closeSearchMarginBlocks?: bigint | undefined
+  /**
+   * Also answers a close request on a channel with nothing above the settled amount to collect,
+   * with a close at that amount, which needs no voucher and refunds the rest of the deposit right
+   * away. Otherwise the payer waits out the close grace period and withdraws. The payee pays the
+   * fee of each such close and collects nothing, even on a channel that never paid it, unless
+   * `feePayer` sponsors it.
+   * @default false
+   */
+  closeSettled?: boolean | undefined
   /** Closes open channels with unpaid spend but no settleable voucher, bounded by spend and deposit. @default false */
   closeUnsettled?: boolean | undefined
   /** Existing settlement lease owned by this caller, when closing unsettled channels. */
@@ -141,7 +153,8 @@ export type SuperviseClosesParameters = Pick<
  *
  * Each run reads the escrow state of every channel at one pinned block, in batches. A close request
  * is answered with a payee close capturing `max(spent, settled)`, bounded by the highest voucher and
- * the deposit, which pays the accepted charges and refunds the rest; the close pays fees as
+ * the deposit, which pays the accepted charges and refunds the rest. A request with nothing above
+ * the settled amount to capture gets no close unless `closeSettled` is set. The close pays fees as
  * configured (`feeToken`, `candidateFeeTokens`). A close otherwise pays in the channel
  * token, or for a machine-token (MACH) channel, which cannot pay fees, in the first default fee
  * stablecoin whose balance covers the fee. A deposit that already left
@@ -288,17 +301,7 @@ async function superviseChannel(
         reason: 'channel left the escrow without a ChannelClosed event in its search range',
       })
     }
-    const finalized = await store.updateChannel(channelId, (current) =>
-      current && !current.finalized
-        ? {
-            ...current,
-            closeRequestedAt: 0n,
-            deposit: 0n,
-            finalized: true,
-            settledOnChain: ChannelStore.keepGreater(current.settledOnChain, paid),
-          }
-        : current,
-    )
+    const finalized = await store.updateChannel(channelId, (current) => finalizeAt(current, paid))
     return { outcome: paid >= (finalized?.spent ?? channel.spent) ? 'closed' : 'unrecovered' }
   }
   if (channel.closeSupervisedFromBlock === undefined)
@@ -404,6 +407,18 @@ async function superviseChannel(
   return closeAtSpend(parameters, store, closing, state)
 }
 
+/** Finalizes a channel whose deposit left the escrow with `paid` paid to the payee. */
+function finalizeAt(current: ChannelStore.State | null, paid: bigint): ChannelStore.State | null {
+  if (!current || current.finalized) return current
+  return {
+    ...current,
+    closeRequestedAt: 0n,
+    deposit: 0n,
+    finalized: true,
+    settledOnChain: ChannelStore.keepGreater(current.settledOnChain, paid),
+  }
+}
+
 /** Settles an open channel when its spend crossed the settlement schedule. */
 async function settleDue(
   parameters: SuperviseClosesParameters,
@@ -454,7 +469,11 @@ async function closeAtSpend(
         : current,
     )
   try {
-    const voucher = channel.highestVoucher
+    // The escrow checks a voucher only for a capture above the settled amount.
+    const atSettled = parameters.closeSettled === true && channel.spent <= state.settled
+    const voucher = atSettled
+      ? { cumulativeAmount: state.settled, signature: '0x' as const }
+      : channel.highestVoucher
     if (!voucher) throw new VerificationFailedError({ reason: 'no voucher to close with' })
     const capture = ChannelStore.resolveCloseCaptureAmount({
       cumulativeAmount: voucher.cumulativeAmount,
@@ -462,7 +481,7 @@ async function closeAtSpend(
       onChainSettled: state.settled,
       spent: channel.spent,
     })
-    if (capture <= state.settled) {
+    if (capture <= state.settled && !atSettled) {
       await releaseMarker()
       return { outcome: 'closing' }
     }
@@ -521,13 +540,15 @@ async function closeAtSpend(
     let finalized: ChannelStore.State | null | undefined
     await store
       .updateChannel(channelId, (current) =>
-        ChannelStore.finalizeClosedChannelState({
-          captureAmount: settledToPayee,
-          channelId,
-          cumulativeAmount: voucher.cumulativeAmount,
-          current,
-          signature: voucher.signature,
-        }),
+        atSettled
+          ? finalizeAt(current, settledToPayee)
+          : ChannelStore.finalizeClosedChannelState({
+              captureAmount: settledToPayee,
+              channelId,
+              cumulativeAmount: voucher.cumulativeAmount,
+              current,
+              signature: voucher.signature,
+            }),
       )
       .then((updated) => {
         finalized = updated
