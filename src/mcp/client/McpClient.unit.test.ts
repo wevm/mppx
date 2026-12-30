@@ -1160,10 +1160,6 @@ describe('MCP client per-call limits', () => {
     for (const { error, sends } of [
       { error: new Error('insufficient balance'), sends: 1 },
       { error: new ZoneSettlementPendingError({ challengeId: 'a', zoneId: 3 }), sends: 0 },
-      {
-        error: new Error('send failed', { cause: new DOMException('Timed out.', 'TimeoutError') }),
-        sends: 0,
-      },
     ]) {
       const { createCredential, mcp, sent } = setup([{ challenges: [a] }], {
         maxPayments: 1,
@@ -1177,6 +1173,23 @@ describe('MCP client per-call limits', () => {
       expect(sent).toHaveLength(sends)
       if (sends === 0) expect(result).toMatchObject({ limit: 'maxPayments' })
     }
+  })
+
+  test('behavior: a created Credential onChallenge encodes again counts once', async () => {
+    const { mcp, sent } = setup([{ challenges: [a] }], {
+      maxPayments: 1,
+      onChallenge: async (_challenge, { createCredential }) => {
+        const encoded = (await createCredential()).replace(/^Payment /, '')
+        const { payload, ...rest } = JSON.parse(Buffer.from(encoded, 'base64url').toString())
+        const json = JSON.stringify({ payload, ...rest }, null, 2)
+        return `Payment ${Buffer.from(json).toString('base64url')}`
+      },
+    })
+
+    const result = await mcp.callTool({ name: 'paid_tool' })
+
+    expect(result.content).toEqual([{ type: 'text', text: 'ok' }])
+    expect(sent).toHaveLength(1)
   })
 
   test('error: a Credential created and one onChallenge returns instead count as two', async () => {

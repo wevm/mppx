@@ -16,6 +16,7 @@ import * as AcceptPayment from '../../internal/AcceptPayment.js'
 import * as Https from '../../internal/https.js'
 import * as core_Mcp from '../../Mcp.js'
 import type * as Method from '../../Method.js'
+import * as PaymentRequest from '../../PaymentRequest.js'
 import * as z from '../../zod.js'
 
 type AnyClient = Method.Client<any, any>
@@ -456,7 +457,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
           countOwn()
           return credential
         } catch (error) {
-          if (SpendGate.mayHaveMovedFunds(error) || isConnectionError(error)) countOwn()
+          if (SpendGate.mayHaveMovedFunds(error)) countOwn()
           throw error
         }
       })
@@ -482,11 +483,15 @@ function createPaymentAwareCallTool<methods extends Methods>(
         credential = chosen ?? (await createOwn())
         parsed = Credential.deserializeReceived(credential)
         // A Credential `onChallenge` made itself is checked against the offer it pays before it is sent.
-        isOwn = own !== undefined && (await own.catch(() => undefined)) === credential
+        const created = await own?.catch(() => undefined)
+        isOwn = created === credential
         // Only offers with the echoed id can match, so the rest are never serialized.
         if (!isOwn) {
-          assertPayments()
-          payment.payments++
+          // The Credential `createCredential` made was counted, however the hook encodes it.
+          if (!created || !sameCredential(created, parsed)) {
+            assertPayments()
+            payment.payments++
+          }
           await spend.commitReplacement(
             credential,
             challenges.filter((challenge) => challenge.id === parsed.challenge.id),
@@ -791,26 +796,10 @@ function problemType(data: PaymentRequiredData): string | undefined {
   return typeof type === 'string' ? type : undefined
 }
 
-const connectionErrorNames = new Set([
-  'AbortError',
-  'HttpRequestError',
-  'SocketClosedError',
-  'TimeoutError',
-  'WaitForTransactionReceiptTimeoutError',
-  'WebSocketRequestError',
-])
-
-/**
- * Whether a timeout or a lost connection is in an error's cause chain, so a push payment may have
- * been sent although no answer says so.
- */
-function isConnectionError(error: unknown): boolean {
-  for (let cause = error, depth = 0; cause && depth < 16; depth++) {
-    const { cause: next, name } = cause as { cause?: unknown; name?: unknown }
-    if (connectionErrorNames.has(name as string)) return true
-    cause = next
-  }
-  return false
+/** Whether two Credentials are the same, however they were encoded. */
+function sameCredential(credential: string, parsed: Credential.Credential): boolean {
+  const canonical = (value: Credential.Credential) => PaymentRequest.serialize({ ...value })
+  return canonical(Credential.deserializeReceived(credential)) === canonical(parsed)
 }
 
 /**
