@@ -4,6 +4,8 @@ import { Mppx as Mppx_server, stripe as stripe_server } from 'mppx/server'
 import { afterEach, describe, expect, test } from 'vp/test'
 import * as Http from '~test/Http.js'
 
+import * as Store from '../Store.js'
+
 const stripeSecretKey = process.env.VITE_STRIPE_SECRET_KEY
 
 const realm = 'api.example.com'
@@ -76,6 +78,7 @@ describe.skipIf(!stripeSecretKey)('stripe', () => {
   const server = Mppx_server.create({
     methods: [
       stripe_server.spt({
+        store: Store.memory(),
         secretKey: stripeSecretKey!,
         networkId: 'internal',
         paymentMethodTypes: ['card'],

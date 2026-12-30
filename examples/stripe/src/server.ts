@@ -3,7 +3,7 @@
 // The Worker serves the API; Vite serves the browser page (index.html) as
 // static assets. `/api/fortune` charges $1.00 through a Stripe SPT, which the
 // server verifies by creating a Stripe PaymentIntent.
-import { Mppx, stripe } from 'mppx/server'
+import { Mppx, Store, stripe } from 'mppx/server'
 import Stripe from 'stripe'
 
 type Env = {
@@ -30,6 +30,8 @@ function createMppx(env: Env) {
         networkId: 'internal',
         // Ensure only card is supported.
         paymentMethodTypes: ['card'],
+        // Replay protection for one isolate; in production use a shared atomic store, such as Store.durableObject().
+        store: Store.memory(),
       }),
     ],
   })

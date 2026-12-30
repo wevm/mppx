@@ -522,6 +522,8 @@ function withKeyPrefix(store: Store | AtomicStore, keyPrefix = ''): Store | Atom
   const cachedByPrefix = keyPrefixCache.get(store) ?? new Map<string, Store | AtomicStore>()
   cachedByPrefix.set(keyPrefix, prefixed)
   keyPrefixCache.set(store, cachedByPrefix)
+  // A prefixed view of an in-memory store still lives only in this process.
+  if (memoryStores.has(store)) memoryStores.add(prefixed)
   return prefixed
 }
 
@@ -1733,7 +1735,7 @@ export function memory(options?: memory.Options): AtomicStore {
     }
   }
 
-  return from(
+  const created = from(
     {
       async get(key: string) {
         return read(key) as any
@@ -1769,6 +1771,19 @@ export function memory(options?: memory.Options): AtomicStore {
     },
     options,
   )
+  memoryStores.add(created)
+  return created
+}
+
+/** Stores {@link memory} created, for {@link isMemory}. */
+const memoryStores = new WeakSet<object>()
+
+/**
+ * Whether `store` came from {@link memory}, directly or through a key-prefixed {@link from} view:
+ * state that lives only in this process.
+ */
+export function isMemory(store: Store): boolean {
+  return memoryStores.has(store)
 }
 
 /** Replay claims {@link memory} checks for expiry on each write. */

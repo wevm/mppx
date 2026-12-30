@@ -818,6 +818,23 @@ test('deletes the broadcast record of a transaction whose receipt reverted', asy
   expect(await store.get(`mppx:charge:broadcast:${finalHash().toLowerCase()}` as never)).toBeNull()
 })
 
+test('a broadcast record delete that throws synchronously still reports the reverted receipt', async () => {
+  const { broadcast, state, store } = await setup({ sponsored: false })
+  state.outcome = 'reverted'
+  const originalDelete = store.delete
+  store.delete = vi.fn(() => {
+    throw new Error('store unavailable')
+  })
+  try {
+    await expect(broadcast()).rejects.toMatchObject({
+      details: { revertedTransaction: expect.any(String) },
+    })
+    expect(store.delete).toHaveBeenCalled()
+  } finally {
+    store.delete = originalDelete
+  }
+})
+
 test('settles unsponsored transactions without global Web Crypto', async () => {
   const { broadcast, state } = await setup({ sponsored: false })
   state.outcome = 'included'

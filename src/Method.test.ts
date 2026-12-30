@@ -3,6 +3,8 @@ import { Mppx, tempo } from 'mppx/server'
 import { Base64 } from 'ox'
 import { describe, expect, expectTypeOf, test } from 'vp/test'
 
+import * as Store from './Store.js'
+
 describe('from', () => {
   test('behavior: creates intent', () => {
     const method = Method.from({
@@ -134,7 +136,7 @@ describe('credential execution', () => {
 
   test('method factories reject the removed onPaymentSuccess option', () => {
     // @ts-expect-error onPaymentSuccess was removed.
-    expect(() => tempo.charge({ onPaymentSuccess: async () => {} })).toThrow(
+    expect(() => tempo.charge({ store: Store.memory(), onPaymentSuccess: async () => {} })).toThrow(
       /tempo\/charge: onPaymentSuccess was removed/,
     )
   })
@@ -146,10 +148,11 @@ describe('credential execution', () => {
     )
     expect(() =>
       // @ts-expect-error zoneCredentialGraceMs was renamed.
-      tempo.charge({ zoneCredentialGraceMs: 1_000 }),
+      tempo.charge({ store: Store.memory(), zoneCredentialGraceMs: 1_000 }),
     ).toThrow(/tempo\/charge: zoneCredentialGraceMs was removed. Use credentialGraceMs./)
     expect(() =>
       tempo.charge({
+        store: Store.memory(),
         // @ts-expect-error in-flight limits moved to sponsorBudget.
         feePayerPolicy: { maxInFlightReservations: 1 },
       }),

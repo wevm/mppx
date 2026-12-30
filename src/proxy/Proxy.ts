@@ -43,10 +43,12 @@ export type Proxy = {
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { Proxy, openai } from 'mppx/proxy'
  * import { Mppx, tempo } from 'mppx/server'
  *
- * const mppx = Mppx.create({ methods: [tempo()] })
+ * // Store.memory() covers one instance; share an atomic store across instances in production.
+ * const mppx = Mppx.create({ methods: [tempo({ store: Store.memory() })] })
  *
  * const proxy = Proxy.create({
  *   services: [
