@@ -58,13 +58,26 @@ const expiryGraceKey = '_mppx_expiry_grace'
  */
 const expiryGraceVersion = '2'
 
-/** Sets the expiry grace marker when `grace` is true and removes any copy of it otherwise. */
+/**
+ * The marker for a grace: its length in milliseconds when the challenge binds one (`ms=60000`),
+ * else this release's version. Earlier releases ignore a marker with a length, so they give no grace.
+ */
+function expiryGraceMarker(grace: boolean | number): string | undefined {
+  if (typeof grace === 'number') return `ms=${grace}`
+  return grace ? expiryGraceVersion : undefined
+}
+
+/**
+ * Sets the expiry grace marker, with a length when `grace` is one in milliseconds, and removes any
+ * copy of it when `grace` is false.
+ */
 export function withExpiryGrace(
   meta: Record<string, string> | undefined,
-  grace: boolean,
+  grace: boolean | number,
 ): Record<string, string> | undefined {
   const { [expiryGraceKey]: _, ...rest } = meta ?? {}
-  if (grace) return { ...rest, [expiryGraceKey]: expiryGraceVersion }
+  const marker = expiryGraceMarker(grace)
+  if (marker) return { ...rest, [expiryGraceKey]: marker }
   return meta === undefined || !(expiryGraceKey in meta) ? meta : rest
 }
 
@@ -81,6 +94,23 @@ function expiryGrace(challenge: {
   } catch {
     return undefined
   }
+}
+
+/** The grace in milliseconds the challenge was issued with, when its marker binds a length. */
+export function expiryGraceMs(challenge: {
+  meta?: Record<string, string> | undefined
+  opaque?: string | undefined
+}): number | undefined {
+  const length = /^ms=(\d+)$/.exec(String(expiryGrace(challenge)))?.[1]
+  return length === undefined ? undefined : Number(length)
+}
+
+/** Whether the challenge carries exactly the marker for `grace`, or none when it is false. */
+export function matchesExpiryGrace(
+  challenge: { meta?: Record<string, string> | undefined; opaque?: string | undefined },
+  grace: boolean | number,
+): boolean {
+  return expiryGrace(challenge) === expiryGraceMarker(grace)
 }
 
 /**

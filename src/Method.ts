@@ -639,6 +639,7 @@ export function toServer<
     alias,
     authorize,
     canOffer,
+    credentialGraceMs = 0,
     defaults,
     extensions,
     html,
@@ -651,12 +652,16 @@ export function toServer<
     validate,
   } = options
   if (typeof broadcast !== 'function') throw new TypeError(missingBroadcastMessage(method, options))
+  if (!Number.isSafeInteger(credentialGraceMs) || credentialGraceMs < 0)
+    throw new TypeError(
+      `${method.name}/${method.intent}: credentialGraceMs must be a non-negative integer.`,
+    )
   assertNoOnPaymentSuccess(`${method.name}/${method.intent}`, options)
   // A configured server method passed as the base keeps none of its internal payment recorder.
   const { onPaymentSuccess: _onPaymentSuccess, ...base } = method as method & {
     onPaymentSuccess?: unknown
   }
-  return {
+  const server = {
     ...base,
     alias,
     authorize,
@@ -672,6 +677,11 @@ export function toServer<
     transport,
     validate,
   } as Server<method, defaults, transportOverride, extensions, toServer.Alias<options>>
+  if (credentialGraceMs === 0) return CredentialExpiry.unregister(server)
+  return CredentialExpiry.register(server, () => credentialGraceMs, {
+    issue: true,
+    maxMs: credentialGraceMs,
+  })
 }
 
 /**
@@ -727,6 +737,29 @@ export declare namespace toServer {
   > = ComposableHooks<method> & {
     alias?: alias | undefined
     authorize?: AuthorizeFn<method> | undefined
+    /**
+     * How long, in milliseconds, after its Challenge expires the method still accepts a Credential:
+     * for a payment made in time whose Credential arrives late, such as a transaction the payer sent
+     * itself that was slow to confirm.
+     *
+     * mppx doesn't check the payment. `validate` or `broadcast` must prove that it completed before
+     * `credential.challenge.expires`, and must refuse one already used. Keep the record of a used
+     * payment for as long as any Challenge could accept it, not only the one it was used with: for
+     * good, unless each payment is tied to a single Challenge. Share it between every server and
+     * composed method that accepts the same payment.
+     *
+     * They can also refuse a Credential before the grace ends, by throwing a `PaymentExpiredError`.
+     *
+     * Only a Challenge issued with this option set gets a grace, and never a longer one than it was
+     * issued with: `Mppx` and `Challenge.fromMethod`, given this method, bind the length in the
+     * Challenge's HMAC-bound `opaque` metadata (`_mppx_expiry_grace`). Lowering it also shortens the
+     * grace of Challenges already issued.
+     *
+     * Not supported on routes with `settle: 'after-handler'`.
+     *
+     * @default 0 (a Credential is rejected once its Challenge expires)
+     */
+    credentialGraceMs?: number | undefined
     defaults?: defaults | undefined
     extensions?: extensions | undefined
     html?: Html.Options | undefined
