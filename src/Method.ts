@@ -758,8 +758,13 @@ export declare namespace toServer {
      * for an expired Credential, with its payload parsed by the method's schema.
      *
      * mppx doesn't check when the payment was made. `validate` or `broadcast` must prove that it
-     * completed before `credential.challenge.expires`, and must keep refusing a payment already used
-     * until the grace ends.
+     * completed before `credential.challenge.expires`. They must also keep refusing a payment already used
+     * until the longest grace that any server with the same secret key gives has ended: a Challenge
+     * says that it has a grace, not how long. Keep records for the new length before you lengthen
+     * a grace.
+     *
+     * When a route composes offers with the same terms, the first one whose Challenges are marked
+     * like the Credential's decides, with its own grace.
      *
      * Only a Challenge issued with this option set gets a grace: `Mppx` and `Challenge.fromMethod`,
      * given this method, mark the Challenge in its HMAC-bound `opaque` metadata

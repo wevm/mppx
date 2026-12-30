@@ -1,5 +1,5 @@
-import { Challenge, Credential, Method, PaymentRequest, Receipt, z } from 'mppx'
-import { Expires, Mppx } from 'mppx/server'
+import { Challenge, Credential, Mcp, Method, PaymentRequest, Receipt, z } from 'mppx'
+import { Expires, Mppx, Transport } from 'mppx/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vp/test'
 
 /** A push method: the payer sends the payment, then presents its transaction hash. */
@@ -255,6 +255,74 @@ describe('credentialGrace', () => {
       expect(other.broadcast).not.toHaveBeenCalled()
     },
   )
+
+  test('behavior: a grouped route sends a Credential past a withheld offer without a grace', async () => {
+    const strict = vi.fn()
+    const { broadcast, method: lenient } = setup(() => 30_000)
+    const withheld = Method.toServer(deposit, { broadcast: strict, canOffer: () => false })
+    const route = { amount: '1', currency: 'usd', expires: Expires.minutes(1), recipient: 'addr-1' }
+    const mppx = Mppx.create({
+      methods: [withheld, lenient],
+      realm: 'example.com',
+      secretKey: 'credential-grace-secret-key-of-32-bytes',
+    })
+    const handle = mppx['deposit/charge'](route)
+    const result = await handle(new Request(url))
+    if (result.status !== 402) throw new Error('expected a Challenge')
+    const [challenge, ...others] = Challenge.fromResponseList(result.challenge)
+    expect(others).toHaveLength(0)
+    const authorization = Credential.serialize(
+      Credential.from({ challenge: challenge!, payload: { hash: 'tx-1' } }),
+    )
+    vi.setSystemTime(Date.now() + 61_000)
+
+    const paid = await handle(new Request(url, { headers: { Authorization: authorization } }))
+
+    expect(paid.status).toBe(200)
+    expect(broadcast).toHaveBeenCalledOnce()
+    expect(strict).not.toHaveBeenCalled()
+  })
+
+  test('behavior: an MCP route sends a Credential to the offer with a grace', async () => {
+    const strict = vi.fn()
+    const { broadcast, method: lenient } = setup(() => 30_000)
+    const options = {
+      amount: '1',
+      currency: 'usd',
+      expires: Expires.minutes(1),
+      recipient: 'addr-1',
+    }
+    const withoutGrace = Method.toServer(deposit, { broadcast: strict })
+    const mppx = Mppx.create({
+      methods: [withoutGrace, lenient],
+      realm: 'example.com',
+      secretKey: 'credential-grace-secret-key-of-32-bytes',
+      transport: Transport.mcp(),
+    })
+    const handle = mppx.compose([withoutGrace, options], [lenient, options])
+    const call = (credential?: Credential.Credential) =>
+      handle({
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        params: {
+          name: 'paid_tool',
+          ...(credential && { _meta: { [Mcp.credentialMetaKey]: credential } }),
+        },
+      })
+    const result = await call()
+    if (result.status !== 402) throw new Error('expected a Challenge')
+    const { challenges } = (result.challenge as { error: { data: Mcp.ErrorObject['data'] } }).error
+      .data!
+    const challenge = challenges[1] as Challenge.Challenge
+    vi.setSystemTime(Date.now() + 61_000)
+
+    const paid = await call(Credential.from({ challenge, payload: { hash: 'tx-1' } }))
+
+    expect(paid.status).toBe(200)
+    expect(broadcast).toHaveBeenCalledOnce()
+    expect(strict).not.toHaveBeenCalled()
+  })
 
   test('behavior: marks a Challenge built with Challenge.fromMethod', async () => {
     const { broadcast, method, mppx } = setup(() => 30_000)
