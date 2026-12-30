@@ -431,34 +431,30 @@ function createPaymentAwareCallTool<methods extends Methods>(
     // mppx's own Credential for this Challenge, created at most once: the first call's context
     // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
     let own: Promise<string> | undefined
-    // Counted once it exists or may have moved funds, so `onChallenge` may replace one that failed.
-    let ownCounted = false
-    const countOwn = () => {
-      if (!ownCounted) payment.payments++
-      ownCounted = true
-    }
     const createOwn = (context: unknown = call.context) => {
       own ??= PaymentLifecycle.createCredential(lifecycle, selection, async (create) => {
         assertPayments()
+        // Counted while it is created. One that failed is not, unless funds may have moved, so
+        // `onChallenge` may replace it.
+        payment.payments++
+        let pending = false
         try {
-          const credential = await spend.track(
+          return await spend.track(
             (constraints, markFundsMoved) =>
               createCredential(create, selected.challenge, {
                 constraints,
                 context,
                 method: selected.method,
                 onPending: () => {
-                  countOwn()
+                  pending = true
                   markFundsMoved()
                 },
                 signal,
               }),
             context,
           )
-          countOwn()
-          return credential
         } catch (error) {
-          if (SpendGate.mayHaveMovedFunds(error)) countOwn()
+          if (!pending && !SpendGate.mayHaveMovedFunds(error)) payment.payments--
           throw error
         }
       })

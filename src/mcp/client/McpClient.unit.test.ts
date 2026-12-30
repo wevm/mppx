@@ -1266,6 +1266,64 @@ describe('MCP client per-call limits', () => {
     expect(sent).toHaveLength(1)
   })
 
+  test('error: a Credential still being created counts in later rounds', async () => {
+    const paid = (id: string) =>
+      Challenge.from({
+        id,
+        intent: 'charge',
+        method: 'tempo',
+        realm: 'api.example.com',
+        request: {
+          amount: '1',
+          currency: '0x20c0000000000000000000000000000000000000',
+          recipient: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+          methodDetails: { chainId: 4217 },
+        },
+      })
+    let helper: (() => Promise<string>) | undefined
+    let late: Promise<string> | undefined
+    let finish = () => {}
+    const onChallenge = vi.fn(
+      async (
+        challenge: Challenge.Challenge,
+        { createCredential }: { createCredential: () => Promise<string> },
+      ) => {
+        helper = createCredential
+        return Credential.serialize({
+          challenge,
+          payload: { signature: '0x', type: 'transaction' },
+        })
+      },
+    )
+    let authorized = 0
+    const { createCredential, mcp, sent } = setup(
+      [{ challenges: [paid('first')] }, { challenges: [paid('second')] }],
+      {
+        // The first call authorizes the Credential the hook returned, the second the late one.
+        authorize: async () => {
+          if (++authorized === 1) late = helper?.()
+          return undefined
+        },
+        maxPayments: 2,
+        onChallenge,
+      },
+    )
+    createCredential.mockImplementation(async ({ challenge }) => {
+      await new Promise<void>((resolve) => (finish = resolve))
+      return Credential.serialize({ challenge, payload: { signature: '0x', type: 'transaction' } })
+    })
+
+    await expect(mcp.callTool({ name: 'paid_tool' })).rejects.toMatchObject({
+      limit: 'maxPayments',
+    })
+
+    finish()
+    await late
+    expect(createCredential).toHaveBeenCalledOnce()
+    expect(onChallenge).toHaveBeenCalledOnce()
+    expect(sent).toHaveLength(1)
+  })
+
   test('behavior: refusing one Credential still allows resending another', async () => {
     const { createCredential, mcp, sent } = setup(
       [
