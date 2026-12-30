@@ -7,6 +7,7 @@ import { tempoModerato } from 'viem/chains'
 import { afterEach, describe, expect, test } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
+import * as Store from '../../Store.js'
 
 const mocks = vi.hoisted(() => ({
   onSettle: undefined as (() => void) | undefined,
@@ -79,6 +80,7 @@ async function challenge() {
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
       tempo.charge({
+        store: Store.memory(),
         account: merchant,
         credentialGraceMs: 5 * 60_000,
         currencies: [currency],

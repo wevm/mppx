@@ -7,6 +7,7 @@ import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
 
 import { validate } from '../discovery/Validate.js'
+import * as Store from '../Store.js'
 import { sessionManager } from '../tempo/session/client/SessionManager.js'
 import { deserializeSessionReceipt } from '../tempo/session/precompile/Protocol.js'
 import * as ApiProxy from './Proxy.js'
@@ -20,6 +21,7 @@ const isLocalnet = tempoNetwork === 'localnet'
 const mppx_server = Mppx_server.create({
   methods: [
     tempo_server({
+      store: Store.memory(),
       account: accounts[0],
       chainId: client.chain.id,
       currencies: [asset],
@@ -1022,6 +1024,7 @@ describe.runIf(isLocalnet)('plain HTTP session proxy', () => {
     const sessionHandler = Mppx_server.create({
       methods: [
         tempo_server.session({
+          store: Store.memory(),
           account: accounts[0],
           currencies: [asset],
           getClient: () => client,
@@ -1080,6 +1083,7 @@ describe.runIf(isLocalnet)('plain HTTP session proxy', () => {
     const sessionHandler = Mppx_server.create({
       methods: [
         tempo_server.session({
+          store: Store.memory(),
           account: accounts[0],
           currencies: [asset],
           getClient: () => client,

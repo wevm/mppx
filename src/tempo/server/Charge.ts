@@ -41,6 +41,8 @@ import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
 import * as PaymentReplay from '../../internal/PaymentReplay.js'
 import * as PaymentStage from '../../internal/PaymentStage.js'
+import * as ReplayLedger from '../../internal/ReplayLedger.js'
+import { requireStore } from '../../internal/require-store.js'
 import type { LooseOmit, NoExtraKeys } from '../../internal/types.js'
 import * as Method from '../../Method.js'
 import type * as Receipt from '../../Receipt.js'
@@ -60,7 +62,6 @@ import * as Selectors from '../internal/selectors.js'
 import type * as types from '../internal/types.js'
 import * as Zone from '../internal/zone.js'
 import * as Methods from '../Methods.js'
-import { fallbackStore } from './internal/fallback-store.js'
 import * as Relay from './Relay.js'
 import * as SponsorBudget from './SponsorBudget.js'
 
@@ -73,9 +74,11 @@ import * as SponsorBudget from './SponsorBudget.js'
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { tempo } from 'mppx/server'
  *
- * const charge = tempo.charge()
+ * // One process; use a shared atomic store when several instances serve payments.
+ * const charge = tempo.charge({ store: Store.memory() })
  * ```
  */
 export function charge<const parameters extends charge.Parameters>(
@@ -166,12 +169,13 @@ export function charge<const parameters extends charge.Parameters>(
   const rawStore = (parameters.store ??
     (relay
       ? Store.memory()
-      : fallbackStore('tempo.charge'))) as Store.AtomicStore<charge.StoreItemMap>
+      : requireStore('tempo.charge'))) as Store.AtomicStore<charge.StoreItemMap>
   if (!relay && rawStore.tryClaim && !rawStore.releaseClaim)
     throw new Error(
       'Tempo charge requires a custom store with atomic releaseClaim support. Migrate the store before use.',
     )
   const store = Store.from(rawStore, { keyPrefix: storeKeyPrefix })
+  const ledger = ReplayLedger.from(store)
   const transactionFeePayerPolicy = feePayerPolicy ?? {}
   const sponsorBudgetConfig = sponsorBudget === false ? undefined : (sponsorBudget ?? {})
   const maxInFlightReservations = sponsorBudgetConfig?.maxInFlightReservations ?? 100
@@ -1002,7 +1006,7 @@ export function charge<const parameters extends charge.Parameters>(
           const { hash, receipt } = validated
           if (
             !(await PaymentStage.run('tryClaim', () =>
-              tryClaimHash(store, hash, hashReplayExpires),
+              tryClaimHash(ledger, hash, hashReplayExpires),
             ))
           ) {
             throw new CredentialReplayedError({
@@ -1033,7 +1037,7 @@ export function charge<const parameters extends charge.Parameters>(
           // instance with a longer grace on the same store can't redeem the credential again.
           if (
             !(await tryClaimZoneWithdrawal(
-              store,
+              ledger,
               portal,
               senderTag,
               replayExpires + Zone.redemptionGraceMs,
@@ -1047,7 +1051,7 @@ export function charge<const parameters extends charge.Parameters>(
         }
 
         case 'proof': {
-          if (!(await tryClaimProof(store, challenge.id, replayExpires))) {
+          if (!(await tryClaimProof(ledger, challenge.id, replayExpires))) {
             // A claim also fails when the Challenge expired since the check above.
             Expires.assert(expires, challenge.id)
             throw new CredentialReplayedError({
@@ -1075,7 +1079,7 @@ export function charge<const parameters extends charge.Parameters>(
           const owner = Secp256k1.randomPrivateKey()
           if (
             !(await PaymentStage.run('tryClaim', () =>
-              tryClaimHash(store, hash, transactionReplayExpires, owner),
+              tryClaimHash(ledger, hash, transactionReplayExpires, owner),
             ))
           ) {
             throw await transactionReplayError(context, hash)
@@ -1098,9 +1102,6 @@ export function charge<const parameters extends charge.Parameters>(
           // Set once this attempt wrote its broadcast record.
           let recordWritten = false
           let finalHash: `0x${string}` | undefined
-          // Set only after this request claims the final hash, so cleanup never
-          // releases a marker that another request holds.
-          let claimedFinalHash: `0x${string}` | undefined
           let reservation: SponsorBudget.Handle | undefined
           // Set when the reservation is one an earlier broadcast of this transaction left pending
           // and this attempt took over.
@@ -1253,11 +1254,10 @@ export function charge<const parameters extends charge.Parameters>(
             if (finalHash.toLowerCase() !== hash.toLowerCase()) {
               if (
                 !(await PaymentStage.run('tryClaim', () =>
-                  tryClaimHash(store, finalHash!, transactionReplayExpires, owner),
+                  tryClaimHash(ledger, finalHash!, transactionReplayExpires, owner),
                 ))
               )
                 throw await transactionReplayError(context, finalHash)
-              claimedFinalHash = finalHash
             }
 
             // A transaction already included onchain may have been counted by another server or
@@ -1308,11 +1308,13 @@ export function charge<const parameters extends charge.Parameters>(
                   // details, so it is not logged.
                   console.error('mppx: sponsor budget cleanup error'),
                 )
-              return settled(
+              const receipt = await settled(
                 credential,
                 envelope,
                 toReceipt(included.transactionHash, fundingCurrency),
               )
+              await ledger.commit(owner)
+              return receipt
             }
 
             if (isFeePayerTx) {
@@ -1507,11 +1509,13 @@ export function charge<const parameters extends charge.Parameters>(
               // The transfer has settled: a marker left behind expires on its own and
               // must not fail the payment.
               await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
-              return settled(
+              const settledReceipt = await settled(
                 credential,
                 envelope,
                 toReceipt(receipt.transactionHash, fundingCurrency),
               )
+              await ledger.commit(owner)
+              return settledReceipt
             }
 
             // Optimistic path: broadcast without waiting for confirmation
@@ -1550,7 +1554,13 @@ export function charge<const parameters extends charge.Parameters>(
                 reason: 'Sponsor budget reservation ownership was lost after broadcast',
               })
             await store.delete(getBroadcastStoreKey(finalHash)).catch(() => {})
-            return settled(credential, envelope, toReceipt(reference, fundingCurrency))
+            const receipt = await settled(
+              credential,
+              envelope,
+              toReceipt(reference, fundingCurrency),
+            )
+            await ledger.commit(owner)
+            return receipt
           } catch (error) {
             if (reservation) {
               try {
@@ -1578,13 +1588,12 @@ export function charge<const parameters extends charge.Parameters>(
             // Only a successful settlement consumes the credential. A signed
             // transaction can be mined at most once, so a retry re-broadcasts it
             // and recovers the receipt instead of being rejected as a replay.
-            const cleanup = await Promise.allSettled([
-              ...(claimedFinalHash ? [releaseHashUse(store, claimedFinalHash, owner)] : []),
-              releaseHashUse(store, hash, owner),
-            ])
-            if (cleanup.some((result) => result.status === 'rejected'))
-              console.error(
-                'mppx: replay claim cleanup failed; claims remain consumed until expiry',
+            await ledger
+              .release(owner)
+              .catch(() =>
+                console.error(
+                  'mppx: replay claim cleanup failed; claims remain consumed until expiry',
+                ),
               )
             if (broadcastAttempted || revertedBeforeBroadcast || settlingIncluded) throw error
             throw await explainMachineTokenFailure(error, {
@@ -1697,12 +1706,9 @@ export declare namespace charge {
      * `Store.upstash()`, `Store.postgres()` or `Store.durableObject()`, so
      * consumed hashes and proofs are visible across all server instances.
      *
-     * If omitted, this throws in production (`NODE_ENV=production`), on
-     * multi-instance platforms (such as Vercel, AWS Lambda, Netlify, Fly.io,
-     * Cloud Run, Render, Railway or Heroku) and on Cloudflare Workers. Elsewhere,
-     * such as local development and tests, it warns and falls back to an
-     * in-memory store. Pass `Store.memory()` explicitly to accept replay
-     * protection scoped to one instance.
+     * Required, except with `relay`: without it the method throws. Pass
+     * `Store.memory()` explicitly to accept replay protection scoped to one
+     * instance, such as in tests and local development.
      *
      * Zero-dollar proof credentials are single use per Challenge, claimed in
      * this store until the Challenge expires.
@@ -2297,22 +2303,18 @@ async function isValidTransferSender(parameters: {
   })
 }
 
+/** Replay markers of transaction hashes, stored at `mppx:charge:<hash>`. */
+const hashNamespace = ReplayLedger.marker('mppx:charge:')
+
+/** Replay markers of proof credentials, stored at `mppx:charge:proof:<challenge id>`. */
+const proofNamespace = ReplayLedger.marker('mppx:charge:proof:')
+
+/** Replay markers of zone withdrawals, stored at `mppx:charge:zone:<portal>:<sender tag>`. */
+const zoneNamespace = ReplayLedger.marker('mppx:charge:zone:')
+
 /** @internal */
 function getHashStoreKey(hash: `0x${string}`): `mppx:charge:${string}` {
-  return `mppx:charge:${hash.toLowerCase()}`
-}
-
-/** @internal */
-function getProofStoreKey(challengeId: string): `mppx:charge:${string}` {
-  return `mppx:charge:proof:${challengeId}`
-}
-
-/** @internal */
-function getZoneWithdrawalStoreKey(
-  portal: `0x${string}`,
-  senderTag: `0x${string}`,
-): `mppx:charge:${string}` {
-  return `mppx:charge:zone:${portal.toLowerCase()}:${senderTag.toLowerCase()}`
+  return ReplayLedger.storeKey(hashNamespace, hash.toLowerCase()) as `mppx:charge:${string}`
 }
 
 /**
@@ -2331,21 +2333,32 @@ async function assertSettledBeforeExpiry(
 }
 
 async function tryClaimZoneWithdrawal(
-  store: Store.AtomicStore<charge.StoreItemMap>,
+  ledger: ReplayLedger.Ledger,
   portal: `0x${string}`,
   senderTag: `0x${string}`,
-  expires: number,
+  expiresAt: number,
 ): Promise<boolean> {
-  return Store.tryClaim(store, getZoneWithdrawalStoreKey(portal, senderTag), expires)
+  const { status } = await ledger.claim({
+    expiresAt,
+    key: `${portal.toLowerCase()}:${senderTag.toLowerCase()}`,
+    namespace: zoneNamespace,
+  })
+  return status === 'claimed'
 }
 
 async function tryClaimHash(
-  store: Store.AtomicStore<charge.StoreItemMap>,
+  ledger: ReplayLedger.Ledger,
   hash: `0x${string}`,
-  expires: number,
+  expiresAt: number,
   owner?: string,
 ): Promise<boolean> {
-  return Store.tryClaim(store, getHashStoreKey(hash), expires, owner)
+  const { status } = await ledger.claim({
+    expiresAt,
+    key: hash.toLowerCase(),
+    namespace: hashNamespace,
+    owner,
+  })
+  return status === 'claimed'
 }
 
 /** A broadcast this server sent for a challenge whose outcome was unknown. */
@@ -2440,6 +2453,17 @@ async function saveSettled(
     receipt: Receipt.Receipt
   },
 ): Promise<void> {
+  // Runs after the transfer settled: no error here, even one a store throws synchronously, may
+  // reach the caller's release path.
+  try {
+    await writeSettled(store, parameters)
+  } catch {}
+}
+
+async function writeSettled(
+  store: Store.AtomicStore<charge.StoreItemMap>,
+  parameters: Parameters<typeof saveSettled>[1],
+): Promise<void> {
   const { capturedRequest, credential, receipt } = parameters
   const value: SettledMarker = {
     challengeId: credential.challenge.id,
@@ -2454,7 +2478,7 @@ async function saveSettled(
   // The record keeps its own expiry, which every reader checks: the store sets only its backend's
   // expiry and stores the record as is, so servers that predate `ttlMs` still read it.
   const options: Expiring.OwnExpiryOptions = { [Expiring.ownExpiry]: true, ttlMs }
-  await store.put(getSettledStoreKey(credential), value, options).catch(() => {})
+  await store.put(getSettledStoreKey(credential), value, options)
 }
 
 /**
@@ -2492,15 +2516,6 @@ async function isHashUsed(
   return typeof expires !== 'number' || expires > Date.now()
 }
 
-/** @internal */
-async function releaseHashUse(
-  store: Store.AtomicStore<charge.StoreItemMap>,
-  hash: `0x${string}`,
-  owner: string,
-): Promise<void> {
-  await Store.releaseClaim(store, getHashStoreKey(hash), owner)
-}
-
 function parseHashCredentialSource(parameters: {
   chainId: number | undefined
   source: string | undefined
@@ -2518,11 +2533,12 @@ function parseHashCredentialSource(parameters: {
 
 /** @internal */
 async function tryClaimProof(
-  store: Store.AtomicStore<charge.StoreItemMap>,
+  ledger: ReplayLedger.Ledger,
   challengeId: string,
-  expires: number,
+  expiresAt: number,
 ): Promise<boolean> {
-  return Store.tryClaim(store, getProofStoreKey(challengeId), expires)
+  const { status } = await ledger.claim({ expiresAt, key: challengeId, namespace: proofNamespace })
+  return status === 'claimed'
 }
 
 function recoverAuthorizedProofSigner(parameters: {

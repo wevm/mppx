@@ -11,6 +11,7 @@ import { accounts, asset, chain, client, fundAccount } from '~test/tempo/viem.js
 
 import * as Scope from '../server/internal/scope.js'
 import * as Mppx_core from '../server/Mppx.js'
+import * as Store from '../Store.js'
 import { tokens } from '../tempo/internal/defaults.js'
 
 function createServer(handler: (request: Request) => Promise<Response> | Response) {
@@ -125,6 +126,7 @@ function createChargeHarness(feePayer: boolean) {
   const mppx = Mppx.create({
     methods: [
       tempo_server.charge({
+        store: Store.memory(),
         chainId: client.chain.id,
         getClient: () => client,
         currencies: [asset],
@@ -234,6 +236,7 @@ describe('charge', () => {
     const mppx = Mppx.create({
       methods: [
         tempo_server.charge({
+          store: Store.memory(),
           account: accounts[0],
           getClient: () => client,
           ...(isTestnet ? {} : { currencies: [mainnetCurrency] }),
@@ -317,6 +320,7 @@ describe('session', () => {
     const mppx = Mppx.create({
       methods: [
         tempo_server.session({
+          store: Store.memory(),
           chainId: client.chain.id,
           getClient: () => client,
           account: accounts[0],

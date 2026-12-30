@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from 'vp/test'
 import * as FundsMoved from '../../client/internal/FundsMoved.js'
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as PendingSettlement from '../../client/internal/PendingSettlement.js'
+import * as Store from '../../Store.js'
 
 const mocks = vi.hoisted(() => ({
   /** What a search for a settlement finds: nothing yet, a settlement, or a bounced payout. */
@@ -146,6 +147,7 @@ async function challenge(request: Record<string, unknown> = {}, grace = true) {
     secretKey: 'test-secret-key-test-secret-key-32',
     methods: [
       tempo.charge({
+        store: Store.memory(),
         account: merchant,
         credentialGraceMs: grace ? 5 * 60_000 : 0,
         currencies: [currency],

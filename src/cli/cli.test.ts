@@ -1411,7 +1411,9 @@ describe('basic charge (examples/basic)', () => {
     })
 
     const server = Mppx_server.create({
-      methods: [tempo.charge({ chainId: client.chain.id, getClient: () => client })],
+      methods: [
+        tempo.charge({ store: Store.memory(), chainId: client.chain.id, getClient: () => client }),
+      ],
       realm: 'cli-test-basic',
       secretKey: 'cli-test-secret-cli-test-secret-32',
     })
@@ -1461,7 +1463,11 @@ describe('basic charge (examples/basic)', () => {
         amount: parseUnits('100', 6),
       })
 
-      const [tempoMethod] = tempo.charge({ chainId: client.chain.id, getClient: () => client })
+      const [tempoMethod] = tempo.charge({
+        store: Store.memory(),
+        chainId: client.chain.id,
+        getClient: () => client,
+      })
       const server = Mppx_server.create({
         methods: [tempoMethod],
         realm: 'cli-test-balance-aware-offers',
@@ -1537,7 +1543,11 @@ describe('basic charge (examples/basic)', () => {
       amount: parseUnits('100', 6),
     })
 
-    const [tempoMethod] = tempo.charge({ chainId: client.chain.id, getClient: () => client })
+    const [tempoMethod] = tempo.charge({
+      store: Store.memory(),
+      chainId: client.chain.id,
+      getClient: () => client,
+    })
     const server = Mppx_server.create({
       methods: [tempoMethod],
       realm: 'cli-test-currency-option',
@@ -1595,7 +1605,11 @@ describe('basic charge (examples/basic)', () => {
   })
 
   test('currency option rejects currencies the server did not offer', async () => {
-    const [tempoMethod] = tempo.charge({ chainId: client.chain.id, getClient: () => client })
+    const [tempoMethod] = tempo.charge({
+      store: Store.memory(),
+      chainId: client.chain.id,
+      getClient: () => client,
+    })
     const server = Mppx_server.create({
       methods: [tempoMethod],
       realm: 'cli-test-currency-unavailable',
@@ -1643,7 +1657,11 @@ describe('basic charge (examples/basic)', () => {
         }
       },
     })
-    const [tempoMethod] = tempo.charge({ chainId: client.chain.id, getClient: () => client })
+    const [tempoMethod] = tempo.charge({
+      store: Store.memory(),
+      chainId: client.chain.id,
+      getClient: () => client,
+    })
 
     const server = Mppx_server.create({
       methods: [unsupportedMethod, tempoMethod],
@@ -1829,7 +1847,13 @@ export default defineConfig({
     { timeout: 120_000 },
     async () => {
       const server = Mppx_server.create({
-        methods: [tempo.charge({ chainId: client.chain.id, getClient: () => client })],
+        methods: [
+          tempo.charge({
+            store: Store.memory(),
+            chainId: client.chain.id,
+            getClient: () => client,
+          }),
+        ],
         realm: 'localhost',
         secretKey: 'cli-test-secret-cli-test-secret-32',
       })
@@ -1874,7 +1898,13 @@ export default defineConfig({
     { timeout: 120_000 },
     async () => {
       const server = Mppx_server.create({
-        methods: [tempo.charge({ chainId: client.chain.id, getClient: () => client })],
+        methods: [
+          tempo.charge({
+            store: Store.memory(),
+            chainId: client.chain.id,
+            getClient: () => client,
+          }),
+        ],
         realm: 'target.example',
         secretKey: 'cli-test-secret-cli-test-secret-32',
       })
@@ -1917,6 +1947,7 @@ export default defineConfig({
       const server = Mppx_server.create({
         methods: [
           tempo.charge({
+            store: Store.memory(),
             getClient: () => client,
             ...(isTestnet ? {} : { currencies: [mainnetCurrency] }),
             testnet: isTestnet,
@@ -1963,7 +1994,9 @@ export default defineConfig({
 
   test('error: no account found', { timeout: 60_000 }, async () => {
     const server = Mppx_server.create({
-      methods: [tempo.charge({ chainId: client.chain.id, getClient: () => client })],
+      methods: [
+        tempo.charge({ store: Store.memory(), chainId: client.chain.id, getClient: () => client }),
+      ],
       realm: 'cli-test-no-account',
       secretKey: 'cli-test-secret-cli-test-secret-32',
     })
@@ -2222,7 +2255,11 @@ export default defineConfig({ methods: [alpha] })
         to: privateKeyToAccount(payerPrivateKey).address,
         amount: parseUnits('100', 6),
       })
-      const [tempoMethod] = tempo.charge({ chainId: client.chain.id, getClient: () => client })
+      const [tempoMethod] = tempo.charge({
+        store: Store.memory(),
+        chainId: client.chain.id,
+        getClient: () => client,
+      })
       const server = Mppx_server.create({
         methods: [tempoMethod],
         realm: 'localhost',
@@ -3536,6 +3573,7 @@ describe('stripe charge', () => {
     const server = Mppx_server.create({
       methods: [
         stripe_server.spt({
+          store: Store.memory(),
           client: mockStripeClient,
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -3576,6 +3614,7 @@ describe('stripe charge', () => {
     const server = Mppx_server.create({
       methods: [
         stripe_server.spt({
+          store: Store.memory(),
           secretKey: 'sk_test_mock',
           networkId: 'internal',
           paymentMethodTypes: ['card'],
@@ -3618,6 +3657,7 @@ describe('stripe charge', () => {
       const server = Mppx_server.create({
         methods: [
           stripe_server.spt({
+            store: Store.memory(),
             client: mockStripeClient,
             networkId: 'profile_live_mock',
             paymentMethodTypes: ['card'],
@@ -3671,6 +3711,7 @@ describe('stripe charge', () => {
       const server = Mppx_server.create({
         methods: [
           stripe_server.spt({
+            store: Store.memory(),
             client: mockStripeClient,
             networkId: 'internal',
             paymentMethodTypes: ['card'],
@@ -3732,6 +3773,7 @@ describe('stripe charge', () => {
         const server = Mppx_server.create({
           methods: [
             stripe_server.spt({
+              store: Store.memory(),
               client: mockStripeClient,
               livemode,
               networkId: 'internal',
@@ -4295,7 +4337,13 @@ export default defineConfig({
     { timeout: 120_000 },
     async () => {
       const server = Mppx_server.create({
-        methods: [tempo.charge({ chainId: client.chain.id, getClient: () => client })],
+        methods: [
+          tempo.charge({
+            store: Store.memory(),
+            chainId: client.chain.id,
+            getClient: () => client,
+          }),
+        ],
         realm: 'cli-sign-zero',
         secretKey: 'cli-test-secret-cli-test-secret-32',
       })
@@ -4357,6 +4405,7 @@ export default defineConfig({
       const server = Mppx_server.create({
         methods: [
           tempo.charge({
+            store: Store.memory(),
             getClient: () => client,
             ...(isTestnet ? {} : { currencies: [mainnetCurrency] }),
             testnet: isTestnet,

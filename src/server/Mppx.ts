@@ -101,10 +101,12 @@ export const reservedMppxKeys: ReadonlySet<ReservedKey> = new Set(reservedMppxKe
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { Mppx, tempo } from 'mppx/server'
  *
  * const payment = Mppx.create({
- *   methods: [tempo()],
+ *   // Store.memory() covers one instance; share an atomic store across instances in production.
+ *   methods: [tempo({ store: Store.memory() })],
  *   secretKey: process.env.PAYMENT_SECRET_KEY,
  * })
  * ```
@@ -666,7 +668,7 @@ export declare namespace create {
      * @default true
      */
     challengeNonce?: boolean | undefined
-    /** Array of configured methods. @example [tempo()] */
+    /** Array of configured methods. @example [tempo({ store })] */
     methods: methods
     /**
      * Answers 400 instead of issuing a Challenge or accepting a Credential when the request didn't

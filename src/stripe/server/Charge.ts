@@ -12,8 +12,9 @@ import {
   VerificationFailedError,
 } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
-import * as Expiring from '../../internal/expiring.js'
 import type * as Html from '../../internal/html/config.ts'
+import * as ReplayLedger from '../../internal/ReplayLedger.js'
+import { requireStore } from '../../internal/require-store.js'
 import type { ConfiguredDefaults, LooseOmit, MaybePromise, OneOf } from '../../internal/types.js'
 import { sdkIdentifier } from '../../internal/version.js'
 import * as Method from '../../Method.js'
@@ -116,12 +117,22 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
   const client = 'client' in parameters ? parameters.client : undefined
   const connect = parameters.connect
   const secretKey = 'secretKey' in parameters ? parameters.secretKey : undefined
-  const store = (parameters.store ?? Store.memory()) as Store.AtomicStore<charge.StoreItemMap>
+  const store = (parameters.store ??
+    requireStore('stripe.charge')) as Store.AtomicStore<charge.StoreItemMap>
+  const ledger = ReplayLedger.from(store)
+
+  /** What the ledger acts on for one Credential's charge. */
+  const target = (key: ChargeKey, expiresAt: number, owner?: string | undefined) => ({
+    expiresAt,
+    key,
+    namespace: chargeNamespace,
+    owner,
+  })
 
   /**
-   * Reserves a Credential's charge before it is sent to Stripe. Returns the new `reservation`,
-   * or none when an earlier request left the charge pending: the only case in which Stripe's
-   * replayed result can pay for this request. `expires` is when the record stops counting, and
+   * Reserves a Credential's charge before it is sent to Stripe. Returns the new `claim`, or none
+   * when an earlier request left the charge pending: the only case in which Stripe's replayed
+   * result can pay for this request. `expires` is when the record stops counting, and
    * `stripeAccount` the Connect account the charge was first sent to (none for the platform), and
    * `paymentIntent` the pending charge's PaymentIntent when Stripe returned one. A Credential
    * already served is a replay, one reserved by a request still in flight is already being
@@ -134,59 +145,39 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     expires: number,
     stripeAccount: string | undefined,
   ): Promise<Reserved> {
-    const reservation = { lease: Date.now() + leaseMs, owner: globalThis.crypto.randomUUID() }
-    const state = await store
-      .update<ChargeKey, Reserved | 'mppx:stripe:reserved' | 'mppx:stripe:served'>(
+    const result = await ledger
+      .claim({
+        data: { sdk: sdkIdentifier, ...(stripeAccount && { stripeAccount }) },
+        expiresAt: expires,
         key,
-        (current) => {
-          if (!isLive(current))
-            return {
-              op: 'set',
-              value: {
-                ...reservation,
-                expires,
-                sdk: sdkIdentifier,
-                ...(stripeAccount && { stripeAccount }),
-                type: 'mppx:stripe:reserved',
-              },
-              result: { expires, reservation, sdk: sdkIdentifier, stripeAccount },
-            }
-          if (current.type === 'mppx:stripe:reserved' && current.lease <= Date.now())
-            return {
-              op: 'set',
-              value: {
-                expires: current.expires,
-                ...(sdkOf(current) !== undefined && { sdk: sdkOf(current) }),
-                ...(current.stripeAccount && { stripeAccount: current.stripeAccount }),
-                type: 'mppx:stripe:pending',
-              },
-              result: {
-                expires: current.expires,
-                sdk: sdkOf(current),
-                stripeAccount: current.stripeAccount,
-              },
-            }
-          if (current.type === 'mppx:stripe:pending')
-            return {
-              op: 'noop',
-              result: {
-                expires: current.expires,
-                paymentIntent: current.paymentIntent,
-                sdk: sdkOf(current),
-                stripeAccount: current.stripeAccount,
-              },
-            }
-          return { op: 'noop', result: current.type }
-        },
-      )
+        namespace: chargeNamespace,
+        owner: globalThis.crypto.randomUUID(),
+      })
       .catch((cause: unknown) => {
         throw new InternalPaymentError({ cause })
       })
-    if (state === 'mppx:stripe:served')
-      throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
-    if (state === 'mppx:stripe:reserved')
-      throw new CredentialReplayedError({ reason: 'Payment is already being processed' })
-    return state
+    if (result.status === 'already')
+      throw new CredentialReplayedError({
+        reason:
+          result.state === 'committed'
+            ? 'Payment has already been processed'
+            : 'Payment is already being processed',
+      })
+    if (result.status === 'unknown')
+      return {
+        expires: result.expires,
+        paymentIntent: str(result.data.paymentIntent),
+        sdk: str(result.data.sdk),
+        stripeAccount: str(result.data.stripeAccount),
+      }
+    const { claim } = result
+    return {
+      claim,
+      expires,
+      reservation: { lease: claim.lease!, owner: claim.owner! },
+      sdk: sdkIdentifier,
+      stripeAccount,
+    }
   }
 
   /**
@@ -194,17 +185,10 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
    * reservation that is no longer this request's, or a store that can't be written, stops the
    * charge before Stripe sees it.
    */
-  async function recordSdk(key: ChargeKey, owner: string, sdk: string | undefined) {
-    const recorded = await store
-      .update<ChargeKey, boolean>(key, (current) => {
-        if (!isLive(current) || current.type !== 'mppx:stripe:reserved' || current.owner !== owner)
-          return { op: 'noop', result: false }
-        const { sdk: _, ...rest } = current
-        return { op: 'set', value: { ...rest, ...(sdk !== undefined && { sdk }) }, result: true }
-      })
-      .catch((cause: unknown) => {
-        throw new InternalPaymentError({ cause })
-      })
+  async function recordSdk(claim: ReplayLedger.Claim, sdk: string | undefined) {
+    const recorded = await ledger.amend(claim, { sdk }).catch((cause: unknown) => {
+      throw new InternalPaymentError({ cause })
+    })
     if (!recorded)
       throw new InternalPaymentError({
         cause: new Error('The charge reservation was lost before the charge was sent.'),
@@ -216,16 +200,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
    * own reservation or, when recovering, the pending record.
    */
   async function release(key: ChargeKey, owner: string | undefined) {
-    await store
-      .update(key, (current) =>
-        isLive(current) &&
-        (owner
-          ? current.type === 'mppx:stripe:reserved' && current.owner === owner
-          : current.type === 'mppx:stripe:pending')
-          ? { op: 'delete', result: undefined }
-          : { op: 'noop', result: undefined },
-      )
-      .catch(() => {})
+    await (owner ? ledger.release(owner) : ledger.clearUnknown(target(key, 0))).catch(() => {})
   }
 
   /**
@@ -239,114 +214,57 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
     key: ChargeKey,
     expires: number,
     challengeExpires: string | undefined,
+    owner: string | undefined,
     stripeAccount: string | undefined,
     sentSdk: string | undefined,
   ) {
-    const recorded = await store
-      .update(key, (current) => {
-        if (isLive(current) && current.type === 'mppx:stripe:served')
-          return { op: 'noop', result: undefined }
-        const kept = isLive(current) ? current.expires : expires
+    const recorded = await ledger
+      .unknown(target(key, expires, owner), (live) => ({
         // The record keeps the account the charge was first sent to, and any PaymentIntent it has.
-        const account = isLive(current) ? current.stripeAccount : stripeAccount
+        stripeAccount: (live ? str(live.data.stripeAccount) : stripeAccount) || undefined,
         // And the SDK identifier its create was sent with, which a retry must send unchanged, even
         // when the record was lost and is rebuilt here. A record that holds none keeps none: this
         // request may not have sent a create, so its own identifier isn't known to be the first.
-        const sdk = isLive(current) ? sdkOf(current) : sentSdk
-        const paymentIntent =
-          (isLive(current) && current.type === 'mppx:stripe:pending'
-            ? current.paymentIntent
-            : undefined) ?? error.stripe.paymentIntent
-        return {
-          op: 'set',
-          value: {
-            expires: kept,
-            ...(paymentIntent && { paymentIntent }),
-            // An empty identifier is still the one the create was sent with.
-            ...(sdk !== undefined && { sdk }),
-            ...(account && { stripeAccount: account }),
-            type: 'mppx:stripe:pending',
-          },
-          result: kept,
-        }
-      })
+        // An empty identifier is still the one the create was sent with.
+        sdk: live ? str(live.data.sdk) : sentSdk,
+        paymentIntent:
+          ((live?.state === 'unknown' ? str(live.data.paymentIntent) : undefined) ??
+            error.stripe.paymentIntent) ||
+          undefined,
+      }))
       .catch(() => undefined)
     if (recorded === undefined) return unknown(error, undefined, challengeExpires)
-    dropExpired(key, recorded)
     return unknown(error, retryAfterSeconds, challengeExpires, recorded)
   }
 
   /**
-   * Claims a success for its request, once: the Credential's record becomes served unless it
+   * Commits a success for its request, once: the Credential's record becomes served unless it
    * already is, which makes this request a replay. When the record can't be written, the request
    * gets an internal error with `Retry-After` for when its record can be recovered: after the
    * reservation's lease, or at once when the charge was already pending.
    */
-  async function claim(
+  async function commit(
     key: ChargeKey,
     expires: number,
     pi: { id: string },
-    reservation: { lease: number } | undefined,
+    reservation: Reserved['reservation'],
+    claim: ReplayLedger.Claim | undefined,
     challengeExpires: string | undefined,
   ) {
-    const claimed = await store
-      .update(key, (current) =>
-        isLive(current) && current.type === 'mppx:stripe:served'
-          ? { op: 'noop', result: false }
-          : { op: 'set', value: { expires, type: 'mppx:stripe:served' }, result: true },
+    const committed = await ledger.commit(claim ?? target(key, expires)).catch((cause: unknown) => {
+      throw unknown(
+        new StripeChargeError({
+          cause,
+          code: 'stripe.outcome_unknown',
+          stripe: { paymentIntent: pi.id, status: 'succeeded' },
+        }),
+        reservation ? (reservation.lease - Date.now()) / 1000 : retryAfterSeconds,
+        challengeExpires,
+        expires,
       )
-      .catch((cause: unknown) => {
-        dropExpired(key, expires)
-        throw unknown(
-          new StripeChargeError({
-            cause,
-            code: 'stripe.outcome_unknown',
-            stripe: { paymentIntent: pi.id, status: 'succeeded' },
-          }),
-          reservation ? (reservation.lease - Date.now()) / 1000 : retryAfterSeconds,
-          challengeExpires,
-          expires,
-        )
-      })
-    if (!claimed)
+    })
+    if (!committed)
       throw new CredentialReplayedError({ reason: 'Payment has already been processed' })
-    await expireServed(key, expires)
-  }
-
-  /**
-   * Gives a served record its expiry in the store's backend, so the store can reclaim it. Served
-   * is final (nothing moves a record out of it), so writing it again can't undo a transition.
-   */
-  async function expireServed(key: ChargeKey, expires: number) {
-    const ttlMs = expires - Date.now()
-    if (!(ttlMs > 0)) return
-    const options: Expiring.OwnExpiryOptions = { [Expiring.ownExpiry]: true, ttlMs }
-    await store
-      .put(key, { expires, type: 'mppx:stripe:served' }, options)
-      .catch((error: unknown) => console.error('mppx: stripe charge record failed', error))
-  }
-
-  /**
-   * With the default in-memory store, deletes a record left pending or reserved once it expires.
-   * Other stores keep it until the key is written again or their own cleanup runs.
-   */
-  function dropExpired(key: ChargeKey, expires: number) {
-    if (parameters.store) return
-    const timer = setTimeout(
-      () => {
-        // A timer can't wait longer than about 24.8 days; wait again until the record expires.
-        if (Date.now() <= expires) return dropExpired(key, expires)
-        void store
-          .update(key, (current) =>
-            current && !isLive(current)
-              ? { op: 'delete', result: undefined }
-              : { op: 'noop', result: undefined },
-          )
-          .catch(() => {})
-      },
-      Math.min(Math.max(0, expires - Date.now()) + 1, maxTimerMs),
-    )
-    ;(timer as { unref?: () => void }).unref?.()
   }
 
   type Defaults = charge.DeriveDefaults<parameters>
@@ -466,6 +384,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       const key = chargeKey(challenge.id, spt)
       const stripeAccount = settlement?.stripeAccount
       const {
+        claim,
         expires,
         paymentIntent: pendingIntent,
         reservation,
@@ -477,7 +396,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
       /** The SDK identifier this request's create is sent with, once known. */
       let sentSdk = recordedSdk
       const pending = (error: StripeChargeError) =>
-        unsettled(error, key, expires, challenge.expires, stripeAccount, sentSdk)
+        unsettled(error, key, expires, challenge.expires, owner, stripeAccount, sentSdk)
       /**
        * Reads a PaymentIntent's status again, on the Connect account it was created on (none for
        * the platform); a failed read leaves the outcome unknown.
@@ -509,8 +428,8 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
             const effectiveSdk = paymentIntentOptions.metadata.mpp_sdk
             // The options can set another `mpp_sdk`: the reservation records the one the create
             // is sent with, before it is sent, so a retry after an unknown outcome sends it too.
-            if (owner) {
-              if (effectiveSdk !== recordedSdk) await recordSdk(key, owner, effectiveSdk)
+            if (claim) {
+              if (effectiveSdk !== recordedSdk) await recordSdk(claim, effectiveSdk)
               sentSdk = effectiveSdk
             }
             return client
@@ -588,7 +507,7 @@ export function charge<const parameters extends charge.Parameters>(parameters: p
         await release(key, owner)
         throw error
       }
-      await claim(key, expires, pi, reservation, challenge.expires)
+      await commit(key, expires, pi, reservation, claim, challenge.expires)
 
       return {
         method: 'stripe',
@@ -691,9 +610,10 @@ export declare namespace charge {
      * once. Share one store across instances so a retry can land on any of them. Records stop
      * counting a minute after the Challenge expires; a served record is written with that expiry,
      * a refused charge's record is deleted, and a pending record that is never retried stays in a
-     * store other than the default one until your store reclaims it.
+     * store other than `Store.memory()` until your store reclaims it.
      *
-     * @default an in-memory store for this method instance
+     * Required: without it the method throws. Pass `Store.memory()` to accept replay protection
+     * scoped to this instance, such as in tests and local development.
      */
     store?: Store.AtomicStore | undefined
   } & Method.ComposableHooks<typeof Methods.charge> &
@@ -1045,14 +965,36 @@ const retryAfterSeconds = 2
  */
 const leaseMs = 90_000
 
-/** Store key of one Credential's charge: its Challenge and a digest of its shared payment token. */
+/**
+ * Credentials' charges in the replay ledger. Records are stored at `mppx:stripe:charge:<key>`: a
+ * charge is `reserved` by the request sending it, `pending` once its outcome is unknown and
+ * `served` once a success pays for a request.
+ */
+const chargeNamespace = ReplayLedger.leased({
+  leaseMs,
+  prefix: 'mppx:stripe:charge:',
+  types: {
+    claimed: 'mppx:stripe:reserved',
+    committed: 'mppx:stripe:served',
+    unknown: 'mppx:stripe:pending',
+  },
+})
+
+/** Ledger key of one Credential's charge: a digest of its Challenge and its shared payment token. */
 function chargeKey(challengeId: string, spt: string) {
-  return `mppx:stripe:charge:${Hash.sha256(Hex.fromString(`${challengeId}:${spt}`))}` as const
+  return Hash.sha256(Hex.fromString(`${challengeId}:${spt}`))
 }
 type ChargeKey = ReturnType<typeof chargeKey>
 
+/** A string field of a ledger record, when it holds one. */
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
 /** A reserved charge: when its record expires, and the pending charge's PaymentIntent or this request's reservation. */
 type Reserved = {
+  /** This request's claim on the charge, when it reserved it. */
+  claim?: ReplayLedger.Claim | undefined
   expires: number
   paymentIntent?: string | undefined
   /** The `mpp_sdk` metadata the charge was first sent with, when recorded. */
@@ -1071,36 +1013,6 @@ function recordExpiry(challengeExpires: string | undefined) {
   return Number.isFinite(expires)
     ? Math.min(expires + 60_000, idempotencyWindow)
     : idempotencyWindow
-}
-
-/** The longest delay `setTimeout` keeps: 2^31 - 1 milliseconds. */
-const maxTimerMs = 2_147_483_647
-
-/**
- * The SDK identifier a charge record holds, when it is a string: a record written by another
- * build may hold none or a malformed one, and the charge is then sent with this build's.
- */
-function sdkOf(record: charge.ChargeRecord): string | undefined {
-  return 'sdk' in record && typeof record.sdk === 'string' ? record.sdk : undefined
-}
-
-/** Whether a value is a charge record that hasn't expired. */
-function isLive(value: unknown): value is charge.ChargeRecord {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'expires' in value &&
-    typeof value.expires === 'number' &&
-    value.expires > Date.now() &&
-    'type' in value &&
-    (value.type === 'mppx:stripe:pending' ||
-      value.type === 'mppx:stripe:served' ||
-      (value.type === 'mppx:stripe:reserved' &&
-        'lease' in value &&
-        typeof value.lease === 'number' &&
-        'owner' in value &&
-        typeof value.owner === 'string'))
-  )
 }
 
 /**

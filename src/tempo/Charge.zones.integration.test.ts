@@ -9,6 +9,7 @@ import { Abis, Actions, Addresses, Store } from 'viem/tempo'
 import { beforeAll, describe, expect, test } from 'vp/test'
 
 import type { Context } from '../../test/zones/setup.global.js'
+import * as ReplayStore from '../Store.js'
 import * as Attribution from './Attribution.js'
 import * as Zone from './internal/zone.js'
 
@@ -92,6 +93,7 @@ function service(parameters: { recipient: Address; zones?: number[] | true }) {
     secretKey,
     methods: [
       tempo_server.charge({
+        store: ReplayStore.memory(),
         chainId: l1Chain.id,
         currencies: [context.token],
         getClient: () => l1,

@@ -46,13 +46,14 @@ npm i mppx
 ### Server
 
 ```ts
-import { Mppx, tempo } from 'mppx/server'
+import { Mppx, Store, tempo } from 'mppx/server'
 
 const mppx = Mppx.create({
   methods: [
     tempo.charge({
       currencies: ['0x20c0000000000000000000006a37DA5C996874BE'], // OUSD on Tempo
       recipient: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
+      store: Store.memory(), // Replay protection for one instance; use a shared store in production
       testnet: true,
     }),
   ],
@@ -200,10 +201,11 @@ npm i -g mppx
 
 ```ts
 import { openai, stripe, Proxy } from 'mppx/proxy'
-import { Mppx, tempo } from 'mppx/server'
+import { Mppx, Store, tempo } from 'mppx/server'
 
 const mppx = Mppx.create({
-  methods: [tempo()],
+  // Store.memory() protects against replays in one instance only; use a shared store in production
+  methods: [tempo({ store: Store.memory() })],
   secretKey: process.env.MPP_SECRET_KEY!,
 })
 
@@ -263,7 +265,7 @@ MIT
 `tempo()`, `tempo.charge()`, `tempo.session()`, and `tempo.subscription()` offer OUSD first, followed by USDC.e on mainnet or pathUSD on Moderato (`testnet: true`). Each factory returns a group accepted directly by `Mppx.create`. Clients choose one offer; ordering does not trigger an automatic swap.
 
 ```ts
-import { Mppx, tempo } from 'mppx/server'
+import { Mppx, Store, tempo } from 'mppx/server'
 import { ousd, usdce } from 'viem/tokens'
 
 const mppx = Mppx.create({
@@ -271,6 +273,7 @@ const mppx = Mppx.create({
     tempo.charge({
       currencies: [ousd, usdce],
       recipient: '0x742d35Cc6634c0532925a3b844bC9e7595F8fE00',
+      store: Store.memory(), // Replay protection for one instance; use a shared store in production
     }),
   ],
 })
