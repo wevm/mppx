@@ -15,6 +15,7 @@ import { tempoNetwork } from '~test/config.js'
 import * as Http from '~test/Http.js'
 import { accounts, asset as currency, chain, fundAccount, http } from '~test/tempo/viem.js'
 
+import * as Store from '../Store.js'
 import { charge } from './client/Charge.js'
 import * as Methods from './Methods.js'
 import * as tempo_server from './server/index.js'
@@ -192,6 +193,7 @@ describe.runIf(isLocalnet)('Tempo access-key authorization attachment', () => {
     const server = Mppx_server.create({
       methods: [
         tempo_server.charge({
+          store: Store.memory(),
           currency,
           feePayer: { url: feePayerServer.url },
           getClient: () => rpcClient,

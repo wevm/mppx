@@ -112,13 +112,12 @@ describe('stripe.create() defaultMethods', () => {
       networkId: 'test-profile',
       livemode: false,
     })
+    const recipient = tempoAddress as stripe.DepositAddress<'tempo'>
 
-    test('SPT and Base rails need none, even in production', () => {
+    test('the Base rail needs none, even in production', () => {
       vi.stubEnv('NODE_ENV', 'production')
       try {
         const mp = stripe(parameters())
-        const methods = mp.defaultMethods({ exclude: ['tempo'] })
-        expect(findMethod(methods, 'stripe', 'charge')).toBeDefined()
         expect(
           mp.base.charge({
             recipient: tempoAddress as stripe.DepositAddress<'base'>,
@@ -130,100 +129,65 @@ describe('stripe.create() defaultMethods', () => {
       }
     })
 
-    test('a Tempo method throws in production', () => {
-      vi.stubEnv('NODE_ENV', 'production')
+    test('the SPT rail throws, as it records each charge in the store', () => {
+      const mp = stripe(parameters())
+      expect(() => mp.defaultMethods({ exclude: ['tempo'] })).toThrow(
+        /stripe\.charge\(\) has no `store` configured/,
+      )
+    })
+
+    test.each([
+      ['production', () => vi.stubEnv('NODE_ENV', 'production')],
+      ['test', () => vi.stubEnv('NODE_ENV', 'test')],
+    ])('a Tempo method throws in %s', (_, stub) => {
+      stub()
       try {
         const mp = stripe({ ...parameters(), depositAddresses: { tempo: tempoAddress } })
-        expect(() => mp.defaultMethods()).toThrow(/stripe\.create\(\) has no `store` configured/)
-        expect(() =>
-          mp.tempo.charge({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> }),
-        ).toThrow(/has no `store` configured/)
+        expect(() => mp.defaultMethods()).toThrow(/needs a shared atomic `store`/)
+        expect(() => mp.tempo.charge({ recipient })).toThrow(/needs a shared atomic `store`/)
+        expect(() => mp.tempo.session({ recipient } as never)).toThrow(/on chain 42431/)
       } finally {
         vi.unstubAllEnvs()
       }
     })
 
-    test('a Tempo method throws in live mode, even outside production', () => {
-      vi.stubEnv('NODE_ENV', 'test')
-      try {
-        const mp = stripe({
-          ...parameters(),
-          livemode: true,
-          depositAddresses: { tempo: tempoAddress },
-        })
-        expect(() => mp.defaultMethods()).toThrow(/needs a shared atomic `store`.*in live mode/)
-        expect(() =>
-          mp.tempo.charge({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> }),
-        ).toThrow(/in live mode/)
-        expect(mp.defaultMethods({ exclude: ['tempo'] })).toHaveLength(1)
-      } finally {
-        vi.unstubAllEnvs()
-      }
+    test('a Tempo method throws in live mode', () => {
+      const mp = stripe({
+        ...parameters(),
+        livemode: true,
+        depositAddresses: { tempo: tempoAddress },
+      })
+      expect(() => mp.defaultMethods()).toThrow(/needs a shared atomic `store`.*in live mode/)
+      expect(() => mp.tempo.charge({ recipient })).toThrow(/in live mode/)
     })
 
-    test('a test-mode Tempo method on another chain throws', () => {
-      vi.stubEnv('NODE_ENV', 'test')
-      try {
-        const mp = stripe(parameters())
-        const recipient = tempoAddress as stripe.DepositAddress<'tempo'>
-        expect(() => mp.tempo.charge({ recipient, chainId: 4217 } as never)).toThrow(
-          /needs a shared atomic `store`.*on chain 4217/,
-        )
-        expect(() => mp.tempo.charge({ recipient, testnet: false } as never)).toThrow(
-          /needs a shared atomic `store`/,
-        )
-        expect(() => mp.tempo.session({ recipient, chainId: 4217 } as never)).toThrow(
-          /on chain 4217/,
-        )
-      } finally {
-        vi.unstubAllEnvs()
-      }
+    test('a Tempo method on another chain throws', () => {
+      const mp = stripe(parameters())
+      expect(() => mp.tempo.charge({ recipient, chainId: 4217 } as never)).toThrow(
+        /needs a shared atomic `store`.*on chain 4217/,
+      )
+      expect(() => mp.tempo.charge({ recipient, testnet: false } as never)).toThrow(
+        /needs a shared atomic `store`/,
+      )
+      expect(() => mp.tempo.session({ recipient, chainId: 4217 } as never)).toThrow(/on chain 4217/)
     })
 
-    test('a test-mode Tempo method on another chain throws after a testnet method', () => {
-      vi.stubEnv('NODE_ENV', 'test')
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      try {
-        const mp = stripe(parameters())
-        const recipient = tempoAddress as stripe.DepositAddress<'tempo'>
-        expect(mp.tempo.charge({ recipient })).toBeDefined()
-        expect(() => mp.tempo.charge({ recipient, chainId: 4217 } as never)).toThrow(
-          /needs a shared atomic `store`.*on chain 4217/,
-        )
-        expect(() => mp.tempo.charge({ recipient, testnet: false } as never)).toThrow(
-          /needs a shared atomic `store`/,
-        )
-        expect(() => mp.tempo.session({ recipient, chainId: 4217 } as never)).toThrow(
-          /on chain 4217/,
-        )
-      } finally {
-        warnSpy.mockRestore()
-        vi.unstubAllEnvs()
-      }
-    })
-
-    test('Tempo methods share one in-memory store outside production', () => {
-      vi.stubEnv('NODE_ENV', 'test')
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    test('Tempo methods share the explicit store', () => {
+      const store = Store.memory()
       const charge = vi.spyOn(TempoCharge, 'charge')
       const session = vi
         .spyOn(TempoSession, 'session')
         .mockImplementation(() => ({ name: 'tempo', intent: 'session' }) as never)
       try {
-        const mp = stripe({ ...parameters(), depositAddresses: { tempo: tempoAddress } })
+        const mp = stripe({ ...parameters(), depositAddresses: { tempo: tempoAddress }, store })
         const methods = mp.defaultMethods()
         expect(findMethod(methods, 'tempo', 'charge')).toBeDefined()
-        mp.tempo.session({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> } as never)
-        mp.tempo.session({ recipient: tempoAddress as stripe.DepositAddress<'tempo'> } as never)
-        const [first, second] = session.mock.calls.map((call) => call[0]!.store)
-        expect(first).toBeDefined()
-        expect(second).toBe(first)
-        expect(charge.mock.calls[0]![0]!.store).toBe(first)
+        mp.tempo.session({ recipient } as never)
+        expect(session.mock.calls[0]![0]!.store).toBe(store)
+        expect(charge.mock.calls[0]![0]!.store).toBe(store)
       } finally {
         charge.mockRestore()
         session.mockRestore()
-        warnSpy.mockRestore()
-        vi.unstubAllEnvs()
       }
     })
   })

@@ -1733,7 +1733,7 @@ export function memory(options?: memory.Options): AtomicStore {
     }
   }
 
-  return from(
+  const created = from(
     {
       async get(key: string) {
         return read(key) as any
@@ -1769,6 +1769,16 @@ export function memory(options?: memory.Options): AtomicStore {
     },
     options,
   )
+  memoryStores.add(created)
+  return created
+}
+
+/** Stores {@link memory} created, for {@link isMemory}. */
+const memoryStores = new WeakSet<object>()
+
+/** Whether `store` came from {@link memory}: state that lives only in this process. */
+export function isMemory(store: Store): boolean {
+  return memoryStores.has(store)
 }
 
 /** Replay claims {@link memory} checks for expiry on each write. */

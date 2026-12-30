@@ -31,10 +31,11 @@ export type McpSdk = Transport.Transport<Extra, McpError, CallToolResult>
  * @example
  * ```ts
  * import { McpServer } from '@modelcontextprotocol/sdk/server/mcp'
+ * import { Store } from 'mppx'
  * import { Mppx, Transport } from 'mppx/server'
  *
  * const payment = Mppx.create({
- *   method: tempo(),
+ *   method: tempo({ store: Store.memory() }),
  *   secretKey: process.env.SECRET_KEY,
  *   transport: Transport.mcpSdk(),
  * })
