@@ -240,9 +240,6 @@ export function composeHandlers(
         const exact = (internal: ReturnType<typeof getConfiguredOffers>[number]) =>
           bindingMatch(internal) === 'exact'
         const candidates = handlers.filter((handler) => getConfiguredOffers(handler).some(matches))
-        const prefer = (
-          predicate: (internal: ReturnType<typeof getConfiguredOffers>[number]) => boolean,
-        ) => candidates.find((handler) => getConfiguredOffers(handler).some(predicate))
 
         // An offer whose whole binding matches the echoed Challenge is preferred over one that
         // only leaves the differing fields unset, so an offer without (for example) metadata
@@ -259,8 +256,12 @@ export function composeHandlers(
             (internal) => exact(internal) && internal._paymentCheck !== undefined,
           ) ??
           preferGrace(candidates, credential, exact) ??
-          prefer((internal) => matches(internal) && internal._paymentCheck !== undefined) ??
-          candidates[0]
+          preferGrace(
+            candidates,
+            credential,
+            (internal) => matches(internal) && internal._paymentCheck !== undefined,
+          ) ??
+          preferGrace(candidates, credential, matches)
         if (match) return call(match)
 
         // No offer accepts the Credential (for example, its Challenge was scoped to another HTTP
@@ -690,11 +691,7 @@ export function composeMcpHandlers(
       // the differing fields unset.
       const match =
         preferGrace(candidates, credential, (internal) => bindingMatch(internal) === 'exact') ??
-        candidates.find((handler) =>
-          getConfiguredOffers(handler as never).some(
-            (internal) => bindingMatch(internal) !== undefined,
-          ),
-        )
+        preferGrace(candidates, credential, (internal) => bindingMatch(internal) !== undefined)
       // Verification and settlement belong to exactly one handler, including failures.
       return (match ?? candidates[0] ?? handlers[0])!(input)
     }

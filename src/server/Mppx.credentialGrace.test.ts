@@ -299,6 +299,76 @@ describe('credentialGraceMs', () => {
   )
 
   test.each(['http', 'mcp'] as const)(
+    'behavior: offers whose request hook adds a field are told apart by their grace (%s)',
+    async (transport) => {
+      const order = Method.from({
+        ...deposit,
+        schema: {
+          ...deposit.schema,
+          request: z.object({
+            amount: z.string(),
+            currency: z.string(),
+            externalId: z.optional(z.string()),
+            recipient: z.string(),
+          }),
+        },
+      })
+      const offer = (credentialGraceMs: number) => {
+        const broadcast = vi.fn(async () =>
+          Receipt.from({
+            method: 'deposit',
+            reference: 'tx-1',
+            status: 'success',
+            timestamp: new Date().toISOString(),
+          }),
+        )
+        const method = Method.toServer(order, {
+          broadcast,
+          credentialGraceMs,
+          request: ({ request }) => ({ ...request, externalId: 'order-1' }),
+        })
+        return { broadcast, method }
+      }
+      const [strict, issuer] = [offer(0), offer(30_000)]
+      const request = { amount: '1', currency: 'usd', recipient: 'addr-1' }
+      const options = { ...request, expires: Expires.minutes(1) }
+      const config = {
+        methods: [strict.method, issuer.method],
+        realm: 'example.com',
+        secretKey: 'credential-grace-secret-key-of-32-bytes',
+      } as const
+      const challenge = Challenge.fromMethod(issuer.method, {
+        expires: options.expires,
+        realm: config.realm,
+        request: { ...request, externalId: 'order-1' },
+        secretKey: config.secretKey,
+      })
+      const credential = Credential.from({ challenge, payload: { hash: 'tx-1' } })
+      vi.setSystemTime(Date.now() + 61_000)
+
+      const paid =
+        transport === 'http'
+          ? await Mppx.create(config).compose(
+              [strict.method, options],
+              [issuer.method, options],
+            )(new Request(url, { headers: { Authorization: Credential.serialize(credential) } }))
+          : await Mppx.create({ ...config, transport: Transport.mcp() }).compose(
+              [strict.method, options],
+              [issuer.method, options],
+            )({
+              id: 1,
+              jsonrpc: '2.0',
+              method: 'tools/call',
+              params: { _meta: { [Mcp.credentialMetaKey]: credential }, name: 'paid_tool' },
+            })
+
+      expect(paid.status).toBe(200)
+      expect(issuer.broadcast).toHaveBeenCalledOnce()
+      expect(strict.broadcast).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each(['http', 'mcp'] as const)(
     'behavior: after the option changes, the offer with the longest grace gets the Credential (%s)',
     async (transport) => {
       const { method: before } = setup(60_000)
