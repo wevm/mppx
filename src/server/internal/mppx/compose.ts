@@ -54,10 +54,13 @@ import type {
  *
  * @example
  * ```ts
+ * import { Store } from 'mppx'
  * import { Mppx, tempo, stripe } from 'mppx/server'
  *
+ * // Store.memory() covers one instance; share an atomic store across instances in production.
+ * const store = Store.memory()
  * const mppx = Mppx.create({
- *   methods: [tempo(), stripe()],
+ *   methods: [tempo({ store }), stripe({ store })],
  *   secretKey: process.env.PAYMENT_SECRET_KEY,
  * })
  *

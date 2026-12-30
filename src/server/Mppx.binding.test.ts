@@ -1,4 +1,4 @@
-import { Challenge, Credential, Method, z } from 'mppx'
+import { Challenge, Credential, Method, Store, z } from 'mppx'
 import { evm, Mppx, stripe, tempo } from 'mppx/server'
 import { createClient, custom } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -55,7 +55,13 @@ const cases: Record<string, Case> = {
       externalId: { externalId: 'order-2' },
       recipient: { recipient: otherRecipient },
     },
-    make: () => tempo.charge({ chainId: 42431, getClient: () => client, recipient })[0]!,
+    make: () =>
+      tempo.charge({
+        chainId: 42431,
+        getClient: () => client,
+        recipient,
+        store: Store.memory(),
+      })[0]!,
     name: ['tempo', 'charge'],
     payload: { signature: '0x76aa', type: 'transaction' },
     route: {
@@ -71,7 +77,14 @@ const cases: Record<string, Case> = {
       recipient: { recipient: otherRecipient },
       unitType: { unitType: 'token' },
     },
-    make: () => tempo.session({ account, chainId: 42431, getClient: () => client, recipient })[0]!,
+    make: () =>
+      tempo.session({
+        account,
+        chainId: 42431,
+        getClient: () => client,
+        recipient,
+        store: Store.memory(),
+      })[0]!,
     name: ['tempo', 'session'],
     payload: { action: 'voucher', channelId: '0x' + '33'.repeat(32), signature: '0x00' },
     route: {
@@ -97,6 +110,7 @@ const cases: Record<string, Case> = {
           accessKey: { accessKeyAddress: recipient, keyType: 'secp256k1' },
           key: 'user:plan',
         }),
+        store: Store.memory(),
       })[0]!,
     name: ['tempo', 'subscription'],
     payload: { signature: '0x00', type: 'keyAuthorization' },
@@ -119,6 +133,7 @@ const cases: Record<string, Case> = {
         client: { paymentIntents: { create: vi.fn() } } as never,
         networkId: 'internal',
         paymentMethodTypes: ['card'],
+        store: Store.memory(),
       }),
     name: ['stripe', 'charge'],
     payload: { externalId: 'order-1', spt: 'spt_123' },
@@ -263,7 +278,9 @@ describe('credential-to-route binding: composed dispatch', () => {
 
 describe('credential-to-route binding: realm', () => {
   test('rejects a Credential issued by a server with another realm', async () => {
-    const make = () => tempo.charge({ chainId: 42431, getClient: () => client, recipient })[0]!
+    const store = Store.memory()
+    const make = () =>
+      tempo.charge({ chainId: 42431, getClient: () => client, recipient, store })[0]!
     const issuer = Mppx.create({ methods: [make()], realm: 'a.example.com', secretKey })
     const verifier = Mppx.create({ methods: [make()], realm: 'b.example.com', secretKey })
 

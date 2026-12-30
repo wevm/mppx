@@ -6,6 +6,7 @@ import * as Http from '~test/Http.js'
 import { accounts, asset, client } from '~test/tempo/viem.js'
 
 import * as evm_Types from '../evm/Types.js'
+import * as Store from '../Store.js'
 import * as Header from './internal/Header.js'
 import * as RouteBinding from './internal/RouteBinding.js'
 import * as Types from './internal/Types.js'
@@ -18,6 +19,7 @@ describe('x402 exact e2e', () => {
     const tempoPayment = ServerMppx.create({
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: accounts[0],
           currencies: [asset],
           chainId: client.chain.id,
@@ -389,6 +391,7 @@ describe('x402 exact e2e', () => {
     const payment = ServerMppx.create({
       methods: [
         tempo.charge({
+          store: Store.memory(),
           account: accounts[0],
           currencies: [asset],
           chainId: client.chain.id,
