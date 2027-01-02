@@ -447,6 +447,33 @@ describe('maxPayment', () => {
     expect(await pay('1', { methodDetails: { chainId: 1 } })).toBe('asset')
   })
 
+  test('behavior: a Stripe charge is counted in cents whatever chain its challenge names', async () => {
+    const { createCredential, method: stripe } = method('stripe')
+    const mppx = create(vi.fn() as never, [stripe], {
+      maxPayment: { value: '5', currency: 'USD' },
+      tokens: [{ address: baseUsdc, chainId: 8453, currency: 'USD', decimals: 6 }],
+    })
+    const offer = (amount: string) =>
+      paymentRequired(stripeChallenge(amount, { methodDetails: { chainId: 8453, networkId } }))
+
+    await expect(mppx.createCredential(offer('501'))).rejects.toMatchObject({ reason: 'amount' })
+    expect(createCredential).not.toHaveBeenCalled()
+    await mppx.createCredential(offer('500'))
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test('behavior: a resolved token with other metadata is still a token', () => {
+    const { method: evm } = method('evm')
+    const token = {
+      address: baseUsdc,
+      chainId: 8453,
+      currency: 'USD',
+      decimals: 6,
+      network: 'base',
+    }
+    expect(() => create(vi.fn() as never, [evm], { tokens: [token] })).not.toThrow()
+  })
+
   test('error: rejects invalid options at creation', () => {
     const { method: tempo } = method('tempo')
     for (const config of [
@@ -462,6 +489,7 @@ describe('maxPayment', () => {
       { tokens: [{ address: baseUsdc, chainId: 8453, decimals: 6 }] },
       { tokens: [{ network: 'ledger', asset: '', currency: 'USD', decimals: 2 }] },
       { tokens: [{ network: '', asset: 'USD', currency: 'USD', decimals: 2 }] },
+      { tokens: [{ network: 'eip155:8453', asset: 'usd', currency: 'USD', decimals: 18 }] },
       { tokens: [{ network: 'ledger', asset: 'USD', currency: 'USD', decimals: -1 }] },
       {
         tokens: [

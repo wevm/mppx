@@ -38,7 +38,7 @@ export type MaxPayment = Money | readonly AssetLimit[]
  * Matches charges whose `Requirement` names the same `network` and `asset`.
  */
 export type Asset = Readonly<{
-  /** Network of the `Requirement`: the payment method's name, unless its challenge names a chain. */
+  /** Name of the payment method, such as `'ledger'`. For a token on an EVM chain, pass the token. */
   network: string
   /** Asset as the challenge's `currency` spells it. Matched exactly, except for token addresses. */
   asset: string

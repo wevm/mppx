@@ -963,7 +963,11 @@ function mppFields(challenge: Challenge.Challenge) {
   const splits = paymentSplits(details.splits, amount)
   return {
     protocol: 'mpp' as const,
-    network: chainId === undefined ? challenge.method : `eip155:${chainId}`,
+    // Stripe pays on no chain and ignores `chainId`: naming one must not pick another asset's terms.
+    network:
+      chainId === undefined || challenge.method === 'stripe'
+        ? challenge.method
+        : `eip155:${chainId}`,
     asset,
     amount,
     ...(recipient !== undefined ? { recipient } : {}),
@@ -1061,10 +1065,13 @@ function tokenMetadata(tokens: readonly Spend.Token[] | undefined): Map<string, 
 
 /** The networks and assets a configured token names. */
 function tokenAssets(token: Spend.Token): [network: string, asset: string][] {
-  if (typeof token !== 'function' && 'network' in token) {
+  if (typeof token !== 'function' && !('address' in token)) {
     const { asset, network } = token as Partial<Record<'asset' | 'network', unknown>>
     if (typeof network !== 'string' || !network || typeof asset !== 'string' || !asset)
-      throw new TypeError('Each asset needs a network and an asset.')
+      throw new TypeError('Each token needs an address and a chain ID, or a network and an asset.')
+    // A challenge names its chain, so an asset on one could price another method's charges.
+    if (network.toLowerCase().startsWith('eip155:'))
+      throw new TypeError('An asset on an EVM chain needs an address and a chain ID.')
     return [[network, asset]]
   }
   const entries: [number, unknown][] =
