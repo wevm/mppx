@@ -705,7 +705,13 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         return (await Mcp_protocol.problemType(response, request)) === paymentOutcomeUnknownType
       if (!response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json'))
         return false
-      response = await bufferErrorBody(response)
+      try {
+        response = await bufferErrorBody(response)
+      } catch (cause) {
+        // The body broke off before saying whether the Credential just answered settled.
+        if (tracker) tracker.unresolved = tracker.unknownOutcome
+        throw cause
+      }
       return (
         !response.headers.has(bodyTruncatedHeader) &&
         (await responseProblemType(response, request)) === paymentOutcomeUnknownType

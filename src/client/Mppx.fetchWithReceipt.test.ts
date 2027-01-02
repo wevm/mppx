@@ -395,6 +395,25 @@ describe('fetchWithReceipt', () => {
     },
   )
 
+  test.each([1, 3])(
+    'error: keeps the Credential when an observed 402 body breaks off, with %i retries',
+    async (maxPaymentRetries) => {
+      const cause = new Error('connection lost')
+      const { mppx } = setup(
+        Array.from({ length: maxPaymentRetries }, () => () => {
+          const { headers } = paymentRequired('paid', `${problems}/payment-expired`)
+          const body = new ReadableStream({ pull: (controller) => controller.error(cause) })
+          return new Response(body, { headers, status: 402 })
+        }),
+        { maxPaymentRetries },
+      )
+      mppx.on('payment.failed', () => {})
+      const error = await mppx.fetchWithReceipt(url).catch((error: unknown) => error)
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({ cause, credential: expect.any(String) })
+    },
+  )
+
   test('error: refuses to pay an MCP tool call', async () => {
     const { fetch, mppx } = setup([])
     fetch.mockImplementation(async () =>
