@@ -670,7 +670,7 @@ export function charge(parameters: charge.Parameters = {}) {
         account: account.address,
         calls,
         chainId,
-        maxFee,
+        maxFee: methodDetails?.feePayer ? undefined : maxFee,
         validBefore,
       })
 

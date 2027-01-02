@@ -122,6 +122,7 @@ export function assertSigned(
       value?: bigint | undefined
     }[]
     chainId: number
+    /** Unset when the Challenge offers a fee payer, which pays the fee. */
     maxFee?: bigint | undefined
     validBefore: number
   },
@@ -144,7 +145,8 @@ export function assertSigned(
       return 'calls'
     if (signed.validBefore === undefined || signed.validBefore > expected.validBefore)
       return 'expiry'
-    if (expected.maxFee !== undefined && !signed.feePayer && !(signed.maxFee! <= expected.maxFee))
+    // Without a fee payer in the Challenge, the account pays the fee whoever co-signs it.
+    if (expected.maxFee !== undefined && (signed.feePayer || !(signed.maxFee! <= expected.maxFee)))
       return 'network fee'
     return undefined
   })()
