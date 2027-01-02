@@ -1,5 +1,12 @@
 # mppx
 
+## 0.26.1
+
+### Patch Changes
+
+- f8ad5c3: Added `{ network, asset, currency, decimals }` entries to the client's `tokens` option, so a currency `maxPayment` or `Budget` also counts charges of custom payment methods.
+- c3b82fb: Added `available`, `required` and `token` to `Errors.InsufficientBalanceError`, set when a Tempo payment stops before signing because the payer's balance is too low. They are not sent in Problem Details.
+
 ## 0.26.0
 
 ### Minor Changes
