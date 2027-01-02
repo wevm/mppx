@@ -285,6 +285,41 @@ describe('fetchWithReceipt', () => {
     await expect(mppx.fetchWithReceipt(url, { signal: controller.signal })).rejects.toBe(reason)
   })
 
+  test.each(['payment-outcome-unknown', 'payment-expired'])(
+    'error: canceling a resend after %s keeps the Credential already sent',
+    async (type) => {
+      const controller = new AbortController()
+      const reason = new Error('canceled')
+      const { fetch, mppx } = setup([], { maxPaymentRetries: 3 })
+      let paid = 0
+      fetch.mockImplementation(async (input, init) => {
+        init?.signal?.throwIfAborted()
+        if (!new Request(input, init).headers.has('Authorization')) return paymentRequired()
+        paid++
+        return Response.json(
+          { type: `https://paymentauth.org/problems/${type}` },
+          {
+            headers: {
+              'Content-Type': 'application/problem+json',
+              'WWW-Authenticate': paymentRequired().headers.get('WWW-Authenticate')!,
+            },
+            status: 402,
+          },
+        )
+      })
+      let created = 0
+      mppx.on('credential.created', () => {
+        if (++created === 2) controller.abort(reason)
+      })
+      const error = await mppx
+        .fetchWithReceipt(url, { signal: controller.signal })
+        .catch((error: unknown) => error)
+      expect(error).toBeInstanceOf(Errors.PaymentOutcomeUnknownError)
+      expect(error).toMatchObject({ cause: reason, credential: expect.any(String) })
+      expect(paid).toBe(1)
+    },
+  )
+
   test('error: refuses to pay an MCP tool call', async () => {
     const { fetch, mppx } = setup([])
     fetch.mockImplementation(async () =>

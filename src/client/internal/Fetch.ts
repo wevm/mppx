@@ -716,6 +716,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           lifecycle.state.sent && lifecycle.state.rounds < lifecycle.state.maxRounds
             ? await responseProblemType(response, transportRequest as RequestInit | undefined)
             : undefined
+        // The Credential just answered may have settled, however the request ends from here.
+        if (tracker && problem && uncertainProblems.has(problem))
+          tracker.unresolved = tracker.unknownOutcome
         const { reason } = lifecycle.dispatch({
           type: 'challenge',
           broadcast: pushedPayment !== undefined,
@@ -1176,7 +1179,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             requirement: offer && spender.resolve(offer),
           }
         }
-        const abortedBeforeSend = resolveRequestSignal(input, init)?.aborted
+        const abortedBeforeSend = resolveRequestSignal(paidInput, paidInit)?.aborted
         try {
           ;({ response, headers: identityHeaders } = await send(paidInput, paidInit, {
             challenge: paidChallenge,
@@ -1397,7 +1400,9 @@ type Tracker = {
   request?: RequestInit | undefined
   /** The Credential sent last. */
   sent?: Omit<Payment, 'status'> | undefined
-  /** Whether the paid request was canceled before it was sent, so nothing was paid. */
+  /** Creates the error for a Credential whose answer didn't say whether its payment settled. */
+  unresolved?: ((cause?: unknown) => PaymentOutcomeUnknownError) | undefined
+  /** Whether the paid request was canceled before it was sent, so that send paid nothing. */
   unsent?: boolean | undefined
   /** Creates the error that hands back the Credential sent last. */
   unknownOutcome?: ((cause: unknown) => PaymentOutcomeUnknownError) | undefined
@@ -1453,10 +1458,11 @@ async function fetchWithReceipt(
   try {
     response = await send(tracker)
   } catch (cause) {
-    if (tracker.unsent) throw cause
+    if (tracker.unsent) throw tracker.unresolved ? tracker.unresolved(cause) : cause
     if (tracker.error) throw tracker.error
     // Failed after a Credential the server didn't refuse was sent: hand it back to reconcile.
     if (tracker.unknownOutcome && !tracker.paymentRequired) throw tracker.unknownOutcome(cause)
+    if (tracker.unresolved) throw tracker.unresolved(cause)
     throw cause
   }
   const receipt = Spend.readReceipt(response, transport)
