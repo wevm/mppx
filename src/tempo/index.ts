@@ -1,3 +1,4 @@
+export * as Settlement from './Settlement.js'
 export * as Attribution from './Attribution.js'
 export * as Proof from './Proof.js'
 export * as Methods from './Methods.js'
