@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vp/test'
 
 import * as Challenge from '../../Challenge.js'
 import * as Mppx from '../../client/Mppx.js'
+import type * as Spend from '../../client/Spend.js'
 import * as Credential from '../../Credential.js'
 import * as Mcp from '../../Mcp.js'
 import * as Method from '../../Method.js'
@@ -95,8 +96,65 @@ test.each([false, true])(
         expect(paid).toEqual([])
       }
       expect(approval).toHaveBeenCalledOnce()
+      expect(approval).toHaveBeenCalledWith(
+        expect.objectContaining({ id: challenge.id }),
+        expect.objectContaining({ tool: 'paid' }),
+      )
     } finally {
       await client.close()
     }
   },
 )
+
+test('onChallenge and authorize get the tool being paid', async () => {
+  const charge = Method.from({
+    name: 'test',
+    intent: 'charge',
+    schema: {
+      request: z.object({ amount: z.string(), currency: z.string() }),
+      credential: { payload: z.object({ payer: z.string() }) },
+    },
+  })
+  const challenge = Challenge.from({
+    id: 'test',
+    realm: 'api.example',
+    method: 'test',
+    intent: 'charge',
+    request: { amount: '5', currency: 'USD' },
+  })
+  const client = {
+    callTool: vi.fn(async (params: { _meta?: Record<string, unknown> }) => {
+      if (params._meta?.[Mcp.credentialMetaKey]) return { content: [] }
+      throw Object.assign(new Error('Payment Required'), {
+        code: Mcp.paymentRequiredCode,
+        data: { httpStatus: 402, challenges: [challenge] },
+      })
+    }),
+  }
+  const authorize = vi.fn((_plan: Spend.Plan, _context: Spend.Context) => {})
+  const onChallenge = vi.fn(async () => undefined)
+  const { signal } = new AbortController()
+  const wrapped = McpClient.wrap(client as never as Pick<Client, 'callTool'>, {
+    authorize,
+    methods: [
+      Method.toClient(charge, {
+        createCredential: async ({ challenge }) =>
+          Credential.serialize({ challenge, payload: { payer: 'me' } }),
+      }),
+    ],
+    onChallenge,
+  })
+
+  await wrapped.callTool({ name: 'search' }, undefined, { signal })
+
+  expect(onChallenge).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'test' }),
+    expect.objectContaining({
+      requirement: expect.objectContaining({ amount: 5n, asset: 'USD' }),
+      signal,
+      tool: 'search',
+    }),
+  )
+  expect(authorize.mock.calls[0]![1]).toMatchObject({ signal, tool: 'search' })
+  expect(authorize.mock.calls[0]![1]).not.toHaveProperty('request')
+})

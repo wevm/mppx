@@ -15,6 +15,11 @@ export type Hooks = {
    */
   contextKey?: ((challenge: Challenge.Challenge, context?: unknown) => unknown) | undefined
   /**
+   * Whether paying `challenge` can add a {@link Hooks.fee}, under any context. Answered without a
+   * network read, so an amount shown before the fee is quoted isn't taken for the full debit.
+   */
+  addsFee?: ((challenge: Challenge.Challenge) => boolean) | undefined
+  /**
    * Returns any extra atomic amount the method pays on top of the challenge's `amount` in the
    * same asset (such as a Zone withdrawal fee), so `maxPayment`, `authorize` and `funders`
    * cover the full debit. When `credential` is provided, the quote applies to that replacement

@@ -252,6 +252,8 @@ export function create<
     // Credential context known before selection, such as an explicit session close passed to
     // `createCredential`, so methods can accept offers they would otherwise skip.
     selectionContext?: unknown,
+    // The request `prepareRequest` sends; otherwise read from the response and `options.request`.
+    httpRequest: Spend.PaidRequest | undefined = paidRequestOf(response, options?.request),
   ): Promise<PreparedPayment<FlattenMethods<methods>, transport>> {
     // Refused before a Challenge is selected, so nothing is signed: the Response's own URL, and
     // its request's when given, must not be plain HTTP.
@@ -346,6 +348,7 @@ export function create<
         requestSignal(options?.request),
         selectedMethod,
         methods,
+        httpRequest && { request: httpRequest },
       )
       const createPreparedCredential = memoizeCreateCredential<FlattenMethods<methods>>(
         async (context) => {
@@ -477,10 +480,18 @@ export function create<
       ])
         Https.assertSecureUrl(url)
 
-    const payment = (await preparePayment(preparedHttp.response as never, {
-      ...paymentOptions,
-      request: requestInit as never,
-    })) as unknown as PreparedPayment<
+    const payment = (await preparePayment(
+      preparedHttp.response as never,
+      {
+        ...paymentOptions,
+        request: requestInit as never,
+      },
+      undefined,
+      Object.freeze({
+        method: preparedHttp.replayRequest.method,
+        url: preparedHttp.replayRequest.url,
+      }),
+    )) as unknown as PreparedPayment<
       FlattenMethods<methods>,
       Transport.Transport<RequestInit, Response>
     >
@@ -760,9 +771,7 @@ export declare namespace create {
     onChallenge?:
       | ((
           challenge: Challenge.Challenge,
-          helpers: {
-            createCredential: (context?: AnyContextFor<FlattenMethods<methods>>) => Promise<string>
-          },
+          helpers: Fetch.from.OnChallengeHelpers<FlattenMethods<methods>>,
         ) => Promise<string | undefined | false>)
       | undefined
     /** Maximum number of payment challenge retries after the initial response. @default 3 */
@@ -1166,6 +1175,18 @@ function resolveResponseUrl(response: unknown): URL | undefined {
   if (typeof Response !== 'undefined' && response instanceof Response && response.url)
     return new URL(response.url)
   return undefined
+}
+
+/**
+ * The HTTP request a payment prepared from `response` is for, when the caller passed the `Request` it
+ * sent and no redirect changed it. Other values don't say what was sent: options can leave the
+ * method out, and a custom transport's requests aren't HTTP.
+ */
+function paidRequestOf(response: unknown, request: unknown): Spend.PaidRequest | undefined {
+  // A runtime with a custom transport may not define Request.
+  if (typeof Request === 'undefined' || !(request instanceof Request)) return undefined
+  if (!(response instanceof Response) || response.redirected) return undefined
+  return Object.freeze({ method: request.method, url: response.url || request.url })
 }
 
 /** The URL of a request-like value (a `Request`, `URL` or string), when it has one. */

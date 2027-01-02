@@ -94,6 +94,18 @@ export type Plan = Readonly<{
   requirement: Requirement
 }>
 
+/** The HTTP request a payment is for. */
+export type PaidRequest = Readonly<{
+  /** HTTP method, in upper case. */
+  method: string
+  /**
+   * URL the paid request goes to, after any redirects. Relative only when the caller passed
+   * a relative URL to a custom `fetch` whose response names no URL. Unlike the challenge's `realm`, the server doesn't
+   * choose it. Its query can hold secrets, so take care when logging it.
+   */
+  url: string
+}>
+
 /** The paid request a hook runs for. */
 export type Context = Readonly<{
   /**
@@ -101,8 +113,12 @@ export type Context = Readonly<{
    * credential is signed only if the challenge is unchanged once every hook ran.
    */
   challenge: Challenge.Challenge
+  /** The HTTP request being paid, when known. Absent for MCP tool calls. */
+  request?: PaidRequest | undefined
   /** The request's abort signal, when it has one. */
   signal?: AbortSignal | undefined
+  /** Name of the MCP tool being paid. Only for `McpClient` calls. */
+  tool?: string | undefined
 }>
 
 /**

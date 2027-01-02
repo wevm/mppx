@@ -670,6 +670,12 @@ export function charge(parameters: charge.Parameters = {}) {
       // The client's spending options refuse what this policy refuses before any funder runs.
       assert: (challenge) =>
         assertChallengePolicy(parameters, caps, challenge.request as ChargeRequest),
+      // A context can still select push, so this holds whenever the Zone could pay the challenge.
+      addsFee: (challenge) => {
+        const request = challenge.request as ChargeRequest
+        const chainId = request.methodDetails?.chainId ?? zoneParentChainId
+        return isZonePayment(request, chainId, 'push')
+      },
       // Only the effective route ('zone' vs 'l1') affects Zone fee calculation when Zone is configured.
       contextKey: (challenge, context) => {
         if (!parameters.zone || zoneId === undefined) return 'l1'

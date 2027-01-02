@@ -87,6 +87,39 @@ async function challenge(
 }
 
 describe('tempo.charge client zone selection', () => {
+  test.each([
+    { name: 'the Zone can pay', zones: [3], mode: undefined, known: false },
+    { name: 'a context can select the Zone', zones: [3], mode: 'pull', known: false },
+    { name: 'the server does not accept the Zone', zones: [4], mode: undefined, known: true },
+  ] as const)(
+    'onChallenge gets a requirement only without a withdrawal fee: $name',
+    async ({ known, mode, zones }) => {
+      const c = await challenge({}, [...zones])
+      const seen: unknown[] = []
+      const client = Mppx_client.create({
+        fetch: async () =>
+          new Response(null, {
+            status: 402,
+            headers: { 'WWW-Authenticate': Challenge.serialize(c) },
+          }),
+        methods: [
+          tempo_client.charge({
+            getClient: () => l1,
+            ...(mode ? { mode } : {}),
+            zone: { client: zoneClient(1_424_310_003) },
+          }),
+        ],
+        onChallenge: async (_, { requirement }) => {
+          seen.push(requirement?.amount)
+          throw new Error('declined')
+        },
+        polyfill: false,
+      })
+      await expect(client.fetch('https://api.example.com')).rejects.toThrow('declined')
+      expect(seen).toEqual([known ? 1_000_000n : undefined])
+    },
+  )
+
   test('pays from a Zone on the challenge chain', async () => {
     const method = tempo_client.charge({
       getClient: () => l1,
