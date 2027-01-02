@@ -264,11 +264,86 @@ describe('fetchWithReceipt', () => {
     expect(response.status).toBe(402)
   })
 
-  test('behavior: leaves a Credential the caller attached to the caller', async () => {
-    const { mppx } = setup([() => new Response('ok', { headers: receiptHeaders })])
+  describe('a Credential the caller attached', () => {
     const Authorization = Credential.serialize({ challenge: offer('own'), payload: { token: 't' } })
-    const { payment, receipt } = await mppx.fetchWithReceipt(url, { headers: { Authorization } })
-    expect([payment, receipt?.reference]).toEqual([undefined, reference])
+    const init = { headers: { Authorization } }
+
+    test.each([
+      ['a 2xx', () => new Response('ok', { headers: receiptHeaders }), 'paid'],
+      ['a server error', () => new Response(null, { status: 500 }), 'unknown'],
+      ['a 402 without a problem', () => paymentRequired('next'), 'refused'],
+      [
+        'payment-outcome-unknown',
+        () => paymentRequired('next', `${problems}/payment-outcome-unknown`),
+        'unknown',
+      ],
+      ['a 402 with a Receipt', () => paymentRequired('next', undefined, receiptHeaders), 'unknown'],
+    ] as const)('status: %s is %s', async (_name, answer, status) => {
+      const { mppx } = setup([answer], { onChallenge: async () => false })
+      const { payment } = await mppx.fetchWithReceipt(url, init)
+      expect(payment).toMatchObject({
+        challenge: { id: 'own' },
+        credential: Authorization,
+        requirement: { amount: 25n, asset: 'USD' },
+        status,
+      })
+    })
+
+    test('behavior: reports the payment mppx made after it was refused', async () => {
+      const { mppx } = setup([() => paymentRequired('next'), () => new Response('ok')])
+      const { payment } = await mppx.fetchWithReceipt(url, init)
+      expect(payment).toMatchObject({ challenge: { id: 'next' }, status: 'paid' })
+    })
+
+    test('error: a failed request hands it back, and a canceled one paid nothing', async () => {
+      const failure = new TypeError('fetch failed')
+      const { fetch, mppx } = setup([])
+      fetch.mockImplementation(async (_input, init) => {
+        init?.signal?.throwIfAborted()
+        throw failure
+      })
+      await expect(mppx.fetchWithReceipt(url, init)).rejects.toMatchObject({
+        cause: failure,
+        credential: Authorization,
+        name: 'PaymentOutcomeUnknownError',
+      })
+      const reason = new Error('canceled')
+      await expect(
+        mppx.fetchWithReceipt(url, { ...init, signal: AbortSignal.abort(reason) }),
+      ).rejects.toBe(reason)
+    })
+  })
+
+  test('error: canceling a payment after an earlier one was accepted paid nothing more', async () => {
+    const controller = new AbortController()
+    const reason = new Error('canceled')
+    const answers = [
+      () => paymentRequired('paid', `${problems}/payment-outcome-unknown`),
+      () => new Response('opened'),
+    ]
+    const { fetch, mppx } = setup([], {
+      maxPaymentRetries: 3,
+      methods: [
+        MethodResponse.register(
+          Method.toClient(mock, {
+            createCredential: async ({ challenge }) =>
+              Credential.serialize({ challenge, payload: { token: 'secret' } }),
+          }),
+          async ({ refetch, response }) => (refetch ? refetch() : response),
+        ),
+      ],
+    })
+    let unpaid = 0
+    fetch.mockImplementation(async (input, init) => {
+      init?.signal?.throwIfAborted()
+      if (new Request(input, init).headers.has('Authorization')) return answers.shift()!()
+      return paymentRequired(unpaid++ ? 'second' : 'paid')
+    })
+    mppx.on('credential.created', ({ challenge }) => {
+      if (challenge.id === 'second') controller.abort(reason)
+    })
+    await expect(mppx.fetchWithReceipt(url, { signal: controller.signal })).rejects.toBe(reason)
+    expect(answers).toHaveLength(0)
   })
 
   test('error: a request canceled before its Credential is sent paid nothing', async () => {

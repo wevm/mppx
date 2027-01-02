@@ -482,7 +482,32 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     // method than the first request.
     let sentHead =
       requestMethod(initialRequest.input, initialRequest.init as RequestInit) === 'HEAD'
+    // A Credential the caller attached is a payment too. A refetch reports the one that paid.
+    const attached = tracker && !tracker.sent ? attachedCredential(initialHeaders) : undefined
+    if (tracker && attached) {
+      const { challenge, credential } = attached
+      const method = methods.find(
+        ({ intent, name }) => name === challenge.method && intent === challenge.intent,
+      )
+      tracker.broadcast =
+        getInitialBroadcastPayment(methods, initialHeaders, undefined) !== undefined
+      tracker.paymentRequired = false
+      tracker.unknownOutcome = (cause) =>
+        new PaymentOutcomeUnknownError({
+          cause,
+          challenge,
+          credential,
+          transactionHash: method && MethodResponse.getTransactionHash(method, credential),
+        })
+      tracker.sent = {
+        challenge: snapshotValue(challenge),
+        credential,
+        requirement: spender.resolve(challenge),
+      }
+      tracker.unsent = signal?.aborted === true && !tracker.broadcast
+    }
     const first = await send(cloneRequestInput(initialRequest.input), initialRequest.init)
+    if (tracker) tracker.unsent = false
     let response = first.response
     // Retry headers from the unpaid attempt (such as an attestation) go on the paid attempt too,
     // replaced by those a paid attempt was resent with, so a later paid attempt carries them.
@@ -504,6 +529,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     )
       return response
 
+    if (tracker && attached) Object.assign(tracker, { head: sentHead, paymentRequired: true })
     // An MCP answer carries its errors and Receipt in its body, which `McpClient` reads.
     if (tracker && response.status !== 402)
       throw new TypeError(
@@ -1206,7 +1232,11 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             response,
             transportRequest as RequestInit | undefined,
           )) === paymentOutcomeUnknownType
-        if (tracker) Object.assign(tracker, { head: sentHead, paymentRequired })
+        if (tracker) {
+          Object.assign(tracker, { head: sentHead, paymentRequired })
+          // Accepted, so an earlier answer that left its outcome unknown no longer counts.
+          if (!paymentRequired && response.ok) tracker.unresolved = undefined
+        }
         // Read through the method of the offer the credential pays, which a handler's own
         // credential can make another than the selected one.
         const broadcast =
@@ -1408,7 +1438,7 @@ type Tracker = {
   unknownOutcome?: ((cause: unknown) => PaymentOutcomeUnknownError) | undefined
 }
 
-/** The payment `fetchWithReceipt` made. */
+/** The payment a `fetchWithReceipt` request sent. */
 export type Payment = Readonly<{
   /** The Challenge the Credential pays. */
   challenge: Challenge.Challenge
@@ -1427,8 +1457,8 @@ export type Payment = Readonly<{
 /** What `fetchWithReceipt` returns. */
 export type ResponseWithReceipt = Readonly<{
   /**
-   * The payment mppx made, or `undefined` when it sent no Credential: the response was free, the
-   * payment was declined, or the caller attached a Credential of its own.
+   * The payment the request sent last, by mppx or as a readable Credential the caller attached.
+   * `undefined` when it sent none: the response was free or the payment was declined.
    */
   payment: Payment | undefined
   /** The response's Receipt, when it carries a readable one. */
@@ -2495,6 +2525,16 @@ function initialCharge(headers: Headers, request: RequestInit | undefined) {
     }
   }
   return MethodResponse.attachedCharge(Mcp_protocol.getCredential(request))
+}
+
+/** Returns the first readable Payment Credential in request headers, with the Challenge it pays. */
+function attachedCredential(headers: Headers) {
+  for (const field of [Constants.Headers.paymentAuthorization, Constants.Headers.authorization])
+    for (const credential of Credential.paymentSchemes(headers.get(field) ?? ''))
+      try {
+        return { challenge: Credential.deserializeReceived(credential).challenge, credential }
+      } catch {}
+  return undefined
 }
 
 /** Whether request headers carry a Payment credential (`Authorization: Payment` or `Payment-Authorization`). */
