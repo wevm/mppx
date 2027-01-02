@@ -379,6 +379,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     input: RequestInfo | URL,
     init: from.RequestInit<methods> | undefined,
     canRefetch: boolean,
+    tracker?: Tracker | undefined,
   ): Promise<Response> => {
     // Sending FormData picks a new multipart boundary each time, so encode it once and send the
     // same bytes on the paid retry.
@@ -570,6 +571,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
       attached: initialCredentialSent,
       maxRounds: maxPaymentRetries,
     })
+    if (tracker) Object.assign(tracker, { lifecycle, request: transportRequest })
     // Keys a Challenge with the method that pays it: only the same method may send its Credential
     // again for it.
     const methodIds = new Map<methods[number], number>()
@@ -1100,6 +1102,18 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await spend.release()
           throw error
         }
+        if (tracker) {
+          // A hook's Credential can pay another offer than the selected one: report that offer.
+          const offer = ownCredential
+            ? selectedChallenge
+            : (paidOffer ?? SpendGate.replacedChallenge(credential, challenges))
+          tracker.paymentRequired = false
+          tracker.sent = {
+            challenge: snapshotValue(offer ?? selectedChallenge),
+            credential,
+            requirement: offer && spender.resolve(offer),
+          }
+        }
         const effectiveContext = preparedCredential ? preparedCredential.context : context
         // Identity proofs bind to the Challenge the credential pays, which can be an earlier one
         // (a resumed Zone withdrawal) rather than the one just selected.
@@ -1123,6 +1137,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             transactionHash: MethodResponse.getTransactionHash(selected.method, credential),
           })
+        if (tracker) tracker.unknownOutcome = unknownOutcome
         const paidInit: RequestInit = {
           ...transport.setCredential(
             {
@@ -1176,6 +1191,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             response,
             transportRequest as RequestInit | undefined,
           )) === paymentOutcomeUnknownType
+        if (tracker) Object.assign(tracker, { head: sentHead, paymentRequired })
         // Read through the method of the offer the credential pays, which a handler's own
         // credential can make another than the selected one.
         const broadcast =
@@ -1275,7 +1291,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             input: paidInput,
             ...(canRefetch
               ? {
-                  refetch: () => request(cloneRequestInput(initialRequest.input), init, false),
+                  refetch: () =>
+                    request(cloneRequestInput(initialRequest.input), init, false, tracker),
                 }
               : {}),
             response,
@@ -1309,6 +1326,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         return finishSent()
       return stop()
     } catch (error) {
+      if (tracker)
+        tracker.error =
+          outcomeUnknown ?? (lifecycle.state.unknown ? sentPaymentUnknown() : undefined)
       await settleAttempt(preparedCredential, {
         challenges,
         response,
@@ -1337,11 +1357,108 @@ export function from<const methods extends readonly Method.AnyClient[]>(
   // Record the wrapped target so future polyfill() / restore() calls can detect origin
   // and safely unwrap only mppx-installed wrappers.
   ;(wrappedFetch as WrappedFetch)[MPPX_FETCH_WRAPPER] = baseFetch
+  receiptFetches.set(wrappedFetch, (input, init) =>
+    fetchWithReceipt(
+      (tracker) => request(input, init as from.RequestInit<methods>, true, tracker),
+      transport,
+    ),
+  )
   if (identity) (wrappedFetch as WrappedFetch)[MPPX_FETCH_IDENTITY] = identity
   if (SpendGate.configured(spendConfig))
     (wrappedFetch as WrappedFetch)[MPPX_FETCH_SPEND] = spendConfig
   if (requireHttps) (wrappedFetch as WrappedFetch)[MPPX_FETCH_HTTPS] = true
   return wrappedFetch as from.Fetch<methods>
+}
+
+/** What `request` did with a payment, filled in for `fetchWithReceipt`. */
+type Tracker = {
+  /** The Credential a failed request sent, for the caller to reconcile. */
+  error?: PaymentOutcomeUnknownError | undefined
+  /** Whether the paid request was a HEAD, whose 402 has no body to say why. */
+  head?: boolean | undefined
+  lifecycle?: PaymentLifecycle.Lifecycle | undefined
+  /** Whether the server answered the Credential sent last by asking for payment again. */
+  paymentRequired?: boolean | undefined
+  /** The unpaid request's options, to read a problem in an MCP answer. */
+  request?: RequestInit | undefined
+  /** The Credential sent last. */
+  sent?: Omit<Payment, 'status'> | undefined
+  /** Creates the error that hands back the Credential sent last. */
+  unknownOutcome?: ((cause: unknown) => PaymentOutcomeUnknownError) | undefined
+}
+
+/** The payment `fetchWithReceipt` made. */
+export type Payment = Readonly<{
+  /** The Challenge the Credential pays. */
+  challenge: Challenge.Challenge
+  /** The serialized Credential sent last, to reconcile the payment. Treat it as a secret. */
+  credential: string
+  /** The paid `charge`, normalized; `undefined` for a session or subscription. */
+  requirement: Spend.Requirement | undefined
+  /**
+   * - `paid`: the server accepted the payment: it answered with a 2xx or a Receipt.
+   * - `refused`: the server refused the payment and asked for another.
+   * - `unknown`: the payment may have settled. Reconcile it before paying again.
+   */
+  status: 'paid' | 'refused' | 'unknown'
+}>
+
+/** What `fetchWithReceipt` returns. */
+export type ResponseWithReceipt = Readonly<{
+  /** The payment the request made, or `undefined` when it sent none. */
+  payment: Payment | undefined
+  /** The response's Receipt, when it carries a readable one. */
+  receipt: Spend.PaymentReceipt | undefined
+  response: Response
+}>
+
+/** Each payment-aware fetch's variant that also reports the payment. */
+const receiptFetches = new WeakMap<
+  object,
+  (input: RequestInfo | URL, init?: RequestInit) => Promise<ResponseWithReceipt>
+>()
+
+/** Returns the variant of a payment-aware `fetch` that also reports the payment. @internal */
+export function withReceipt(fetch: object) {
+  const receiptFetch = receiptFetches.get(fetch)
+  if (!receiptFetch) throw new TypeError('withReceipt needs a fetch created by mppx.')
+  return receiptFetch
+}
+
+async function fetchWithReceipt(
+  send: (tracker: Tracker) => Promise<Response>,
+  transport: Transport.AnyTransport,
+): Promise<ResponseWithReceipt> {
+  const tracker: Tracker = {}
+  let response: Response
+  try {
+    response = await send(tracker)
+  } catch (cause) {
+    if (tracker.error) throw tracker.error
+    // Failed after a Credential the server didn't refuse was sent: hand it back to reconcile.
+    if (tracker.unknownOutcome && !tracker.paymentRequired) throw tracker.unknownOutcome(cause)
+    throw cause
+  }
+  const receipt = Spend.readReceipt(response, transport)
+  if (!tracker.sent) return Object.freeze({ payment: undefined, receipt, response })
+  const status = await (async () => {
+    if (!tracker.paymentRequired) return response.ok || receipt ? 'paid' : 'unknown'
+    const state = tracker.lifecycle?.state
+    // A Receipt contradicts the 402, and a HEAD has no body to say why it was refused.
+    if (receipt || receiptOn402(response) || tracker.head || state?.unknown || state?.resendOnly)
+      return 'unknown'
+    if (response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json')) {
+      response = await bufferErrorBody(response)
+      if (response.headers.has(bodyTruncatedHeader)) return 'unknown'
+    }
+    const problem = await responseProblemType(response, tracker.request)
+    return problem && uncertainProblems.has(problem) ? 'unknown' : 'refused'
+  })()
+  return Object.freeze({
+    payment: Object.freeze({ ...tracker.sent, status }),
+    receipt,
+    response,
+  })
 }
 
 /** Union of all context types from all methods that have context schemas. */
@@ -2392,3 +2509,10 @@ function getInitialBroadcastPayment(
   }
   return undefined
 }
+
+/** Problems that answer a Credential without saying that its payment didn't settle. */
+const uncertainProblems: ReadonlySet<string> = new Set([
+  invalidChallengeType,
+  paymentExpiredType,
+  paymentOutcomeUnknownType,
+])

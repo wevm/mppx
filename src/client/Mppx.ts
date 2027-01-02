@@ -105,6 +105,23 @@ export type Mppx<
 > = {
   /** Payment-aware fetch function that automatically handles 402 responses. */
   fetch: Fetch.from.Fetch<FlattenMethods<methods>>
+  /**
+   * `fetch` that also returns the payment it made and the response's Receipt.
+   *
+   * Throws a `PaymentOutcomeUnknownError` with the Credential when the request fails after sending
+   * one, where `fetch` throws the original error (here its `cause`).
+   *
+   * @example
+   * ```ts
+   * const { response, receipt, payment } = await mppx.fetchWithReceipt('/resource')
+   * if (payment?.status === 'paid') save(payment.requirement?.amount, receipt?.reference)
+   * if (payment?.status === 'unknown') reconcile(payment.credential)
+   * ```
+   */
+  fetchWithReceipt: (
+    input: RequestInfo | URL,
+    init?: Fetch.from.RequestInit<FlattenMethods<methods>>,
+  ) => Promise<Fetch.ResponseWithReceipt>
   /** The original, unwrapped fetch function (pre-polyfill). Useful when you need to make requests that should not be intercepted (e.g. 402 probes for websocket auth). */
   rawFetch: typeof globalThis.fetch
   /** Methods to configure. */
@@ -656,6 +673,7 @@ export function create<
 
   return {
     fetch,
+    fetchWithReceipt: Fetch.withReceipt(fetch),
     rawFetch,
     methods,
     transport,
