@@ -76,7 +76,9 @@ export function inspectTransaction(serialized: string): Inspection {
     try {
       return Transaction.deserialize(serialized as Transaction.TransactionSerializedTempo)
     } catch (cause) {
-      throw new Error('Cannot read the signed transaction of the Tempo charge.', { cause })
+      throw Object.assign(new Error('Cannot read the signed transaction of the Tempo charge.'), {
+        cause,
+      })
     }
   })() as {
     calls?: readonly { data?: Hex; to?: Address; value?: bigint }[] | undefined
@@ -93,9 +95,10 @@ export function inspectTransaction(serialized: string): Inspection {
     to,
     value,
   }))
-  // `0x78` is signed by the payer for a fee payer to co-sign.
+  // `0x78`, or `0x76` with a `null` fee payer signature, is signed by the payer for a fee payer to
+  // co-sign.
   const feePayer =
-    serialized.slice(0, 4).toLowerCase() === '0x78' || Boolean(transaction.feePayerSignature)
+    serialized.slice(0, 4).toLowerCase() === '0x78' || transaction.feePayerSignature !== undefined
   return {
     calls,
     chainId: transaction.chainId,
@@ -122,7 +125,9 @@ export function assertSigned(
       value?: bigint | undefined
     }[]
     chainId: number
-    /** Unset when the Challenge offers a fee payer, which pays the fee. */
+    /** Whether the Challenge offers a fee payer, which pays the fee. */
+    feePayer: boolean
+    /** Most the account may pay for the fee. */
     maxFee?: bigint | undefined
     validBefore: number
   },
@@ -145,9 +150,12 @@ export function assertSigned(
       return 'calls'
     if (signed.validBefore === undefined || signed.validBefore > expected.validBefore)
       return 'expiry'
-    // Without a fee payer in the Challenge, the account pays the fee whoever co-signs it.
-    if (expected.maxFee !== undefined && (signed.feePayer || !(signed.maxFee! <= expected.maxFee)))
-      return 'network fee'
+    if (expected.maxFee !== undefined) {
+      // Without a fee payer in the Challenge, the account pays the fee whoever co-signs it. With
+      // one, it pays the fee of a transaction signed without a fee payer.
+      if (signed.feePayer ? !expected.feePayer : !(signed.maxFee! <= expected.maxFee))
+        return 'network fee'
+    }
     return undefined
   })()
   if (mismatch)

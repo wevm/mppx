@@ -217,6 +217,17 @@ describe('maxFee', () => {
     )
   })
 
+  test('error: refuses a fee the signer moved from the fee payer to the account', async () => {
+    const signer = tamperingAccount(() => ({
+      feePayer: undefined,
+      feeToken: currency,
+      maxFeePerGas: maxFeePerGas * 2n,
+    }))
+    await expect(pay({ account: signer, maxFee: '0.00252' }, { feePayer: true })).rejects.toThrow(
+      "network fee doesn't match",
+    )
+  })
+
   test('behavior: ignores the fee of a sponsored charge', async () => {
     const signed = Charge.inspect(await pay({ maxFee: '0' }, { feePayer: true }))
     expect(signed.feePayer).toBe(true)
