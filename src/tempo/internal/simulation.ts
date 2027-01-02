@@ -66,6 +66,22 @@ export function toClientError(
 }
 
 /**
+ * Returns whether a failed simulation reverted because the signing access key may not make the
+ * calls: they are outside its scopes (`CallNotAllowed`) or above its remaining limit
+ * (`SpendingLimitExceeded`).
+ */
+export function isAccessKeyRefusal(error: unknown): boolean {
+  const data = getRevertData(error)
+  if (!data) return false
+  try {
+    const { errorName } = decodeErrorResult({ abi, data })
+    return errorName === 'CallNotAllowed' || errorName === 'SpendingLimitExceeded'
+  } catch {
+    return false
+  }
+}
+
+/**
  * Runs a step that simulates the transaction before it is signed, such as
  * `prepareTransactionRequest` (which estimates gas), and rethrows a spending-limit or balance
  * revert as a typed client error.

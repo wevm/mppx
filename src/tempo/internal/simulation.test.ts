@@ -72,6 +72,20 @@ describe('toClientError', () => {
   })
 })
 
+describe('isAccessKeyRefusal', () => {
+  test('matches scope and limit reverts only', () => {
+    const callNotAllowed = encodeErrorResult({
+      abi: Abis.accountKeychain,
+      errorName: 'CallNotAllowed',
+    })
+    expect(Simulation.isAccessKeyRefusal({ cause: { data: callNotAllowed } })).toBe(true)
+    expect(Simulation.isAccessKeyRefusal({ data: spendingLimitExceeded })).toBe(true)
+    expect(Simulation.isAccessKeyRefusal({ data: insufficientBalance })).toBe(false)
+    expect(Simulation.isAccessKeyRefusal({ data: '0xdeadbeef' })).toBe(false)
+    expect(Simulation.isAccessKeyRefusal(new Error('boom'))).toBe(false)
+  })
+})
+
 describe('session transactions', () => {
   const descriptor = {
     authorizedSigner: account.address,
