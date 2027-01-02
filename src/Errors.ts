@@ -1159,8 +1159,15 @@ export class InsufficientBalanceError extends PaymentError {
   override readonly status = 402
   readonly type = 'https://paymentauth.org/problems/session/insufficient-balance'
 
+  /** Atomic balance the payer holds of `token`, when known. Not sent in Problem Details. */
+  declare readonly available: bigint | undefined
+  /** Atomic amount of `token` the payment requires, when known. Not sent in Problem Details. */
+  declare readonly required: bigint | undefined
+  /** Address of the token the payer is short of, when known. Not sent in Problem Details. */
+  declare readonly token: `0x${string}` | undefined
+
   constructor(options: InsufficientBalanceError.Options = {}) {
-    const { cause, fundingUrl, reason } = options
+    const { available, cause, fundingUrl, reason, required, token } = options
     super(
       withFundingUrl(
         reason ? `Insufficient balance: ${reason}.` : 'Insufficient balance.',
@@ -1168,17 +1175,29 @@ export class InsufficientBalanceError extends PaymentError {
       ),
       { cause, fundingUrl },
     )
+    // Not enumerable, so `JSON.stringify(error)` doesn't throw on a bigint.
+    Object.defineProperties(this, {
+      available: { value: available },
+      required: { value: required },
+      token: { value: token },
+    })
   }
 }
 
 export declare namespace InsufficientBalanceError {
   type Options = {
+    /** Atomic balance the payer holds of `token`. */
+    available?: bigint | undefined
     /** Underlying error, such as the failed simulation. Never serialized into Problem Details. */
     cause?: unknown
     /** Page where the payer can get the funds, such as the MACH onramp. */
     fundingUrl?: string | undefined
     /** Reason for insufficient balance. */
     reason?: string
+    /** Atomic amount of `token` the payment requires. */
+    required?: bigint | undefined
+    /** Address of the token the payer is short of. */
+    token?: `0x${string}` | undefined
   }
 }
 

@@ -64,6 +64,8 @@ describe('toClientError', () => {
     expect(error).toBeInstanceOf(Errors.InsufficientBalanceError)
     expect(error?.message).toContain('holds 487 of token')
     expect(error?.message).toContain('requires 20000')
+    const { available, required, token: short } = error as Errors.InsufficientBalanceError
+    expect([available, required, short?.toLowerCase()]).toEqual([487n, 20_000n, token])
   })
 
   test('leaves other errors unmapped', () => {

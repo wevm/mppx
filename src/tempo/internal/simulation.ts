@@ -58,8 +58,11 @@ export function toClientError(
   if (decoded?.errorName === 'InsufficientBalance') {
     const [available, required, token] = decoded.args as readonly [bigint, bigint, Address]
     return new Errors.InsufficientBalanceError({
+      available,
       cause: error,
       reason: `${parameters.account.address} holds ${available} of token ${token}, but the payment requires ${required}`,
+      required,
+      token,
     })
   }
   return undefined
