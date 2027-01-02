@@ -9,6 +9,7 @@ import * as ProofRealm from '../../client/internal/ProofRealm.js'
 import { adapterPaymentMetaKey } from '../../client/internal/protocols/Mcp.js'
 import * as SpendGate from '../../client/internal/SpendGate.js'
 import type * as SpendHooks from '../../client/internal/SpendHooks.js'
+import type * as Spend from '../../client/Spend.js'
 import * as Credential from '../../Credential.js'
 import { PaymentLimitExceededError, PaymentOutcomeUnknownError } from '../../Errors.js'
 import * as Expires from '../../Expires.js'
@@ -40,6 +41,15 @@ export type OnChallenge<methods extends Methods = DefaultMethods> = (
   helpers: {
     /** Creates the method's Credential, optionally with a context for this payment. */
     createCredential: (context?: AnyContextForMethods<methods>) => Promise<string>
+    /**
+     * The payment a `charge` Challenge asks for, normalized across methods. `undefined` for a session or
+     * subscription, or a charge that can't be normalized.
+     */
+    requirement: Spend.Requirement | undefined
+    /** The call's abort signal, when it has one. */
+    signal: AbortSignal | undefined
+    /** Name of the tool being paid. */
+    tool: string
   },
 ) => Promise<string | undefined | false>
 
@@ -427,7 +437,9 @@ function createPaymentAwareCallTool<methods extends Methods>(
 
     const signal = call.requestOptions?.signal
     // Spending limits, authorization and funding run before any signing work.
-    const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods)
+    const spend = SpendGate.payment(spender, selected.challenge, signal, selected.method, methods, {
+      tool: params.name,
+    })
     // mppx's own Credential for this Challenge, created at most once: the first call's context
     // wins, and the fallback after `onChallenge` returns `undefined` reuses it, as on `Mppx.create`.
     let own: Promise<string> | undefined
@@ -471,7 +483,12 @@ function createPaymentAwareCallTool<methods extends Methods>(
     } else
       try {
         const chosen = call.onChallenge
-          ? await call.onChallenge(selected.challenge, { createCredential: createOwn })
+          ? await call.onChallenge(selected.challenge, {
+              createCredential: createOwn,
+              requirement: spender.resolve(selected.challenge),
+              signal,
+              tool: params.name,
+            })
           : undefined
         if (chosen === false) {
           lifecycle.dispatch({ type: 'decline' })

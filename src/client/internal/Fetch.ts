@@ -913,6 +913,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         // (a session open its receipt acknowledged), a new Credential would pay again.
         if (paidHeadRetry && !canReusePrevious) return finishSent()
         preparedCredential = canReusePrevious ? previousCredential : undefined
+        const paidRequest: Spend.PaidRequest = Object.freeze({
+          method: requestMethod(paymentInput, fetchInit as RequestInit),
+          url: resolveRequestUrl(paymentInput).href,
+        })
         // This round's payment, and the credential its spending checks already cover.
         const spend = SpendGate.payment(
           spender,
@@ -920,6 +924,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           resolveRequestSignal(input, init),
           selected.method,
           methods,
+          { request: paidRequest },
         )
         // A Credential sent again is not checked against spending options a second time.
         let checkedCredential: Promise<string> | undefined =
@@ -1063,6 +1068,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             (onChallenge
               ? await onChallenge(challenge, {
                   createCredential,
+                  request: paidRequest,
+                  requirement: spender.resolve(selectedChallenge),
+                  signal: resolveRequestSignal(input, init),
                 })
               : undefined)
           if (replacedAttemptError) throw replacedAttemptError.error
@@ -1391,9 +1399,7 @@ export declare namespace from {
     onChallenge?:
       | ((
           challenge: Challenge.Challenge,
-          helpers: {
-            createCredential: (context?: AnyContextFor<methods>) => Promise<string>
-          },
+          helpers: OnChallengeHelpers<methods>,
         ) => Promise<string | undefined | false>)
       | undefined
     /** Filters and sorts supported challenges before credential creation. */
@@ -1412,6 +1418,23 @@ export declare namespace from {
      */
     trustedTempoProofRealms?: ProofRealm.TrustedRealms | undefined
   } & SpendGate.Config
+
+  /** What `onChallenge` gets beside the Challenge, to decide whether and how to pay. */
+  type OnChallengeHelpers<
+    methods extends readonly Method.AnyClient[] = readonly Method.AnyClient[],
+  > = {
+    /** Creates the method's Credential, optionally with a context for this payment. */
+    createCredential: (context?: AnyContextFor<methods>) => Promise<string>
+    /** The HTTP request being paid. */
+    request: Spend.PaidRequest
+    /**
+     * The payment a `charge` Challenge asks for, normalized across methods. `undefined` for a session
+     * or subscription, or a charge that can't be normalized.
+     */
+    requirement: Spend.Requirement | undefined
+    /** The request's abort signal, when it has one. */
+    signal: AbortSignal | undefined
+  }
 
   type Fetch<methods extends readonly Method.AnyClient[] = readonly Method.AnyClient[]> = (
     input: RequestInfo | URL,

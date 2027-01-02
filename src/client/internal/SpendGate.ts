@@ -40,6 +40,9 @@ export type Config = {
   tokens?: readonly Spend.Token[] | undefined
 }
 
+/** What a payment is for, as hooks see it. */
+export type Paid = Pick<Spend.Context, 'request' | 'tool'>
+
 /** Settles one authorized payment, at most once. */
 export type Settlement = Spend.Authorization
 
@@ -86,6 +89,8 @@ export type Spender = {
           context?: unknown
           credential?: string | undefined
           method?: Method.AnyClient | undefined
+          /** What the payment is for, passed on to the hooks. */
+          paid?: Paid | undefined
           resume?: boolean | undefined
           signal?: AbortSignal | undefined
         },
@@ -149,7 +154,7 @@ export function from(config: Config): Spender {
     prepare: enabled
       ? async (
           challenge,
-          { context: credentialContext, credential, method, resume = true, signal } = {},
+          { context: credentialContext, credential, method, paid, resume = true, signal } = {},
         ) => {
           // A canceled request starts no authorization or funding.
           signal?.throwIfAborted()
@@ -188,6 +193,7 @@ export function from(config: Config): Spender {
           // Hooks get a frozen copy, so they cannot change what is signed.
           const context: Spend.Context = Object.freeze({
             challenge: snapshot(challenge),
+            ...paid,
             ...(signal ? { signal } : {}),
           })
           const plan: Spend.Plan = Object.freeze({ requirement })
@@ -498,6 +504,7 @@ export function payment(
   signal?: AbortSignal | undefined,
   method?: Method.AnyClient | undefined,
   methods?: readonly Method.AnyClient[] | undefined,
+  paidFor: Paid = {},
 ): Payment {
   let prepared: Promise<Prepared | undefined> | undefined
   let preparedContext: unknown
@@ -508,7 +515,9 @@ export function payment(
   const prepare = (context?: unknown) => {
     if (prepared) return prepared
     preparedContext = context
-    return (prepared = Promise.resolve(spender.prepare?.(challenge, { context, method, signal })))
+    return (prepared = Promise.resolve(
+      spender.prepare?.(challenge, { context, method, paid: paidFor, signal }),
+    ))
   }
   const commit = async (credential?: string | undefined) => {
     if (!spender.prepare) return
@@ -558,6 +567,7 @@ export function payment(
     const fresh = await spender.prepare(challenge, {
       credential,
       method: replacementMethod,
+      paid: paidFor,
       resume: false,
       signal,
     })
@@ -678,6 +688,7 @@ export function payment(
       const fresh = await spender.prepare(paid, {
         credential,
         method: replacementMethod,
+        paid: paidFor,
         resume: false,
         signal,
       })

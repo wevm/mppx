@@ -1,5 +1,5 @@
 import { Challenge, Credential, Method, z } from 'mppx'
-import { Mppx } from 'mppx/client'
+import { type Fetch, Mppx, type Spend } from 'mppx/client'
 import { expect, test, vi } from 'vp/test'
 
 const mock = Method.from({
@@ -65,4 +65,92 @@ test('onChallenge returning undefined approves the default payment', async () =>
   expect(onChallenge).toHaveBeenCalledTimes(1)
   expect(createCredential).toHaveBeenCalledTimes(1)
   expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('onChallenge and authorize get the request being paid', async () => {
+  const controller = new AbortController()
+  const { createCredential } = setup(undefined)
+  const authorize = vi.fn((_plan: Spend.Plan, _context: Spend.Context) => {})
+  const onChallenge = vi.fn(
+    async (_challenge: Challenge.Challenge, _helpers: Fetch.from.OnChallengeHelpers) => undefined,
+  )
+  const final = 'https://example.test/final?q=1'
+  const mppx = Mppx.create({
+    authorize,
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Request(input, init).headers.has('Authorization')) return new Response('paid')
+      const response = new Response(null, {
+        headers: { 'WWW-Authenticate': Challenge.serialize(challenge) },
+        status: 402,
+      })
+      // The server redirected within its origin before asking for payment.
+      return Object.defineProperties(response, {
+        redirected: { value: true },
+        url: { value: final },
+      })
+    }) as typeof globalThis.fetch,
+    methods: [Method.toClient(mock, { createCredential })],
+    onChallenge,
+    polyfill: false,
+  })
+
+  const init = { signal: controller.signal }
+  expect((await mppx.fetch('https://example.test/paid', init)).status).toBe(200)
+
+  const request = { method: 'GET', url: final }
+  const requirement = { amount: 1n, asset: 'USD', method: 'mock', network: 'mock' }
+  expect(onChallenge.mock.calls[0]![1]).toMatchObject({
+    request,
+    requirement,
+    signal: controller.signal,
+  })
+  expect(authorize.mock.calls[0]![0].requirement).toMatchObject(requirement)
+  expect(authorize.mock.calls[0]![1]).toMatchObject({ request, signal: controller.signal })
+})
+
+test('authorize gets the request of a replacement Credential and of prepared payments', async () => {
+  const { createCredential } = setup(undefined)
+  const authorize = vi.fn((_plan: Spend.Plan, _context: Spend.Context) => {})
+  const other = Challenge.from({
+    ...challenge,
+    id: 'other',
+    request: { amount: '2', currency: 'USD' },
+  })
+  const create = (onChallenge?: Parameters<typeof Mppx.create>[0]['onChallenge']) =>
+    Mppx.create({
+      authorize,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) =>
+        new Request(input, init).headers.has('Authorization')
+          ? new Response('paid')
+          : new Response(null, {
+              headers: {
+                'WWW-Authenticate': [challenge, other].map(Challenge.serialize).join(', '),
+              },
+              status: 402,
+            })) as typeof globalThis.fetch,
+      methods: [Method.toClient(mock, { createCredential })],
+      onChallenge,
+      polyfill: false,
+    })
+  const url = 'https://example.test/paid'
+  const request = { method: 'POST', url }
+
+  await create(async () =>
+    Credential.serialize({ challenge: other, payload: { token: 'other' } }),
+  ).fetch(url, { method: 'post' })
+  expect(authorize.mock.lastCall![0].requirement.amount).toBe(2n)
+  expect(authorize.mock.lastCall![1].request).toEqual(request)
+
+  const prepared = await create().prepareRequest(url, { method: 'POST' }, { requirePayment: true })
+  await prepared.payment.createCredential()
+  expect(authorize.mock.lastCall![1].request).toEqual(request)
+
+  const response = await create().rawFetch(url)
+  const payment = await create().preparePayment(response, { request: new Request(url) as never })
+  await payment.createCredential()
+  expect(authorize.mock.lastCall![1].request).toEqual({ method: 'GET', url })
+
+  // Without the request, its method isn't known.
+  await create().createCredential(await create().rawFetch(url))
+  expect(authorize.mock.lastCall![1]).not.toHaveProperty('request')
 })
