@@ -126,6 +126,10 @@ export function charge(parameters: charge.Parameters = {}) {
   // A Zone payment is a withdrawal, whose own fee `maxAmount` bounds.
   if (maxFee !== undefined && parameters.zone)
     throw new Error("Tempo charge maxFee can't bound a payment from a Zone.")
+  // The wallet picks the fee as it broadcasts a push payment, so it can't be checked first.
+  if (maxFee !== undefined && parameters.mode === 'push')
+    throw new Error("Tempo charge maxFee requires `mode: 'pull'`.")
+  const configuredMode = maxFee === undefined ? parameters.mode : 'pull'
   const getClient = Client.getResolver({
     chain: tempo_chain,
     getClient: parameters.getClient,
@@ -188,7 +192,7 @@ export function charge(parameters: charge.Parameters = {}) {
       const explicitMode =
         (context !== undefined && typeof context === 'object' && context !== null
           ? chargeContextSchema.safeParse(context).data?.mode
-          : undefined) ?? parameters.mode
+          : undefined) ?? configuredMode
       const paysFromZone =
         zoneId !== undefined &&
         (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
@@ -203,6 +207,13 @@ export function charge(parameters: charge.Parameters = {}) {
         Amount.fromAtomic(amount).atomic > 0n
       )
         return 'a challenge with a memo or fee payer must support pull mode'
+      if (
+        maxFee !== undefined &&
+        modes &&
+        !modes.includes('pull') &&
+        Amount.fromAtomic(amount).atomic > 0n
+      )
+        return 'maxFee requires pull mode'
       return undefined
     } catch (error) {
       if (!describe) return 'the challenge violates the client policy'
@@ -255,7 +266,7 @@ export function charge(parameters: charge.Parameters = {}) {
           'push',
         ]
       ).filter((mode) => !(requiredMemo && mode === 'push'))
-      const explicitMode = context?.mode ?? parameters.mode
+      const explicitMode = context?.mode ?? configuredMode
       // Pay from a Zone balance when the challenge accepts the configured Zone.
       // Zone payments are push payments, so they follow the challenge's and client's modes.
       if (parameters.zone && zoneId !== undefined) {
@@ -468,7 +479,7 @@ export function charge(parameters: charge.Parameters = {}) {
       const calls = machineTokenRoute?.calls ?? [...(swapCalls ?? []), ...transferCalls]
 
       const mode = (() => {
-        const explicitMode = context?.mode ?? parameters.mode
+        const explicitMode = context?.mode ?? configuredMode
         // A server memo is shared by every payer of a route, so the server refuses a pushed payment
         // that carries it: pay such a challenge with a transaction.
         const serverMemo = Charge_internal.getServerMemo(methodDetails) !== undefined
@@ -558,7 +569,7 @@ export function charge(parameters: charge.Parameters = {}) {
       }
 
       if (mode === 'push') {
-        // The wallet picks the fee as it broadcasts, so it can't be checked first.
+        // Only a context asks for push with maxFee: see `configuredMode`.
         if (maxFee !== undefined) throw new Error("Tempo charge maxFee requires `mode: 'pull'`.")
         assertUnexpired()
         assertCredentialFits({

@@ -215,9 +215,27 @@ describe('maxFee', () => {
     expect(signed.feePayer).toBe(true)
   })
 
+  test('behavior: skips a push-only offer for one it can bound', async () => {
+    const mppx = Mppx.create({
+      methods: [
+        charge({ account, feeToken: currency, getClient: () => createRpcClient(), maxFee: '0.01' }),
+      ],
+      polyfill: false,
+    })
+    const challenges = [['push'], ['pull', 'push']].map((supportedModes) =>
+      paymentRequired({ supportedModes }).headers.get('WWW-Authenticate'),
+    )
+    const response = new Response(null, {
+      headers: { 'WWW-Authenticate': challenges.join(', ') },
+      status: 402,
+    })
+    expect(Charge.inspect(await mppx.createCredential(response)).maxFee).toBe(2_520n)
+  })
+
   test('error: refuses payments it cannot bound', async () => {
-    await expect(pay({ maxFee: '0.01', mode: 'push' })).rejects.toThrow(
-      "maxFee requires `mode: 'pull'`",
+    expect(() => charge({ maxFee: '0.01', mode: 'push' })).toThrow("maxFee requires `mode: 'pull'`")
+    await expect(pay({ maxFee: '0.01' }, { supportedModes: ['push'] })).rejects.toThrow(
+      'maxFee requires pull mode',
     )
     expect(() => charge({ maxFee: '0.0000001' })).toThrow()
     expect(() => charge({ maxFee: '-1' })).toThrow()
