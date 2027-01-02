@@ -1368,10 +1368,10 @@ describe('tempo.subscription', () => {
 
     const mppx = Mppx.create({ methods: [method], realm, secretKey })
     const firstChallengeResult = await mppx.tempo.subscription({
-      expires: '2027-01-01T00:01:00.000Z',
+      expires: new Date(Date.now() + 60_000).toISOString(),
     })(new Request('https://example.com/resource'))
     const secondChallengeResult = await mppx.tempo.subscription({
-      expires: '2027-01-01T00:02:00.000Z',
+      expires: new Date(Date.now() + 120_000).toISOString(),
     })(new Request('https://example.com/resource'))
     if (firstChallengeResult.status !== 402 || secondChallengeResult.status !== 402) {
       throw new Error('expected activation challenges')
@@ -1445,10 +1445,10 @@ describe('tempo.subscription', () => {
 
     const mppx = Mppx.create({ methods: [method], realm, secretKey })
     const firstChallengeResult = await mppx.tempo.subscription({
-      expires: '2027-01-01T00:03:00.000Z',
+      expires: new Date(Date.now() + 60_000).toISOString(),
     })(new Request('https://example.com/resource'))
     const secondChallengeResult = await mppx.tempo.subscription({
-      expires: '2027-01-01T00:04:00.000Z',
+      expires: new Date(Date.now() + 120_000).toISOString(),
     })(new Request('https://example.com/resource'))
     if (firstChallengeResult.status !== 402 || secondChallengeResult.status !== 402) {
       throw new Error('expected activation challenges')
