@@ -72,8 +72,14 @@ export type Prepared = Readonly<{
 
 /** Spending rules resolved from {@link Config}. */
 export type Spender = {
-  /** Normalizes a `charge` challenge, or returns `undefined` when it names no checkable payment. */
-  resolve(challenge: Challenge.Challenge): Spend.Requirement | undefined
+  /**
+   * Normalizes a `charge` challenge, or returns `undefined` when it names no checkable payment or,
+   * given the `method` paying it, when that method can add a fee the amount would leave out.
+   */
+  resolve(
+    challenge: Challenge.Challenge,
+    method?: Method.AnyClient | undefined,
+  ): Spend.Requirement | undefined
   /**
    * Checks the intent, expiry and `maxPayment`, runs the method's own policy, `authorize` and the
    * funders, and returns the settlement to commit or release. `undefined` when no spending option
@@ -143,9 +149,10 @@ export function from(config: Config): Spender {
   const limit = maxPayment === undefined ? 'budget' : 'maxPayment'
   return {
     limit,
-    resolve(challenge) {
+    resolve(challenge, method) {
       if (challenge.intent !== chargeIntent) return undefined
       try {
+        if (method && SpendHooks.get(method)?.addsFee?.(challenge)) return undefined
         return resolve(challenge)
       } catch {
         return undefined

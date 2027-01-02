@@ -1071,7 +1071,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                   request: paidRequest,
                   // Read on demand, so a hook can decline without parsing the amounts.
                   get requirement() {
-                    return spender.resolve(selectedChallenge)
+                    return spender.resolve(selectedChallenge, selected.method)
                   },
                   signal: resolveRequestSignal(input, init),
                 })
@@ -1432,8 +1432,8 @@ export declare namespace from {
     request: Spend.PaidRequest
     /**
      * The payment a `charge` Challenge asks for, normalized across methods. `undefined` for a session
-     * or subscription, or a charge that can't be normalized. Leaves out fees paid on top of the
-     * amount, such as a Zone withdrawal fee, which `maxPayment` and `authorize` do count.
+     * or subscription, a charge that can't be normalized, or one that can add a fee on top of its
+     * amount, such as a Zone withdrawal. Use `authorize` to check an amount that includes the fee.
      */
     requirement: Spend.Requirement | undefined
     /** The request's abort signal, when it has one. */

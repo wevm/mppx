@@ -43,7 +43,8 @@ export type OnChallenge<methods extends Methods = DefaultMethods> = (
     createCredential: (context?: AnyContextForMethods<methods>) => Promise<string>
     /**
      * The payment a `charge` Challenge asks for, normalized across methods. `undefined` for a session or
-     * subscription, or a charge that can't be normalized.
+     * subscription, a charge that can't be normalized, or one that can add a fee on top of its amount,
+     * such as a Zone withdrawal. Use `authorize` to check an amount that includes the fee.
      */
     requirement: Spend.Requirement | undefined
     /** The call's abort signal, when it has one. */
@@ -487,7 +488,7 @@ function createPaymentAwareCallTool<methods extends Methods>(
               createCredential: createOwn,
               // Read on demand, so a hook can decline without parsing the amounts.
               get requirement() {
-                return spender.resolve(selected.challenge)
+                return spender.resolve(selected.challenge, selected.method)
               },
               signal,
               tool: params.name,
