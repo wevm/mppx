@@ -11,7 +11,7 @@ trustPolicy: no-downgrade
 
 catalog:
   file-type: '22.4.0'
-  ox: '0.14.65'
+  ox: '1.10.7'
   typescript: '~7.1.2'
 
 overrides:
