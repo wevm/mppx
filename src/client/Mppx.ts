@@ -1178,15 +1178,14 @@ function resolveResponseUrl(response: unknown): URL | undefined {
 }
 
 /**
- * The HTTP request a payment prepared from `response` is for: the URL that answered, and the method
- * of `request`. `undefined` when either is unknown.
+ * The HTTP request a payment prepared from `response` is for, when the caller passed the `Request` it
+ * sent and no redirect changed it. Other values don't say what was sent: options can leave the
+ * method out, and a custom transport's requests aren't HTTP.
  */
 function paidRequestOf(response: unknown, request: unknown): Spend.PaidRequest | undefined {
-  if (request === undefined) return undefined
-  const url = resolveResponseUrl(response)?.href ?? requestUrlOf(request)
-  if (!url) return undefined
-  const { method = 'GET' } = request as { method?: string | undefined }
-  return Object.freeze({ method: method.toUpperCase(), url: String(url) })
+  if (!(request instanceof Request) || !(response instanceof Response) || response.redirected)
+    return undefined
+  return Object.freeze({ method: request.method, url: response.url || request.url })
 }
 
 /** The URL of a request-like value (a `Request`, `URL` or string), when it has one. */

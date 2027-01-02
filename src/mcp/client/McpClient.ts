@@ -485,7 +485,10 @@ function createPaymentAwareCallTool<methods extends Methods>(
         const chosen = call.onChallenge
           ? await call.onChallenge(selected.challenge, {
               createCredential: createOwn,
-              requirement: spender.resolve(selected.challenge),
+              // Read on demand, so a hook can decline without parsing the amounts.
+              get requirement() {
+                return spender.resolve(selected.challenge)
+              },
               signal,
               tool: params.name,
             })

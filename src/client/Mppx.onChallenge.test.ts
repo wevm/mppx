@@ -150,9 +150,20 @@ test('authorize gets the request of a replacement Credential and of prepared pay
   await payment.createCredential()
   expect(authorize.mock.lastCall![1].request).toEqual({ method: 'GET', url })
 
-  // Without the request, its method isn't known.
-  await create().createCredential(await create().rawFetch(url))
-  expect(authorize.mock.lastCall![1]).not.toHaveProperty('request')
+  // Without the Request that was sent, or after a redirect, its method isn't known.
+  const redirected = Object.defineProperty(await create().rawFetch(url), 'redirected', {
+    value: true,
+  })
+  const unknown: [Response, unknown][] = [
+    [await create().rawFetch(url), undefined],
+    [await create().rawFetch(url), { signal: new AbortController().signal }],
+    [await create().rawFetch(url), { method: () => 'custom', url }],
+    [redirected, new Request(url, { method: 'POST' })],
+  ]
+  for (const [response, request] of unknown) {
+    await create().createCredential(response, undefined, { request: request as never })
+    expect(authorize.mock.lastCall![1]).not.toHaveProperty('request')
+  }
 })
 
 test('onChallenge gets a relative URL as given outside a browser', async () => {

@@ -1069,7 +1069,10 @@ export function from<const methods extends readonly Method.AnyClient[]>(
               ? await onChallenge(challenge, {
                   createCredential,
                   request: paidRequest,
-                  requirement: spender.resolve(selectedChallenge),
+                  // Read on demand, so a hook can decline without parsing the amounts.
+                  get requirement() {
+                    return spender.resolve(selectedChallenge)
+                  },
                   signal: resolveRequestSignal(input, init),
                 })
               : undefined)
