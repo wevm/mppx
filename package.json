@@ -74,7 +74,7 @@
     "testcontainers": "^12.2.4",
     "tsx": "^4.23.16",
     "typescript": "catalog:",
-    "undici": "7.30.5",
+    "undici": "8.14.1",
     "viem": "2.58.10",
     "vite": "^8.4.6",
     "vp": "npm:vite-plus@1.12.0",
