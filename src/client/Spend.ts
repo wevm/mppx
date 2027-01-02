@@ -83,8 +83,9 @@ export type PaidRequest = Readonly<{
   /** HTTP method, in upper case. */
   method: string
   /**
-   * Absolute URL the paid request goes to, after any redirects. Unlike the challenge's `realm`, the
-   * server doesn't choose it. Its query can hold secrets, so take care when logging it.
+   * URL the paid request goes to, after any redirects. Absolute, unless the caller passed a relative
+   * URL to a custom `fetch` outside a browser. Unlike the challenge's `realm`, the server doesn't
+   * choose it. Its query can hold secrets, so take care when logging it.
    */
   url: string
 }>
