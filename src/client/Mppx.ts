@@ -106,7 +106,8 @@ export type Mppx<
   /** Payment-aware fetch function that automatically handles 402 responses. */
   fetch: Fetch.from.Fetch<FlattenMethods<methods>>
   /**
-   * `fetch` that also returns the payment it made and the response's Receipt.
+   * `fetch` that also returns the payment it made and the response's Receipt. For MCP tool calls, use
+   * `McpClient.wrap`, whose results carry their Receipt: this throws before paying them.
    *
    * Throws a `PaymentOutcomeUnknownError` with the Credential when the request fails after sending
    * one, where `fetch` throws the original error (here its `cause`).

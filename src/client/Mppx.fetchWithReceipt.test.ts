@@ -2,6 +2,8 @@ import { Challenge, Credential, Errors, Method, Receipt, z } from 'mppx'
 import { Mppx } from 'mppx/client'
 import { describe, expect, test, vi } from 'vp/test'
 
+import * as MethodResponse from './internal/MethodResponse.js'
+
 const url = 'https://example.test/paid'
 const problems = 'https://paymentauth.org/problems'
 const reference = `0x${'ab'.repeat(32)}`
@@ -212,5 +214,95 @@ describe('fetchWithReceipt', () => {
       },
     })
     await expect(after.mppx.fetchWithReceipt(url)).rejects.toBe(refusal)
+  })
+
+  /** A client whose Credentials say their payment was already broadcast. */
+  function setupPush(answer: () => Response | Promise<Response>) {
+    const method = MethodResponse.registerBroadcastHash(
+      Method.toClient(mock, {
+        createCredential: async ({ challenge }) =>
+          Credential.serialize({ challenge, payload: { token: 'pushed' } }),
+      }),
+      () => reference,
+      () => reference,
+    )
+    return Mppx.create({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) =>
+        new Request(input, init).headers.has('Authorization')
+          ? answer()
+          : paymentRequired()) as typeof globalThis.fetch,
+      maxPaymentRetries: 1,
+      methods: [method],
+      polyfill: false,
+    })
+  }
+
+  test('status: a 402 to a payment already broadcast is unknown', async () => {
+    const { payment } = await setupPush(() => paymentRequired('next')).fetchWithReceipt(url)
+    expect(payment?.status).toBe('unknown')
+  })
+
+  test('status: a 402 whose body breaks off is unknown and keeps the Credential', async () => {
+    const broken = () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.error(new Error('connection reset'))
+          },
+        }),
+        {
+          headers: {
+            'Content-Type': 'application/problem+json',
+            'WWW-Authenticate': Challenge.serialize(offer('next')),
+          },
+          status: 402,
+        },
+      )
+    const { mppx } = setup([broken], { maxPaymentRetries: 1 })
+    const { payment, response } = await mppx.fetchWithReceipt(url)
+    expect(payment).toMatchObject({ challenge: { id: 'paid' }, status: 'unknown' })
+    expect(response.status).toBe(402)
+  })
+
+  test('behavior: leaves a Credential the caller attached to the caller', async () => {
+    const { mppx } = setup([() => new Response('ok', { headers: receiptHeaders })])
+    const Authorization = Credential.serialize({ challenge: offer('own'), payload: { token: 't' } })
+    const { payment, receipt } = await mppx.fetchWithReceipt(url, { headers: { Authorization } })
+    expect([payment, receipt?.reference]).toEqual([undefined, reference])
+  })
+
+  test('error: a request canceled before its Credential is sent paid nothing', async () => {
+    const controller = new AbortController()
+    const reason = new Error('canceled')
+    const { fetch, mppx } = setup([])
+    fetch.mockImplementation(async (input, init) => {
+      init?.signal?.throwIfAborted()
+      return new Request(input, init).headers.has('Authorization')
+        ? new Response('ok')
+        : paymentRequired()
+    })
+    mppx.on('credential.created', () => controller.abort(reason))
+    await expect(mppx.fetchWithReceipt(url, { signal: controller.signal })).rejects.toBe(reason)
+  })
+
+  test('error: refuses to pay an MCP tool call', async () => {
+    const { fetch, mppx } = setup([])
+    fetch.mockImplementation(async () =>
+      Response.json({
+        error: { code: -32042, data: { challenges: [offer('mcp')], httpStatus: 402 }, message: '' },
+        id: 1,
+        jsonrpc: '2.0',
+      }),
+    )
+    const call = mppx.fetchWithReceipt(url, {
+      body: JSON.stringify({ id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name: 'a' } }),
+      headers: {
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      },
+      method: 'POST',
+    })
+    await expect(call).rejects.toThrow('McpClient.wrap')
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

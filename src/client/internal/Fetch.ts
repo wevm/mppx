@@ -504,6 +504,12 @@ export function from<const methods extends readonly Method.AnyClient[]>(
     )
       return response
 
+    // An MCP answer carries its errors and Receipt in its body, which `McpClient` reads.
+    if (tracker && response.status !== 402)
+      throw new TypeError(
+        'fetchWithReceipt pays only HTTP 402 responses. Use McpClient.wrap for MCP tool calls.',
+      )
+
     // Only extract context for payment handling after confirming 402.
     const context = (init as Record<string, unknown> | undefined)?.context
     const {
@@ -1102,18 +1108,6 @@ export function from<const methods extends readonly Method.AnyClient[]>(
           await spend.release()
           throw error
         }
-        if (tracker) {
-          // A hook's Credential can pay another offer than the selected one: report that offer.
-          const offer = ownCredential
-            ? selectedChallenge
-            : (paidOffer ?? SpendGate.replacedChallenge(credential, challenges))
-          tracker.paymentRequired = false
-          tracker.sent = {
-            challenge: snapshotValue(offer ?? selectedChallenge),
-            credential,
-            requirement: offer && spender.resolve(offer),
-          }
-        }
         const effectiveContext = preparedCredential ? preparedCredential.context : context
         // Identity proofs bind to the Challenge the credential pays, which can be an earlier one
         // (a resumed Zone withdrawal) rather than the one just selected.
@@ -1137,7 +1131,6 @@ export function from<const methods extends readonly Method.AnyClient[]>(
             credential,
             transactionHash: MethodResponse.getTransactionHash(selected.method, credential),
           })
-        if (tracker) tracker.unknownOutcome = unknownOutcome
         const paidInit: RequestInit = {
           ...transport.setCredential(
             {
@@ -1168,6 +1161,22 @@ export function from<const methods extends readonly Method.AnyClient[]>(
                 key: paidCandidate && lifecycleKey(paidCandidate.method, paidCandidate.challenge),
               },
         )
+        if (tracker) {
+          // A hook's Credential can pay another offer than the selected one: report that offer.
+          const offer = ownCredential
+            ? selectedChallenge
+            : (paidOffer ?? SpendGate.replacedChallenge(credential, challenges))
+          tracker.broadcast =
+            getBroadcastPayment(methods, selected.method, credential, paidChallenge) !== undefined
+          tracker.paymentRequired = false
+          tracker.unknownOutcome = unknownOutcome
+          tracker.sent = {
+            challenge: snapshotValue(offer ?? selectedChallenge),
+            credential,
+            requirement: offer && spender.resolve(offer),
+          }
+        }
+        const abortedBeforeSend = resolveRequestSignal(input, init)?.aborted
         try {
           ;({ response, headers: identityHeaders } = await send(paidInput, paidInit, {
             challenge: paidChallenge,
@@ -1176,6 +1185,9 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         } catch (cause) {
           lifecycle.dispatch({ type: 'failed' })
           outcomeUnknown = unknownOutcome(cause)
+          // fetch rejects an already aborted request before sending it: unless its payment was
+          // broadcast already, it paid nothing.
+          if (tracker) tracker.unsent = abortedBeforeSend === true && !tracker.broadcast
           throw cause
         }
         sentCredential = {
@@ -1372,6 +1384,8 @@ export function from<const methods extends readonly Method.AnyClient[]>(
 
 /** What `request` did with a payment, filled in for `fetchWithReceipt`. */
 type Tracker = {
+  /** Whether the payment was broadcast before its Credential was sent, so it may have settled. */
+  broadcast?: boolean | undefined
   /** The Credential a failed request sent, for the caller to reconcile. */
   error?: PaymentOutcomeUnknownError | undefined
   /** Whether the paid request was a HEAD, whose 402 has no body to say why. */
@@ -1383,6 +1397,8 @@ type Tracker = {
   request?: RequestInit | undefined
   /** The Credential sent last. */
   sent?: Omit<Payment, 'status'> | undefined
+  /** Whether the paid request was canceled before it was sent, so nothing was paid. */
+  unsent?: boolean | undefined
   /** Creates the error that hands back the Credential sent last. */
   unknownOutcome?: ((cause: unknown) => PaymentOutcomeUnknownError) | undefined
 }
@@ -1405,7 +1421,10 @@ export type Payment = Readonly<{
 
 /** What `fetchWithReceipt` returns. */
 export type ResponseWithReceipt = Readonly<{
-  /** The payment the request made, or `undefined` when it sent none. */
+  /**
+   * The payment mppx made, or `undefined` when it sent no Credential: the response was free, the
+   * payment was declined, or the caller attached a Credential of its own.
+   */
   payment: Payment | undefined
   /** The response's Receipt, when it carries a readable one. */
   receipt: Spend.PaymentReceipt | undefined
@@ -1434,6 +1453,7 @@ async function fetchWithReceipt(
   try {
     response = await send(tracker)
   } catch (cause) {
+    if (tracker.unsent) throw cause
     if (tracker.error) throw tracker.error
     // Failed after a Credential the server didn't refuse was sent: hand it back to reconcile.
     if (tracker.unknownOutcome && !tracker.paymentRequired) throw tracker.unknownOutcome(cause)
@@ -1445,10 +1465,19 @@ async function fetchWithReceipt(
     if (!tracker.paymentRequired) return response.ok || receipt ? 'paid' : 'unknown'
     const state = tracker.lifecycle?.state
     // A Receipt contradicts the 402, and a HEAD has no body to say why it was refused.
+    // A payment already broadcast moved funds whatever the server answers.
+    if (tracker.broadcast) return 'unknown'
     if (receipt || receiptOn402(response) || tracker.head || state?.unknown || state?.resendOnly)
       return 'unknown'
     if (response.headers.get('Content-Type')?.toLowerCase().includes('application/problem+json')) {
-      response = await bufferErrorBody(response)
+      try {
+        response = await bufferErrorBody(response)
+      } catch {
+        // The body broke off before saying why: keep the status and headers, and the Credential.
+        const { headers, status, statusText } = response
+        response = new Response(null, { headers, status, statusText })
+        return 'unknown'
+      }
       if (response.headers.has(bodyTruncatedHeader)) return 'unknown'
     }
     const problem = await responseProblemType(response, tracker.request)
