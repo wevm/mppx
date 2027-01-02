@@ -10,7 +10,7 @@
     "keygen": "tsx src/keygen.ts"
   },
   "dependencies": {
-    "@cloudflare/vite-plugin": "^1.66.0",
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@types/node": "^26.2.0",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "isows": "^1.0.7",
