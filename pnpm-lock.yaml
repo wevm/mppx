@@ -697,8 +697,8 @@ importers:
         specifier: workspace:*
         version: link:../..
       stripe:
-        specifier: ^22.6.2
-        version: 22.6.2(@types/node@26.6.12)
+        specifier: ^23.4.0
+        version: 23.4.0(@types/node@26.6.12)
       typescript:
         specifier: ~7.1.2
         version: 7.1.2
@@ -5369,11 +5369,11 @@ packages:
     resolution: {integrity: sha512-aulFJcD6YK8V1G7iRB5tigAP4TsHBZZrOV8pjV++zdUwmeV8uzbY7yn6h9MswN62adStNZFuCIx4haBnRuMDaw==}
     engines: {node: '>=18'}
 
-  stripe@22.6.2:
-    resolution: {integrity: sha512-PwRE2scocvXqDKPiskMa5vRJEAEkq46W69XyUYmAwrNSLr675lQnfqLwnsndAWizwgihOWw/irLmoFRo3ez7ew==}
-    engines: {node: '>=18'}
+  stripe@23.4.0:
+    resolution: {integrity: sha512-9TCSxe0M1pQheiq1CwF0at7AOLZn3FWQma5KOk3k239jNZRMbknTsMeNPQO2xCxXEzDAoYn9LNznScfroZq91A==}
+    engines: {node: '>=20'}
     peerDependencies:
-      '@types/node': '>=18'
+      '@types/node': '>=20'
     peerDependenciesMeta:
       '@types/node':
         optional: true
@@ -10056,7 +10056,7 @@ snapshots:
 
   strip-final-newline@4.0.0: {}
 
-  stripe@22.6.2(@types/node@26.6.12):
+  stripe@23.4.0(@types/node@26.6.12):
     optionalDependencies:
       '@types/node': 26.6.12
 
