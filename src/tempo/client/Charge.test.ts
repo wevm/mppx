@@ -15,13 +15,19 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { tempoLocalnet } from 'viem/chains'
 import { Abis, Account, Addresses, Secp256k1 } from 'viem/tempo'
 import { defineToken } from 'viem/tokens'
-import { afterEach, describe, expect, test, vi } from 'vp/test'
+import { afterEach, describe, expect, test } from 'vp/test'
 
 import * as MethodResponse from '../../client/internal/MethodResponse.js'
 import * as Errors from '../../Errors.js'
 import * as defaults from '../internal/defaults.js'
 import * as Methods from '../Methods.js'
 import { charge } from './Charge.js'
+
+// Signing is mocked here with placeholder transactions; `Charge.signed.test.ts` covers this check.
+vi.mock('../Charge.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../Charge.js')>()),
+  assertSigned: () => {},
+}))
 
 const account = privateKeyToAccount(
   '0x0000000000000000000000000000000000000000000000000000000000000001',
