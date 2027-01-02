@@ -421,6 +421,59 @@ describe('maxPayment', () => {
     expect(upstream).toHaveBeenCalledTimes(1)
   })
 
+  test('behavior: a configured asset prices a custom payment method', async () => {
+    const usd = { network: 'ledger', asset: 'USD', currency: 'usd', decimals: 18 }
+    const pay = async (amount: string, request: Record<string, unknown> = {}) => {
+      const { createCredential, method: ledger } = method('ledger')
+      const offer = challenge('ledger', { amount, currency: 'USD', recipient, ...request })
+      const mppx = create(vi.fn() as never, [ledger], {
+        maxPayment: { value: '5', currency: 'USD' },
+        tokens: [usd],
+      })
+      const result = await mppx.createCredential(paymentRequired(offer)).then(
+        () => 'paid',
+        (error) => error.reason,
+      )
+      expect(createCredential).toHaveBeenCalledTimes(result === 'paid' ? 1 : 0)
+      return result
+    }
+
+    expect(await pay('5000000000000000000')).toBe('paid')
+    expect(await pay('5000000000000000001')).toBe('amount')
+    // The server can't change what an amount is worth, or pick an asset the client didn't configure.
+    expect(await pay('5000000000000000001', { methodDetails: { decimals: 36 } })).toBe('amount')
+    expect(await pay('1', { currency: 'EUR' })).toBe('asset')
+    expect(await pay('1', { currency: 'usd' })).toBe('asset')
+    expect(await pay('1', { methodDetails: { chainId: 1 } })).toBe('asset')
+  })
+
+  test('behavior: a Stripe charge is counted in cents whatever chain its challenge names', async () => {
+    const { createCredential, method: stripe } = method('stripe')
+    const mppx = create(vi.fn() as never, [stripe], {
+      maxPayment: { value: '5', currency: 'USD' },
+      tokens: [{ address: baseUsdc, chainId: 8453, currency: 'USD', decimals: 6 }],
+    })
+    const offer = (amount: string) =>
+      paymentRequired(stripeChallenge(amount, { methodDetails: { chainId: 8453, networkId } }))
+
+    await expect(mppx.createCredential(offer('501'))).rejects.toMatchObject({ reason: 'amount' })
+    expect(createCredential).not.toHaveBeenCalled()
+    await mppx.createCredential(offer('500'))
+    expect(createCredential).toHaveBeenCalledTimes(1)
+  })
+
+  test('behavior: a resolved token with other metadata is still a token', () => {
+    const { method: evm } = method('evm')
+    const token = {
+      address: baseUsdc,
+      chainId: 8453,
+      currency: 'USD',
+      decimals: 6,
+      network: 'base',
+    }
+    expect(() => create(vi.fn() as never, [evm], { tokens: [token] })).not.toThrow()
+  })
+
   test('error: rejects invalid options at creation', () => {
     const { method: tempo } = method('tempo')
     for (const config of [
@@ -434,6 +487,16 @@ describe('maxPayment', () => {
         ],
       },
       { tokens: [{ address: baseUsdc, chainId: 8453, decimals: 6 }] },
+      { tokens: [{ network: 'ledger', asset: '', currency: 'USD', decimals: 2 }] },
+      { tokens: [{ network: '', asset: 'USD', currency: 'USD', decimals: 2 }] },
+      { tokens: [{ network: 'eip155:8453', asset: 'usd', currency: 'USD', decimals: 18 }] },
+      { tokens: [{ network: 'ledger', asset: 'USD', currency: 'USD', decimals: -1 }] },
+      {
+        tokens: [
+          { network: 'ledger', asset: 'USD', currency: 'USD', decimals: 2 },
+          { network: 'ledger', asset: 'USD', currency: 'USD', decimals: 6 },
+        ],
+      },
       { funders: [{}] },
     ])
       expect(() => create(vi.fn() as never, [tempo], config)).toThrow(TypeError)
@@ -554,6 +617,25 @@ describe('authorize', () => {
 })
 
 describe('Budget', () => {
+  test('behavior: one currency total covers Stripe and a custom payment method', async () => {
+    const { method: stripe } = method('stripe')
+    const { method: ledger } = method('ledger')
+    const budget = Budget.create({ total: { value: '10', currency: 'USD' } })
+    const mppx = create(vi.fn() as never, [stripe, ledger], {
+      authorize: budget,
+      tokens: [{ network: 'ledger', asset: 'USD', currency: 'USD', decimals: 18 }],
+    })
+    const ledgerChallenge = (amount: string) =>
+      challenge('ledger', { amount, currency: 'USD', recipient })
+
+    await mppx.createCredential(paymentRequired(stripeChallenge('300')))
+    await mppx.createCredential(paymentRequired(ledgerChallenge('2000000000000000000')))
+    expect(budget.remaining()).toEqual({ value: '5', currency: 'USD' })
+    await expect(
+      mppx.createCredential(paymentRequired(ledgerChallenge('5000000000000000001'))),
+    ).rejects.toMatchObject({ reason: 'amount' })
+  })
+
   test('behavior: reservations settle at the scale the budget has when they settle', async () => {
     const { method: stripe } = method('stripe')
     const { method: tempo } = method('tempo')

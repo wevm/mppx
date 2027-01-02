@@ -35,7 +35,9 @@ export type Config = {
   funders?: readonly Spend.Funder[] | undefined
   /**
    * Tokens whose `currency` and `decimals` the client trusts for `Money` limits, beside Tempo's
-   * built-in stablecoins (pathUSD, USDC.e, OUSD).
+   * built-in stablecoins (pathUSD, USDC.e, OUSD) and Stripe's USD. For a custom payment method,
+   * pass a `Spend.Asset`, such as
+   * `{ network: 'ledger', asset: 'USD', currency: 'USD', decimals: 2 }`.
    */
   tokens?: readonly Spend.Token[] | undefined
 }
@@ -961,7 +963,11 @@ function mppFields(challenge: Challenge.Challenge) {
   const splits = paymentSplits(details.splits, amount)
   return {
     protocol: 'mpp' as const,
-    network: chainId === undefined ? challenge.method : `eip155:${chainId}`,
+    // Stripe pays on no chain and ignores `chainId`: naming one must not pick another asset's terms.
+    network:
+      chainId === undefined || challenge.method === 'stripe'
+        ? challenge.method
+        : `eip155:${chainId}`,
     asset,
     amount,
     ...(recipient !== undefined ? { recipient } : {}),
@@ -1041,26 +1047,42 @@ function tokenMetadata(tokens: readonly Spend.Token[] | undefined): Map<string, 
       decimals > 255
     )
       throw new TypeError('Token decimals must be an integer from 0 to 255.')
-    const entries: [number, unknown][] =
-      typeof token === 'function'
-        ? Object.entries(token.addresses).map(([chainId, address]) => [Number(chainId), address])
-        : [[token.chainId, token.address]]
-    for (const [chainId, address] of entries) {
-      if (!Number.isSafeInteger(chainId) || chainId <= 0 || typeof address !== 'string' || !address)
-        throw new TypeError('Each token needs an address and a chain ID.')
-      const key = assetKey(`eip155:${chainId}`, address)
+    for (const [network, asset] of tokenAssets(token)) {
+      const key = assetKey(network, asset)
       const existing = configured.get(key)
       if (
         existing &&
         (existing.currency.toUpperCase() !== currency.toUpperCase() ||
           existing.decimals !== decimals)
       )
-        throw new TypeError(`tokens configure conflicting metadata for ${address}.`)
+        throw new TypeError(`tokens configure conflicting metadata for ${asset}.`)
       configured.set(key, Object.freeze({ currency, decimals }))
     }
   }
   for (const [key, value] of configured) metadata.set(key, value)
   return metadata
+}
+
+/** The networks and assets a configured token names. */
+function tokenAssets(token: Spend.Token): [network: string, asset: string][] {
+  if (typeof token !== 'function' && !('address' in token)) {
+    const { asset, network } = token as Partial<Record<'asset' | 'network', unknown>>
+    if (typeof network !== 'string' || !network || typeof asset !== 'string' || !asset)
+      throw new TypeError('Each token needs an address and a chain ID, or a network and an asset.')
+    // A challenge names its chain, so an asset on one could price another method's charges.
+    if (network.toLowerCase().startsWith('eip155:'))
+      throw new TypeError('An asset on an EVM chain needs an address and a chain ID.')
+    return [[network, asset]]
+  }
+  const entries: [number, unknown][] =
+    typeof token === 'function'
+      ? Object.entries(token.addresses).map(([chainId, address]) => [Number(chainId), address])
+      : [[token.chainId, token.address]]
+  return entries.map(([chainId, address]) => {
+    if (!Number.isSafeInteger(chainId) || chainId <= 0 || typeof address !== 'string' || !address)
+      throw new TypeError('Each token needs an address and a chain ID.')
+    return [`eip155:${chainId}`, address]
+  })
 }
 
 function once(authorization: Spend.Authorization | undefined): Settlement {
