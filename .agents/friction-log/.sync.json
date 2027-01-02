@@ -1,6 +1,10 @@
 {
   "mirrors": [
     {
+      "issue": "wevm/mppx#1427",
+      "path": ".agents/friction-log/20260929083251-repeated-wire-methods/friction.md"
+    },
+    {
       "issue": "wevm/mppx#752",
       "path": ".agents/friction-log/20260803102657-pnpm-install-warns/friction.md"
     },
