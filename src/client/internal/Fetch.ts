@@ -1432,7 +1432,8 @@ export declare namespace from {
     request: Spend.PaidRequest
     /**
      * The payment a `charge` Challenge asks for, normalized across methods. `undefined` for a session
-     * or subscription, or a charge that can't be normalized.
+     * or subscription, or a charge that can't be normalized. Leaves out fees paid on top of the
+     * amount, such as a Zone withdrawal fee, which `maxPayment` and `authorize` do count.
      */
     requirement: Spend.Requirement | undefined
     /** The request's abort signal, when it has one. */

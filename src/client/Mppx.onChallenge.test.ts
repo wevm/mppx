@@ -164,6 +164,16 @@ test('authorize gets the request of a replacement Credential and of prepared pay
     await create().createCredential(response, undefined, { request: request as never })
     expect(authorize.mock.lastCall![1]).not.toHaveProperty('request')
   }
+  // A runtime can lack Request altogether.
+  const unpaid = await create().rawFetch(url)
+  const mppx = create()
+  vi.stubGlobal('Request', undefined)
+  try {
+    await mppx.createCredential(unpaid, undefined, { request: url as never })
+    expect(authorize.mock.lastCall![1]).not.toHaveProperty('request')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 test('onChallenge gets a relative URL as given outside a browser', async () => {

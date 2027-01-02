@@ -1183,8 +1183,9 @@ function resolveResponseUrl(response: unknown): URL | undefined {
  * method out, and a custom transport's requests aren't HTTP.
  */
 function paidRequestOf(response: unknown, request: unknown): Spend.PaidRequest | undefined {
-  if (!(request instanceof Request) || !(response instanceof Response) || response.redirected)
-    return undefined
+  // A runtime with a custom transport may not define Request.
+  if (typeof Request === 'undefined' || !(request instanceof Request)) return undefined
+  if (!(response instanceof Response) || response.redirected) return undefined
   return Object.freeze({ method: request.method, url: response.url || request.url })
 }
 
