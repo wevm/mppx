@@ -1,6 +1,12 @@
 import type * as Hex from 'ox/Hex'
 import { TxEnvelopeTempo } from 'ox/tempo'
-import { type Address, type Client as viem_Client, keccak256, parseEventLogs } from 'viem'
+import {
+  type Address,
+  type Client as viem_Client,
+  formatUnits,
+  keccak256,
+  parseEventLogs,
+} from 'viem'
 import {
   prepareTransactionRequest,
   readContract,
@@ -31,6 +37,7 @@ import * as Account from '../../viem/Account.js'
 import * as Client from '../../viem/Client.js'
 import * as z from '../../zod.js'
 import * as Attribution from '../Attribution.js'
+import * as TempoCharge from '../Charge.js'
 import * as TempoAccount from '../internal/account.js'
 import * as TempoAddress from '../internal/address.js'
 import * as AutoSwap from '../internal/auto-swap.js'
@@ -40,6 +47,7 @@ import {
   accessKeyFeeTokens,
   defaultFeeBudget,
   defaultFeeTokens,
+  feeBudget,
   payerFeeToken,
   resolveFeeToken,
 } from '../internal/fee-token.js'
@@ -111,6 +119,17 @@ export function charge(parameters: charge.Parameters = {}) {
         ? undefined
         : Amount.fromAtomic(parameters.maxAtomicAmount).atomic,
   }
+  const maxFee =
+    parameters.maxFee === undefined
+      ? undefined
+      : Amount.fromDecimal(parameters.maxFee, defaults.decimals, { exact: true }).atomic
+  // A Zone payment is a withdrawal, whose own fee `maxAmount` bounds.
+  if (maxFee !== undefined && parameters.zone)
+    throw new Error("Tempo charge maxFee can't bound a payment from a Zone.")
+  // The wallet picks the fee as it broadcasts a push payment, so it can't be checked first.
+  if (maxFee !== undefined && parameters.mode === 'push')
+    throw new Error("Tempo charge maxFee requires `mode: 'pull'`.")
+  const configuredMode = maxFee === undefined ? parameters.mode : 'pull'
   const getClient = Client.getResolver({
     chain: tempo_chain,
     getClient: parameters.getClient,
@@ -173,7 +192,7 @@ export function charge(parameters: charge.Parameters = {}) {
       const explicitMode =
         (context !== undefined && typeof context === 'object' && context !== null
           ? chargeContextSchema.safeParse(context).data?.mode
-          : undefined) ?? parameters.mode
+          : undefined) ?? configuredMode
       const paysFromZone =
         zoneId !== undefined &&
         (challengeChainId === undefined || zoneParentChainId === challengeChainId) &&
@@ -188,6 +207,13 @@ export function charge(parameters: charge.Parameters = {}) {
         Amount.fromAtomic(amount).atomic > 0n
       )
         return 'a challenge with a memo or fee payer must support pull mode'
+      if (
+        maxFee !== undefined &&
+        modes &&
+        !modes.includes('pull') &&
+        Amount.fromAtomic(amount).atomic > 0n
+      )
+        return 'maxFee requires pull mode'
       return undefined
     } catch (error) {
       if (!describe) return 'the challenge violates the client policy'
@@ -240,7 +266,7 @@ export function charge(parameters: charge.Parameters = {}) {
           'push',
         ]
       ).filter((mode) => !(requiredMemo && mode === 'push'))
-      const explicitMode = context?.mode ?? parameters.mode
+      const explicitMode = context?.mode ?? configuredMode
       // Pay from a Zone balance when the challenge accepts the configured Zone.
       // Zone payments are push payments, so they follow the challenge's and client's modes.
       if (parameters.zone && zoneId !== undefined) {
@@ -453,7 +479,7 @@ export function charge(parameters: charge.Parameters = {}) {
       const calls = machineTokenRoute?.calls ?? [...(swapCalls ?? []), ...transferCalls]
 
       const mode = (() => {
-        const explicitMode = context?.mode ?? parameters.mode
+        const explicitMode = context?.mode ?? configuredMode
         // A server memo is shared by every payer of a route, so the server refuses a pushed payment
         // that carries it: pay such a challenge with a transaction.
         const serverMemo = Charge_internal.getServerMemo(methodDetails) !== undefined
@@ -543,6 +569,8 @@ export function charge(parameters: charge.Parameters = {}) {
       }
 
       if (mode === 'push') {
+        // Only a context asks for push with maxFee: see `configuredMode`.
+        if (maxFee !== undefined) throw new Error("Tempo charge maxFee requires `mode: 'pull'`.")
         assertUnexpired()
         assertCredentialFits({
           challenge,
@@ -624,10 +652,28 @@ export function charge(parameters: charge.Parameters = {}) {
         delete sponsored.feeToken
         sponsored.feePayer = true
       }
+      // The fee comes from the RPC's gas price and estimate: refuse it before asking for a signature.
+      if (maxFee !== undefined && !methodDetails?.feePayer) {
+        const fee = feeBudget(prepared as { gas?: bigint; maxFeePerGas?: bigint })
+        if (fee === undefined || fee > maxFee)
+          throw new Error(
+            fee === undefined
+              ? "Tempo charge network fee can't be checked against maxFee."
+              : `Tempo charge network fee of up to ${formatUnits(fee, defaults.decimals)} exceeds maxFee.`,
+          )
+      }
       // Preparation is asynchronous: check again immediately before signing.
       assertSponsorable()
       assertUnexpired()
       const signature = await signTransaction(client, prepared as never)
+      TempoCharge.assertSigned(signature, {
+        account: account.address,
+        calls,
+        chainId,
+        feePayer: methodDetails?.feePayer === true,
+        maxFee,
+        validBefore,
+      })
 
       return Credential.serialize({
         challenge,
@@ -1911,6 +1957,13 @@ export declare namespace charge {
      * withdrawal fee for a Zone payment). Checked like `maxAmount`. Requires `currencies`.
      */
     maxAtomicAmount?: string | undefined
+    /**
+     * Most the payer may be charged for the transaction's network fee, in display units of a
+     * stablecoin (such as `'0.01'`). Checked before signing, against the gas limit times the highest
+     * gas price. Doesn't apply when the server pays the fee. Requires pull mode, and can't be used
+     * with `zone`.
+     */
+    maxFee?: string | undefined
     /**
      * Controls how the charge transaction is submitted.
      *

@@ -62,6 +62,12 @@ vi.doMock('viem/actions', async () => {
   }
 })
 
+// The signer above returns a placeholder; `Charge.signed.test.ts` covers this check.
+vi.doMock('../tempo/Charge.js', async () => ({
+  ...(await vi.importActual<typeof import('../tempo/Charge.js')>('../tempo/Charge.js')),
+  assertSigned: () => {},
+}))
+
 vi.doMock('./utils.js', async () => {
   const actual = await vi.importActual<typeof import('./utils.js')>('./utils.js')
   return {
