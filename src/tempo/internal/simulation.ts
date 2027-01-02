@@ -3,6 +3,12 @@ import { Abis } from 'viem/tempo'
 
 import * as Errors from '../../Errors.js'
 
+type Parameters_ = {
+  account: { address: Address; accessKeyAddress?: unknown }
+  /** The calls simulated. */
+  calls: readonly unknown[]
+}
+
 const abi = [
   ...Abis.accountKeychain.filter((item) => item.type === 'error'),
   ...Abis.tip20.filter((item) => item.type === 'error'),
@@ -33,10 +39,13 @@ export function getRevertData(error: unknown): `0x${string}` | undefined {
  * below the payment, and with `InsufficientBalance(available, required, token)` when the account
  * holds too little of a token. Both would fail on chain, and a fee payer would pay for the failed
  * transaction, so the client stops before it signs. Returns `undefined` for any other error.
+ *
+ * The revert names the one call that failed. With several `calls`, such as a split charge, that isn't
+ * what the whole payment needs, so the error leaves out `available`, `required` and `token`.
  */
 export function toClientError(
   error: unknown,
-  parameters: { account: { address: Address; accessKeyAddress?: unknown } },
+  parameters: Parameters_,
 ): Errors.SpendingLimitExceededError | Errors.InsufficientBalanceError | undefined {
   const data = getRevertData(error)
   if (!data) return undefined
@@ -60,6 +69,7 @@ export function toClientError(
     return new Errors.InsufficientBalanceError({
       cause: error,
       reason: `${parameters.account.address} holds ${available} of token ${token}, but the payment requires ${required}`,
+      ...(parameters.calls.length === 1 && { available, required, token }),
     })
   }
   return undefined
@@ -71,7 +81,7 @@ export function toClientError(
  * revert as a typed client error.
  */
 export async function run<value>(
-  parameters: { account: { address: Address; accessKeyAddress?: unknown } },
+  parameters: Parameters_,
   fn: () => Promise<value>,
 ): Promise<value> {
   try {

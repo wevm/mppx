@@ -258,16 +258,27 @@ export async function getShortfall(
     amount: bigint
     chainId: number | undefined
   },
-): Promise<{ fundingUrl: string | undefined; reason: string; shortfall: bigint } | undefined> {
+): Promise<
+  | {
+      available: bigint
+      fundingUrl: string | undefined
+      reason: string
+      shortfall: bigint
+      token: Address | undefined
+    }
+  | undefined
+> {
   const { account, amount, chainId } = parameters
   const balance = await getBalance(client, { account, chainId })
   if (balance === undefined || balance >= amount) return undefined
   const format = (value: bigint) => `${formatUnits(value, defaults.decimals)} MACH`
   const shortfall = amount - balance
   return {
+    available: balance,
     fundingUrl: fundingUrl({ address: account, amount: shortfall, chainId }),
     reason: `requested ${format(amount)}, available ${format(balance)}`,
     shortfall,
+    token: getDeployment(chainId)?.token,
   }
 }
 
@@ -282,7 +293,10 @@ export async function getInsufficientBalanceError(
   const shortfall = await getShortfall(client, parameters)
   if (!shortfall) return undefined
   return new Errors.InsufficientBalanceError({
+    available: shortfall.available,
     fundingUrl: shortfall.fundingUrl,
     reason: shortfall.reason,
+    required: parameters.amount,
+    token: shortfall.token,
   })
 }

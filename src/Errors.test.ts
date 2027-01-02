@@ -497,6 +497,16 @@ describe('PaymentMethodUnsupportedError', () => {
 })
 
 describe('InsufficientBalanceError', () => {
+  test('with balance details', () => {
+    const token = '0x20c0000000000000000000000000000000000001'
+    const error = new InsufficientBalanceError({ available: 1n, required: 2n, token })
+    expect([error.available, error.required, error.token]).toEqual([1n, 2n, token])
+    expect(() => JSON.stringify(error)).not.toThrow()
+    expect(error.toProblemDetails()).not.toHaveProperty('available')
+    expect(error.toProblemDetails()).not.toHaveProperty('required')
+    expect(error.toProblemDetails()).not.toHaveProperty('token')
+  })
+
   test('with funding URL', () => {
     const fundingUrl = 'https://wallet.tempo.xyz/agent?action=fund&intent=mach&chainId=4217'
     const error = new InsufficientBalanceError({ fundingUrl, reason: 'requested 2, available 1' })

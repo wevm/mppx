@@ -234,6 +234,11 @@ describe('MACH funding', () => {
         chainId: mainnet,
       })
       expect(error).toBeInstanceOf(Errors.InsufficientBalanceError)
+      expect([error?.available, error?.required, error?.token]).toEqual([
+        250_000n,
+        1_500_000n,
+        defaults.machineToken[mainnet].token,
+      ])
       expect(error?.fundingUrl).toBe(
         `${defaults.machineTokenFundingBaseUrl}&address=${payer}&amount=1.25`,
       )

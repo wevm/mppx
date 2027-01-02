@@ -553,7 +553,7 @@ export function charge(parameters: charge.Parameters = {}) {
           account.type === 'local'
             ? {
                 receipts: [
-                  await Simulation.run({ account }, () =>
+                  await Simulation.run({ account, calls }, () =>
                     sendTransactionSync(client, {
                       account,
                       calls,
@@ -606,7 +606,7 @@ export function charge(parameters: charge.Parameters = {}) {
       assertSponsorable()
       // Preparation estimates gas, which simulates the calls as the signing key. A spending-limit
       // or balance revert there would also revert on chain, at the fee payer's cost, so stop here.
-      const prepared = await Simulation.run({ account }, () =>
+      const prepared = await Simulation.run({ account, calls }, () =>
         prepareTransactionRequest(client, {
           account,
           calls,
