@@ -176,11 +176,22 @@ test('authorize gets the request of a replacement Credential and of prepared pay
   }
 })
 
-test('onChallenge gets a relative URL as given outside a browser', async () => {
-  const onChallenge = vi.fn(
-    async (_challenge: Challenge.Challenge, _helpers: Fetch.from.OnChallengeHelpers) => undefined,
-  )
-  const { mppx } = setup(onChallenge)
-  expect((await mppx.fetch('/paid')).status).toBe(200)
-  expect(onChallenge.mock.calls[0]![1].request).toEqual({ method: 'GET', url: '/paid' })
-})
+test.each([
+  ['outside a browser', undefined],
+  ['in a browser', { href: 'https://app.example/', origin: 'https://app.example' }],
+])(
+  'onChallenge gets a relative URL as given when no response URL resolves it, %s',
+  async (_, at) => {
+    vi.stubGlobal('location', at)
+    const onChallenge = vi.fn(
+      async (_challenge: Challenge.Challenge, _helpers: Fetch.from.OnChallengeHelpers) => undefined,
+    )
+    const { mppx } = setup(onChallenge)
+    try {
+      expect((await mppx.fetch('/paid')).status).toBe(200)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(onChallenge.mock.calls[0]![1].request).toEqual({ method: 'GET', url: '/paid' })
+  },
+)

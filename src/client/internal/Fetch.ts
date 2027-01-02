@@ -915,7 +915,7 @@ export function from<const methods extends readonly Method.AnyClient[]>(
         preparedCredential = canReusePrevious ? previousCredential : undefined
         const paidRequest: Spend.PaidRequest = Object.freeze({
           method: requestMethod(paymentInput, fetchInit as RequestInit),
-          url: absoluteUrl(paymentInput),
+          url: requestedUrl(paymentInput),
         })
         // This round's payment, and the credential its spending checks already cover.
         const spend = SpendGate.payment(
@@ -2205,10 +2205,14 @@ function requestOrigin(input: RequestInfo | URL): { origin: string; resource: st
   }
 }
 
-/** The request's absolute URL, or the URL as given when it is relative outside a browser. */
-function absoluteUrl(input: RequestInfo | URL): string {
+/**
+ * The URL `input` is sent to, as given when it is relative. Only the underlying fetch knows what it
+ * resolves a relative URL against, which needn't be the page's location.
+ */
+function requestedUrl(input: RequestInfo | URL): string {
+  if (input instanceof Request) return input.url
   try {
-    return resolveRequestUrl(input).href
+    return new URL(input).href
   } catch {
     return String(input)
   }
