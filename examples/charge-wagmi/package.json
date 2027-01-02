@@ -9,7 +9,7 @@
     "keygen": "tsx keygen.ts"
   },
   "dependencies": {
-    "@cloudflare/vite-plugin": "^1.66.0",
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@metamask/sdk": "~0.34.0",
     "@tanstack/react-query": "^5.103.2",
     "@types/node": "^26.2.0",
