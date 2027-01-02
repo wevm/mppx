@@ -216,7 +216,7 @@ async function prepareTempoChannelTransaction(
   // this boundary so session credential builders stay typed.
   // Preparation estimates gas, which simulates the calls as the signing key, so a deposit the
   // key's spending limit or the account's balance cannot cover fails here, before signing.
-  return Simulation.run({ account }, () =>
+  return Simulation.run({ account, calls }, () =>
     prepareTransactionRequest(client, {
       account,
       calls,

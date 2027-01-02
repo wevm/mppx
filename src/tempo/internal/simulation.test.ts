@@ -54,13 +54,17 @@ describe('toClientError', () => {
     const cause = { cause: { data: spendingLimitExceeded } }
     const error = Simulation.toClientError(cause, {
       account: { accessKeyAddress: token, address: account.address },
+      calls: [{}],
     })
     expect(error).toBeInstanceOf(Errors.SpendingLimitExceededError)
     expect(error).toMatchObject({ accessKey: token, account: account.address, cause })
   })
 
   test('maps InsufficientBalance to InsufficientBalanceError', () => {
-    const error = Simulation.toClientError({ data: { data: insufficientBalance } }, { account })
+    const error = Simulation.toClientError(
+      { data: { data: insufficientBalance } },
+      { account, calls: [{}] },
+    )
     expect(error).toBeInstanceOf(Errors.InsufficientBalanceError)
     expect(error?.message).toContain('holds 487 of token')
     expect(error?.message).toContain('requires 20000')
@@ -68,9 +72,21 @@ describe('toClientError', () => {
     expect([available, required, short?.toLowerCase()]).toEqual([487n, 20_000n, token])
   })
 
+  test('leaves balance details out when one of several calls fails', () => {
+    const error = Simulation.toClientError(
+      { data: insufficientBalance },
+      { account, calls: [{}, {}] },
+    )
+    expect(error).toBeInstanceOf(Errors.InsufficientBalanceError)
+    const { available, required, token: short } = error as Errors.InsufficientBalanceError
+    expect([available, required, short]).toEqual([undefined, undefined, undefined])
+  })
+
   test('leaves other errors unmapped', () => {
-    expect(Simulation.toClientError(new Error('boom'), { account })).toBeUndefined()
-    expect(Simulation.toClientError({ data: '0xdeadbeef' }, { account })).toBeUndefined()
+    expect(Simulation.toClientError(new Error('boom'), { account, calls: [{}] })).toBeUndefined()
+    expect(
+      Simulation.toClientError({ data: '0xdeadbeef' }, { account, calls: [{}] }),
+    ).toBeUndefined()
   })
 })
 

@@ -1177,9 +1177,9 @@ export class InsufficientBalanceError extends PaymentError {
     )
     // Not enumerable, so `JSON.stringify(error)` doesn't throw on a bigint.
     Object.defineProperties(this, {
-      available: { value: available },
-      required: { value: required },
-      token: { value: token },
+      available: { configurable: true, value: available, writable: true },
+      required: { configurable: true, value: required, writable: true },
+      token: { configurable: true, value: token, writable: true },
     })
   }
 }
