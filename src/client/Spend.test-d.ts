@@ -14,13 +14,15 @@ describe('spending options', () => {
       maxPayment: { value: '1', currency: 'USD' },
       methods: [],
       polyfill: false,
-      tokens: [usdc, usdc(8453)],
+      tokens: [usdc, usdc(8453), { network: 'ledger', asset: 'USD', currency: 'USD', decimals: 2 }],
     })
     Mppx.create({
       maxPayment: [{ network: 'eip155:4217', asset: '0x20c0', amount: 1n }],
       methods: [],
       polyfill: false,
     })
+    // @ts-expect-error an asset needs its currency
+    Mppx.create({ methods: [], tokens: [{ network: 'ledger', asset: 'USD', decimals: 2 }] })
     // @ts-expect-error per-asset amounts are atomic bigints
     Mppx.create({ maxPayment: [{ network: 'stripe', asset: 'usd', amount: 1 }], methods: [] })
   })

@@ -34,10 +34,26 @@ export type AssetLimit = Readonly<{
 export type MaxPayment = Money | readonly AssetLimit[]
 
 /**
- * A token the client trusts for currency limits: a `viem/tokens` token (such as `usdc`, on every
- * chain it lists) or a token resolved to one chain (such as `usdc(8453)`), with its `currency`.
+ * An asset a payment method charges in without a token contract, such as a ledger's USD balance.
+ * Matches charges whose `Requirement` names the same `network` and `asset`.
  */
-export type Token = viem_Token | ResolvedToken
+export type Asset = Readonly<{
+  /** Network of the `Requirement`: the payment method's name, unless its challenge names a chain. */
+  network: string
+  /** Asset as the challenge's `currency` spells it. Matched exactly, except for token addresses. */
+  asset: string
+  /** Reference currency one unit of the asset counts as, such as `'USD'`. */
+  currency: string
+  /** Decimals of the asset's atomic amounts. */
+  decimals: number
+}>
+
+/**
+ * A token the client trusts for currency limits: a `viem/tokens` token (such as `usdc`, on every
+ * chain it lists), a token resolved to one chain (such as `usdc(8453)`), with its `currency`, or an
+ * {@link Asset} of a custom payment method.
+ */
+export type Token = viem_Token | ResolvedToken | Asset
 
 /** The payment a selected challenge asks for, normalized across methods and protocols. */
 export type Requirement = Readonly<{
